@@ -1,0 +1,15 @@
+include CHANGELOG.md
+include CONTRIBUTING.md
+include SECURITY.md
+include .gitignore
+recursive-include docs *.md
+recursive-include examples *.toml
+recursive-include scripts *.py
+recursive-include scripts *.ps1
+recursive-include scripts *.vbs
+recursive-include packaging *.py *.spec
+recursive-include tests *.py *.json
+recursive-include .github/workflows *.yml
+include native/winact-native/Cargo.toml
+include native/winact-native/Cargo.lock
+recursive-include native/winact-native/src *.rs

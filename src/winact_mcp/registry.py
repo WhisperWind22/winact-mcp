@@ -1,0 +1,352 @@
+"""Deterministic tool registry reconciled from the public migration matrix."""
+
+from __future__ import annotations
+
+import csv
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from importlib import resources
+from typing import Any, Literal, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mcp.types import ToolAnnotations
+
+from .schemas import (
+    BINARY_TOOL_RESULT_OUTPUT_SCHEMA,
+    IMAGE_TOOL_RESULT_OUTPUT_SCHEMA,
+    TOOL_RESULT_OUTPUT_SCHEMA,
+)
+
+ExtensionGate = Literal["wow", "ufo", "native", "semantic"]
+ExposureKind = Literal["default", "guarded", "extension"]
+OutputSchemaStatus = Literal[
+    "structured_content_v1",
+    "binary_payload_explicit",
+    "mcp_image_explicit",
+]
+
+MATRIX_RESOURCE = "migration-matrix.csv"
+EXPECTED_TOOL_COUNT = 52
+_EXTENSION_ALIASES = {"game": "wow", "wow": "wow", "ufo": "ufo", "native": "native", "semantic": "semantic"}
+TOOL_PROFILES = ("full", "desktop", "observe")
+_OBSERVE_TOOLS = frozenset({
+    "server_info", "screen_info", "screenshot", "uia_snapshot", "window_list",
+    "active_window", "hit_test", "input_status", "control_lease_status",
+})
+_DESKTOP_TOOLS = _OBSERVE_TOOLS | frozenset({
+    "click", "drag", "type_text", "hotkey", "scroll", "tap",
+    "stop_all_input", "control_lease_acquire", "control_lease_release",
+    "batch", "sleep", "launch_app", "window_activate", "window_close",
+    "window_restore", "window_minimize",
+})
+_TOOL_MODULE_BY_CATEGORY = {
+    "capture": "winact_mcp.tools.observe",
+    "clipboard": "winact_mcp.tools.clipboard",
+    "control": "winact_mcp.tools.input",
+    "core": "winact_mcp.tools.automation",
+    "diagnostics": "winact_mcp.tools.diagnostics",
+    "filesystem": "winact_mcp.tools.files",
+    "input": "winact_mcp.tools.input",
+    "ocr": "winact_mcp.tools.observe",
+    "ufo": "winact_mcp.extensions.ufo",
+    "vision": "winact_mcp.tools.observe",
+    "window": "winact_mcp.tools.windows",
+    "wow": "winact_mcp.extensions.wow",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """Stable public registry row for one migrated MCP tool name."""
+
+    name: str
+    category: str
+    module: str
+    handler_module: str
+    source_line: int
+    default_exposure: str
+    exposure: ExposureKind
+    extension_gate: ExtensionGate | None
+    extension_behavior_gate: ExtensionGate | None
+    output_mode: str
+    output_schema_status: OutputSchemaStatus
+    annotations: dict[str, bool]
+    security_gate: str
+    compatibility_status: str
+    migration_status: str
+    required_extra_or_config: str
+
+    @property
+    def output_schema(self) -> dict[str, Any] | None:
+        """Return the FastMCP outputSchema for structured outputs."""
+        if self.output_schema_status == "structured_content_v1":
+            return dict(TOOL_RESULT_OUTPUT_SCHEMA)
+        if self.output_schema_status == "binary_payload_explicit":
+            return dict(BINARY_TOOL_RESULT_OUTPUT_SCHEMA)
+        return dict(IMAGE_TOOL_RESULT_OUTPUT_SCHEMA)
+
+    @property
+    def mcp_annotations(self) -> ToolAnnotations:
+        """Build advisory MCP annotations; never used as authorization."""
+        from mcp.types import ToolAnnotations
+
+        return ToolAnnotations(
+            readOnlyHint=self.annotations.get("read_only"),
+            destructiveHint=self.annotations.get("destructive"),
+            idempotentHint=self.annotations.get("idempotent"),
+            openWorldHint=self.annotations.get("open_world"),
+        )
+
+    @property
+    def policy_metadata(self) -> dict[str, Any]:
+        """Explicit policy metadata separate from advisory annotations."""
+        return {
+            "security_gate": self.security_gate,
+            "exposure": self.exposure,
+            "extension_gate": self.extension_gate,
+            "extension_behavior_gate": self.extension_behavior_gate,
+            "annotations_are_advisory_only": True,
+        }
+
+
+def normalize_extension_names(values: Iterable[str] | None = None) -> frozenset[str]:
+    """Normalize extension names; ``game`` is accepted only as alias to ``wow``."""
+    enabled: set[str] = set()
+    for value in values or ():
+        text = str(value).strip().casefold()
+        if not text:
+            continue
+        try:
+            enabled.add(_EXTENSION_ALIASES[text])
+        except KeyError as exc:
+            raise ValueError(f"unknown extension gate: {value}") from exc
+    return frozenset(enabled)
+
+
+def _matrix_text() -> str:
+    return (
+        resources.files("winact_mcp.data")
+        .joinpath(MATRIX_RESOURCE)
+        .read_text(encoding="utf-8")
+    )
+
+
+def _annotations_for(row: Mapping[str, str]) -> dict[str, bool]:
+    security = row["security_gate"].casefold()
+    category = row["category"].casefold()
+    default = row["default_exposure"].casefold()
+    destructive = "destructive" in security or row["tool_name"] in {
+        "set_clipboard",
+        "launch_app",
+        "window_close",
+        "key_down",
+        "type_text",
+        "click",
+        "drag",
+        "hotkey",
+        "scroll",
+        "tap",
+        "mouse_move_relative",
+        "play_script",
+        "wow_drag_drop",
+        "ufo_run",
+    }
+    read_only = (
+        "read/diagnostic" in default
+        and not destructive
+        and category not in {"input", "clipboard", "filesystem", "ufo", "wow"}
+    )
+    return {
+        "read_only": read_only,
+        "destructive": destructive,
+        "idempotent": read_only or row["tool_name"].endswith("status"),
+        "open_world": category in {"filesystem", "ufo"} or "launch" in row["tool_name"],
+    }
+
+
+def _exposure_for(row: Mapping[str, str]) -> ExposureKind:
+    if row["category"] in {"wow", "ufo"}:
+        return "extension"
+    if row["default_exposure"] == "disabled-or-guarded by default":
+        return "guarded"
+    return "default"
+
+
+def _extension_gate_for(row: Mapping[str, str]) -> ExtensionGate | None:
+    if row["category"] == "wow":
+        return "wow"
+    if row["category"] == "ufo":
+        return "ufo"
+    return None
+
+
+def _extension_behavior_gate_for(row: Mapping[str, str]) -> ExtensionGate | None:
+    if "native" in row["required_extra_or_config"].casefold():
+        return "native"
+    return None
+
+
+def _schema_status_for(row: Mapping[str, str]) -> OutputSchemaStatus:
+    mode = row["output_mode"].casefold()
+    if "mcp image" in mode:
+        return "mcp_image_explicit"
+    if "binary" in mode or "list payload" in mode:
+        return "binary_payload_explicit"
+    return "structured_content_v1"
+
+
+def _spec_from_row(row: Mapping[str, str]) -> ToolSpec:
+    category = row["category"].strip()
+    return ToolSpec(
+        name=row["tool_name"].strip(),
+        category=category,
+        module=row["target_module"].strip(),
+        handler_module=_TOOL_MODULE_BY_CATEGORY[category],
+        source_line=int(row["source_line"]),
+        default_exposure=row["default_exposure"].strip(),
+        exposure=_exposure_for(row),
+        extension_gate=_extension_gate_for(row),
+        extension_behavior_gate=_extension_behavior_gate_for(row),
+        output_mode=row["output_mode"].strip(),
+        output_schema_status=_schema_status_for(row),
+        annotations=_annotations_for(row),
+        security_gate=row["security_gate"].strip(),
+        compatibility_status=row["compatibility_notes"].strip(),
+        migration_status=row["status"].strip(),
+        required_extra_or_config=row["required_extra_or_config"].strip(),
+    )
+
+
+def load_public_migration_rows() -> list[dict[str, str]]:
+    """Load the packaged public machine-readable migration matrix."""
+    return list(csv.DictReader(_matrix_text().splitlines()))
+
+
+def build_tool_specs(
+    rows: Iterable[Mapping[str, str]] | None = None,
+) -> tuple[ToolSpec, ...]:
+    """Build deterministic ToolSpec objects and fail on drift/duplicates."""
+    source_rows = list(rows) if rows is not None else load_public_migration_rows()
+    specs = tuple(_spec_from_row(row) for row in source_rows)
+    names = [spec.name for spec in specs]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(f"duplicate tool names in migration matrix: {duplicates}")
+    if len(specs) != EXPECTED_TOOL_COUNT:
+        raise ValueError(f"expected {EXPECTED_TOOL_COUNT} tools, found {len(specs)}")
+    return tuple(sorted(specs, key=lambda spec: spec.source_line))
+
+
+TOOL_SPECS: tuple[ToolSpec, ...] = build_tool_specs()
+
+# The historical migration matrix stays at 52 rows. New tools have their own
+# specs rather than pretending they were part of that frozen source inventory.
+ADDITIONAL_TOOL_SPECS: tuple[ToolSpec, ...] = tuple(
+    ToolSpec(
+        name=name, category="security", module="winact_mcp.tools.uac",
+        handler_module="winact_mcp.tools.uac", source_line=100000 + index,
+        default_exposure="disabled-or-guarded by default", exposure="guarded",
+        extension_gate=None, extension_behavior_gate=None,
+        output_mode="MCP Image" if name == "uac_inspect" else "json string",
+        output_schema_status="mcp_image_explicit" if name == "uac_inspect" else "structured_content_v1",
+        annotations={"read_only": name == "uac_inspect", "destructive": name == "uac_respond",
+                     "idempotent": False, "open_world": False},
+        security_gate="explicit broker opt-in; inspected expiring prompt; force required for response",
+        compatibility_status="additive UAC consent API", migration_status="added",
+        required_extra_or_config="signed frozen executable and protected SYSTEM broker task",
+    )
+    for index, name in enumerate(("uac_inspect", "uac_respond"))
+)
+SEMANTIC_TOOL_SPECS = tuple(
+    ToolSpec(
+        name=name, category="window", module="winact_mcp.tools.semantic",
+        handler_module="winact_mcp.tools.semantic", source_line=100002 + index,
+        default_exposure="opt-in observe stdio only", exposure="extension",
+        extension_gate="semantic", extension_behavior_gate=None,
+        output_mode="json string", output_schema_status="structured_content_v1",
+        annotations={"read_only": True, "destructive": False, "idempotent": False, "open_world": False},
+        security_gate="explicit semantic opt-in; local stdio observe profile; password values refused",
+        compatibility_status="additive semantic observation API", migration_status="added",
+        required_extra_or_config="Windows UI Automation; --extension semantic",
+    )
+    for index, name in enumerate(("ui_snapshot", "ui_find", "ui_read"))
+)
+ALL_TOOL_SPECS = TOOL_SPECS + ADDITIONAL_TOOL_SPECS + SEMANTIC_TOOL_SPECS
+
+
+def get_tool_spec(name: str) -> ToolSpec:
+    """Return one ToolSpec by stable public tool name."""
+    for spec in ALL_TOOL_SPECS:
+        if spec.name == name:
+            return spec
+    raise KeyError(name)
+
+
+def public_tool_names() -> tuple[str, ...]:
+    """Return immutable registry metadata for collision validation only."""
+    return tuple(spec.name for spec in ALL_TOOL_SPECS)
+
+
+def exposed_specs(
+    *, enabled_extensions: Iterable[str] | None = None, include_guarded: bool = True,
+    tool_profile: str = "full",
+) -> tuple[ToolSpec, ...]:
+    """Return specs visible for a config profile.
+
+    Guarded core tools stay registerable with explicit policy metadata. Disabled
+    optional extension tools are excluded until their canonical gate is enabled.
+    """
+    if tool_profile not in TOOL_PROFILES:
+        raise ValueError(f"unknown tool profile: {tool_profile}")
+    selected = {"desktop": _DESKTOP_TOOLS, "observe": _OBSERVE_TOOLS}.get(tool_profile)
+    enabled = normalize_extension_names(enabled_extensions)
+    result: list[ToolSpec] = []
+    for spec in ALL_TOOL_SPECS:
+        if spec.extension_gate == "semantic" and tool_profile != "observe":
+            continue
+        if selected is not None and spec.name not in selected and spec.extension_gate != "semantic":
+            continue
+        if spec.extension_gate is not None and spec.extension_gate not in enabled:
+            continue
+        if spec.exposure == "guarded" and not include_guarded:
+            continue
+        result.append(spec)
+    return tuple(result)
+
+
+def reconcile_with_public_matrix(
+    specs: Iterable[ToolSpec] = TOOL_SPECS,
+) -> dict[str, Any]:
+    """Return deterministic reconciliation details for tests/evidence."""
+    matrix_rows = load_public_migration_rows()
+    row_names = [row["tool_name"] for row in matrix_rows]
+    spec_names = [spec.name for spec in specs]
+    return {
+        "matrix_rows": len(matrix_rows),
+        "specs": len(spec_names),
+        "duplicates": sorted({name for name in row_names if row_names.count(name) > 1}),
+        "missing_from_specs": sorted(set(row_names) - set(spec_names)),
+        "extra_specs": sorted(set(spec_names) - set(row_names)),
+        "pass": len(matrix_rows) == EXPECTED_TOOL_COUNT
+        and len(spec_names) == EXPECTED_TOOL_COUNT
+        and len(set(row_names)) == EXPECTED_TOOL_COUNT
+        and set(row_names) == set(spec_names),
+    }
+
+
+__all__ = [
+    "EXPECTED_TOOL_COUNT",
+    "ExtensionGate",
+    "ExposureKind",
+    "OutputSchemaStatus",
+    "TOOL_SPECS",
+    "TOOL_PROFILES",
+    "ToolSpec",
+    "build_tool_specs",
+    "exposed_specs",
+    "get_tool_spec",
+    "load_public_migration_rows",
+    "normalize_extension_names",
+    "public_tool_names",
+    "reconcile_with_public_matrix",
+]

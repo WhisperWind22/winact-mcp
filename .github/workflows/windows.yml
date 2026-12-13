@@ -1,0 +1,228 @@
+name: Windows Gates
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-gates:
+    name: Windows Python gates ${{ matrix.python-version }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install
+        shell: pwsh
+        run: |
+          python -m pip install -U pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install -e '.[dev,wow,ocr,native,windows]'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Window state and asynchronous close verification
+        shell: pwsh
+        run: python -m pytest tests/unit/test_window_state_verification.py tests/unit/test_window_close_observation.py tests/integration/test_pywin32_window_state.py
+      - name: Semantic UIA process and discovery contracts without desktop input
+        shell: pwsh
+        run: |
+          # These mock/process contracts do not replace interactive Windows acceptance.
+          $SemanticTests = @(
+            'tests/unit/test_semantic_process.py',
+            'tests/unit/test_com_semantic_uia.py',
+            'tests/unit/test_semantic_uia.py',
+            'tests/unit/test_uia_refs.py',
+            'tests/unit/test_uia_worker.py',
+            'tests/integration/test_tool_profiles.py',
+            'tests/integration/test_tools_list.py',
+            'tests/integration/test_tool_documentation.py',
+            'tests/integration/test_compatibility_manifest.py'
+          )
+          python -m pytest @SemanticTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Handshake, security, and clean shutdown tests without real input
+        shell: pwsh
+        run: |
+          python -m pytest tests/unit/test_input_state.py tests/integration/test_mcp_handshake.py tests/security/test_g007_security.py tests/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path tests/integration/test_http_security.py) {
+            python -m pytest tests/integration/test_http_security.py
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python scripts/check_http_policy.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/check_destructive_policy.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/smoke_sidecar.py --no-private-paths
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  installed-wheel-security:
+    name: Installed wheel security/platform ${{ matrix.python-version }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Build and test the exact installed wheel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $Repo = (Resolve-Path '.').Path
+          $Dist = Join-Path $env:RUNNER_TEMP 'winact-dist'
+          $Venv = Join-Path $env:RUNNER_TEMP 'winact-wheel-venv'
+          $Stage = Join-Path $env:RUNNER_TEMP 'winact-wheel-tests'
+          $CheckoutStatus = @(git status --porcelain)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($CheckoutStatus.Count -ne 0) {
+            throw 'exact-wheel checkout is dirty'
+          }
+          $Commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Recurse -Force $Dist, $Venv, $Stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $Dist, $Stage | Out-Null
+
+          python -m pip install --upgrade pip build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m build --wheel --outdir $Dist .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $Wheels = @(Get-ChildItem $Dist -Filter 'winact_mcp-*.whl')
+          if ($Wheels.Count -ne 1) {
+            throw "expected one exact project wheel, found $($Wheels.Count)"
+          }
+          $Wheel = $Wheels[0]
+          $WheelHash = (Get-FileHash $Wheel.FullName -Algorithm SHA256).Hash
+          Write-Host "Exact checkout: $Commit"
+          Write-Host "Exact wheel SHA256: $WheelHash"
+
+          python -m venv $Venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $Py = Join-Path $Venv 'Scripts\python.exe'
+          & $Py -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $WheelSpec = "$($Wheel.FullName)[dev,wow,ocr,native,windows]"
+          & $Py -m pip install $WheelSpec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $SelectedTests = @(
+            'tests/unit/test_safe_input.py',
+            'tests/unit/test_win32_safe_input.py',
+            'tests/unit/test_safe_output.py',
+            'tests/unit/test_win32_safe_output.py',
+            'tests/unit/test_window_state_verification.py',
+            'tests/unit/test_window_close_observation.py',
+            'tests/integration/test_pywin32_window_state.py',
+            'tests/unit/test_lower_policy_diagnostics_tools.py',
+            'tests/unit/test_diagnostics.py',
+            'tests/unit/test_lower_policy_observe_tools.py',
+            'tests/unit/test_lower_policy_automation_tools.py',
+            'tests/unit/test_extension_wow.py',
+            'tests/unit/test_capture_backends.py',
+            'tests/unit/test_native_sidecar.py',
+            'tests/unit/test_runtime_composition.py',
+            'tests/unit/test_extension_ufo.py',
+            'tests/unit/test_g005_io_control_files.py',
+            'tests/unit/test_semantic_process.py',
+            'tests/unit/test_com_semantic_uia.py',
+            'tests/unit/test_uia_refs.py',
+            'tests/unit/test_uia_worker.py',
+            'tests/integration/test_tool_profiles.py',
+            'tests/integration/test_tools_list.py',
+            'tests/integration/test_tool_documentation.py',
+            'tests/security/test_g007_security.py',
+            'tests/integration/test_output_schema.py'
+          )
+          $SelectedTestTargets = @(
+            'tests/unit/test_safe_input.py',
+            'tests/unit/test_win32_safe_input.py',
+            'tests/unit/test_safe_output.py',
+            'tests/unit/test_win32_safe_output.py',
+            'tests/unit/test_window_state_verification.py',
+            'tests/unit/test_window_close_observation.py',
+            'tests/integration/test_pywin32_window_state.py',
+            'tests/unit/test_lower_policy_diagnostics_tools.py',
+            'tests/unit/test_diagnostics.py',
+            'tests/unit/test_lower_policy_observe_tools.py',
+            'tests/unit/test_lower_policy_automation_tools.py',
+            'tests/unit/test_extension_wow.py',
+            'tests/unit/test_capture_backends.py',
+            'tests/unit/test_native_sidecar.py',
+            'tests/unit/test_runtime_composition.py',
+            'tests/unit/test_extension_ufo.py',
+            'tests/unit/test_g005_io_control_files.py',
+            'tests/unit/test_semantic_process.py',
+            'tests/unit/test_com_semantic_uia.py',
+            'tests/unit/test_uia_refs.py',
+            'tests/unit/test_uia_worker.py',
+            'tests/integration/test_tool_profiles.py',
+            'tests/integration/test_tools_list.py',
+            'tests/integration/test_tool_documentation.py',
+            'tests/security/test_g007_security.py::test_public_diagnostics_writers_preserve_outside_target_link_sentinel',
+            'tests/security/test_g007_security.py::test_public_screenshot_writer_denies_target_link_before_capture',
+            'tests/security/test_g007_security.py::test_public_template_writer_denies_target_link_before_capture',
+            'tests/security/test_g007_security.py::test_public_wow_evidence_writer_denies_target_link_before_capture',
+            'tests/integration/test_output_schema.py'
+          )
+          foreach ($Relative in $SelectedTests) {
+            $Source = Join-Path $Repo $Relative
+            $Destination = Join-Path $Stage $Relative
+            New-Item -ItemType Directory -Force (Split-Path $Destination) | Out-Null
+            Copy-Item -LiteralPath $Source -Destination $Destination
+          }
+          if ((Test-Path (Join-Path $Stage 'src')) -or (Test-Path (Join-Path $Stage 'pyproject.toml'))) {
+            throw 'detached wheel test tree contains source-shadowing inputs'
+          }
+
+          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          $env:WINACT_MCP_STRICT_WINDOWS_GATE = '1'
+          $env:WINACT_REPO = $Repo
+          $env:WINACT_SITE_PACKAGES = (& $Py -I -c "import sysconfig; print(sysconfig.get_paths()['purelib'])").Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $Stage
+          & $Py -I -c "import os,pathlib,winact_mcp; p=pathlib.Path(winact_mcp.__file__).resolve(); s=pathlib.Path(os.environ['WINACT_SITE_PACKAGES']).resolve(); r=pathlib.Path(os.environ['WINACT_REPO']).resolve(); assert p.is_relative_to(s), (p,s); assert not p.is_relative_to(r), (p,r); print(p)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $RequiredWindowsTests = @(
+            'tests/unit/test_win32_safe_input.py::test_real_windows_safe_input_rejects_leaf_symlink',
+            'tests/unit/test_win32_safe_input.py::test_real_windows_safe_input_rejects_parent_junction',
+            'tests/unit/test_win32_safe_input.py::test_real_windows_parent_handle_survives_parent_swap',
+            'tests/unit/test_win32_safe_input.py::test_real_windows_leaf_handle_survives_leaf_swap',
+            'tests/unit/test_win32_safe_output.py::test_real_windows_target_symlink_is_rejected',
+            'tests/unit/test_win32_safe_output.py::test_real_windows_parent_junction_is_rejected',
+            'tests/unit/test_win32_safe_output.py::test_real_windows_parent_swap_remains_handle_confined',
+            'tests/integration/test_pywin32_window_state.py::test_real_pywin32_observes_hidden_and_destroyed_window'
+          )
+          $PreviousErrorActionPreference = $ErrorActionPreference
+          try {
+            # Windows PowerShell turns native stderr merged with 2>&1 into
+            # ErrorRecord objects. Keep the real pytest exit code authoritative.
+            $ErrorActionPreference = 'Continue'
+            $RequiredOutput = @(& $Py -I -m pytest --rootdir $Stage -q @RequiredWindowsTests 2>&1)
+            $RequiredExit = $LASTEXITCODE
+          } finally {
+            $ErrorActionPreference = $PreviousErrorActionPreference
+          }
+          $RequiredOutput | ForEach-Object { Write-Host $_ }
+          if ($RequiredExit -ne 0) {
+            throw "required Windows native tests failed with exit code $RequiredExit"
+          }
+          if (($RequiredOutput | Out-String) -match '(?i)\bskipped\b') {
+            throw 'required Windows native tests were skipped'
+          }
+
+          & $Py -I -m pytest --rootdir $Stage -q @SelectedTestTargets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,0 +1,209 @@
+"""Command-line interface for the WinAct server.
+
+This module intentionally avoids importing Windows-only packages or the MCP
+runtime at import time so that metadata commands work in minimal environments.
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextlib import nullcontext
+import logging
+import sys
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .runtime import RuntimeConfig
+
+from . import __version__
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="winact-mcp",
+        description="Local Windows GUI automation server for MCP.",
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+    serving = parser.add_mutually_exclusive_group()
+    serving.add_argument(
+        "--serve-dual",
+        action="store_true",
+        help="Serve HTTP and SSE with one shared desktop runtime.",
+    )
+    serving.add_argument(
+        "--serve",
+        action="store_true",
+        help="Start the MCP server with the selected transport.",
+    )
+    serving.add_argument("--doctor", action="store_true", help="Check local configuration and dependencies.")
+    parser.add_argument("--json", action="store_true", help="Emit the doctor report as JSON.")
+    parser.add_argument(
+        "--tool-profile", choices=("full", "desktop", "observe"), default=None,
+        help="Select a tool surface (default: full).",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("streamable-http", "sse", "stdio"),
+        default=None,
+        help="MCP transport (default: streamable-http).",
+    )
+    parser.add_argument(
+        "--host", default=None, help="Bind host for HTTP transports."
+    )
+    parser.add_argument(
+        "--port", type=int, default=None, help="Bind port for HTTP transports."
+    )
+    parser.add_argument(
+        "--sse-port", type=int, default=None, help="SSE port for --serve-dual."
+    )
+    parser.add_argument(
+        "--config",
+        default=None,
+        help="Path to optional local TOML runtime config (defaults to ignored config.local.toml).",
+    )
+    parser.add_argument(
+        "--extension",
+        action="append",
+        default=[],
+        help="Enable an optional extension gate (wow, ufo, native, semantic; game aliases to wow).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    privileged = {"--uac-dispatch", "--uac-worker"}
+    if privileged.intersection(arguments):
+        # Fixed privileged mode precedes runtime/config/backend/network imports.
+        # Do not accept arbitrary extra arguments in the SYSTEM entry path.
+        if len(arguments) != 1:
+            print("winact-mcp: invalid privileged invocation", file=sys.stderr)
+            return 2
+        from .backends import uac_broker
+        return uac_broker.dispatch() if arguments[0] == "--uac-dispatch" else uac_broker.worker()
+    if arguments and arguments[0] == "--uia-snapshot-worker":
+        from .backends.uia_worker import run_snapshot_child
+
+        return run_snapshot_child(arguments[1:])
+    if arguments == ["--semantic-uia-worker"]:
+        from .backends.semantic_process import run_semantic_child
+
+        return run_semantic_child()
+    parser = build_parser()
+    args = parser.parse_args(arguments)
+    if args.json and not args.doctor:
+        parser.error("--json requires --doctor")
+    if args.doctor:
+        if any(value is not None for value in (args.transport, args.tool_profile, args.host,
+                                                args.port, args.sse_port)) or args.extension:
+            parser.error("--doctor accepts only --config and --json")
+        from .doctor import run_doctor
+
+        return run_doctor(config_path=args.config, json_output=args.json)
+    if args.serve_dual and args.transport == "stdio":
+        parser.error("--serve-dual serves only HTTP and SSE")
+    if args.serve or args.serve_dual:
+        args.transport = args.transport or "streamable-http"
+        args.tool_profile = args.tool_profile or "full"
+        return _serve(args)
+    return 0
+
+
+def _serve(args: argparse.Namespace) -> int:
+    if args.transport == "stdio":
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, force=True)
+    if sys.platform == "win32":
+        from .backends.desktop_security import process_identity
+        try:
+            user_sid = process_identity().get("user_sid")
+            if not isinstance(user_sid, str) or not user_sid.startswith("S-1-"):
+                raise OSError("unknown process identity")
+            if user_sid == "S-1-5-18":
+                print("winact-mcp: MCP networking must not run as SYSTEM", file=sys.stderr)
+                return 2
+        except Exception:
+            print("winact-mcp: cannot verify process identity", file=sys.stderr)
+            return 2
+    from .runtime import RuntimeConfig, windows_runtime_status
+    status = windows_runtime_status()
+    if not status.available:
+        print(f"winact-mcp: {status.reason}", file=sys.stderr)
+        return 2
+    from .backends.desktop_owner import DesktopOwnerError, acquire_desktop_owner
+    from .registry import normalize_extension_names
+
+    try:
+        extensions = normalize_extension_names(args.extension)
+    except ValueError as exc:
+        print(f"winact-mcp: {exc}", file=sys.stderr)
+        return 2
+    if "semantic" in extensions and (args.transport != "stdio" or args.tool_profile != "observe"):
+        print("winact-mcp: semantic_requires_stdio_observe", file=sys.stderr)
+        return 2
+    try:
+        config = RuntimeConfig.from_sources(
+            config_path=args.config, host=args.host, port=args.port,
+            sse_port=args.sse_port if args.serve_dual else args.port,
+            default_sse_port=8766 if args.serve_dual else None,
+        )
+    except ValueError as exc:
+        print(f"winact-mcp: invalid runtime config: {exc}", file=sys.stderr)
+        return 2
+    try:
+        # Input-disabled full/desktop can still manipulate windows. Observe
+        # has no desktop mutations, even if an input backend is configured.
+        ownership = nullcontext() if args.tool_profile == "observe" else acquire_desktop_owner()
+        with ownership:
+            return _serve_runtime(args, config, extensions)
+    except DesktopOwnerError as exc:
+        print(f"winact-mcp: {exc}", file=sys.stderr)
+        return 2
+
+
+def _serve_runtime(args: argparse.Namespace, config: RuntimeConfig, extensions: frozenset[str]) -> int:
+    """Run within the CLI ownership scope, including cleanup before it closes."""
+    from .deployment import _close_context, serve_dual
+    from .runtime import build_tool_context
+    from .server import AppConfig, create_app
+
+    try:
+        context = build_tool_context(config)
+    except ValueError as exc:
+        print(f"winact-mcp: invalid runtime config: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if args.serve_dual:
+            import asyncio
+
+            try:
+                asyncio.run(serve_dual(
+                    context, host=config.bind_host, http_port=config.streamable_http_port,
+                    sse_port=config.sse_port, enabled_extensions=extensions,
+                    tool_profile=args.tool_profile,
+                ))
+            except (ValueError, OSError, RuntimeError) as exc:
+                logging.getLogger(__name__).exception("Dual desktop startup failed")
+                print(f"winact-mcp: dual transport startup failed ({type(exc).__name__})", file=sys.stderr)
+                return 2
+            return 0
+
+        app = create_app(
+            AppConfig(
+                enabled_extensions=extensions, transport=args.transport,
+                tool_profile=args.tool_profile, host=config.bind_host,
+                port=(config.sse_port if args.transport == "sse" else config.streamable_http_port),
+            ),
+            context=context,
+        )
+        app.run(transport=args.transport)
+    finally:
+        _close_context(context)
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

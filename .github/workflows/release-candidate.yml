@@ -1,0 +1,86 @@
+name: Build Windows Release Candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install pinned build tooling
+        shell: pwsh
+        run: |
+          python -m pip install build==1.6.1 setuptools==84.2.1 wheel==0.48.0 twine==7.0.0 pyinstaller==6.22.3 pyinstaller-hooks-contrib==2026.10
+      - name: Build Python distributions and Windows portable ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $Source = (Resolve-Path '.').Path
+          $Frozen = Join-Path $env:RUNNER_TEMP 'winact-frozen-build'
+          $Python = (Get-Command python).Source
+          $Dist = Join-Path $env:RUNNER_TEMP 'winact-release-candidate'
+
+          & $Python scripts/check_package_metadata.py
+          & $Python -m build --no-isolation --outdir $Dist .
+          $Wheels = @(Get-ChildItem -LiteralPath $Dist -Filter '*.whl')
+          $Sdists = @(Get-ChildItem -LiteralPath $Dist -Filter '*.tar.gz')
+          if ($Wheels.Count -ne 1 -or $Sdists.Count -ne 1) {
+            throw 'Expected one wheel and one source distribution'
+          }
+          $Wheel = $Wheels[0].FullName
+          $Sdist = $Sdists[0].FullName
+          & $Python -m twine check --strict $Wheel $Sdist
+          & $Python -m pip install "${Wheel}[windows]"
+          & $Python -m pip check
+
+          $Exe = & scripts/build_windows_desktop.ps1 -SourceRoot $Source -Python $Python -OutputRoot $Frozen -SourceCommit $env:GITHUB_SHA
+          $Bundle = Split-Path -Parent $Exe
+          Copy-Item -LiteralPath 'LICENSE', 'THIRD_PARTY_NOTICES.md' -Destination $Bundle
+          $Version = (& $Python -c "from importlib.metadata import version; print(version('winact-mcp'))").Trim()
+          $Portable = Join-Path $Dist "WinAct-$Version-windows-x64.zip"
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $Bundle, $Portable, [System.IO.Compression.CompressionLevel]::Optimal, $true
+          )
+
+          & $Python scripts/check_artifacts.py $Wheel $Sdist $Portable --denylist docs/source-denylist.md --must-not-contain config.local.toml --must-not-contain .claude --must-not-contain .mcp.json --must-not-contain .omx --must-not-contain photos_to_print --must-not-contain .fch
+
+          $Checksums = @($Wheel, $Sdist, $Portable) | ForEach-Object {
+            $Hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$Hash  $(Split-Path -Leaf $_)"
+          }
+          $Checksums | Set-Content -LiteralPath (Join-Path $Dist 'SHA256SUMS.txt') -Encoding utf8
+          & $Python -m pip list --format=freeze | Set-Content -LiteralPath (Join-Path $Dist 'build-environment.txt') -Encoding utf8
+          $PythonVersion = & $Python --version
+          $Summary = @(
+            '# Windows x64 release candidate'
+            ''
+            "Source commit: $env:GITHUB_SHA"
+            "Version: $Version"
+            "Build interpreter: $PythonVersion (x64)"
+            ''
+            'Wheel, source distribution, and unsigned portable ZIP built and scanned.'
+            'Native Windows validation: pending on a disposable, unlocked desktop.'
+            'The build job does not exercise MCP transports, capture, UI Automation, input, or shutdown on a live desktop.'
+          )
+          $Summary | Set-Content -LiteralPath (Join-Path $Dist 'build-summary.md') -Encoding utf8
+          $Summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+      - name: Upload build artifacts for manual review
+        uses: actions/upload-artifact@v7
+        with:
+          name: winact-mcp-rc-x64-${{ github.sha }}
+          path: ${{ runner.temp }}/winact-release-candidate
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

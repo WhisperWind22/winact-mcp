@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+native/winact-native/target/
+
+# Virtual environments
+.venv/
+venv/
+
+# Local editors and OS files
+.DS_Store
+.idea/
+.vscode/
+
+# Local/runtime state that must not be published
+.omx/
+.omc/
+.claude/
+.mcp/
+.env
+.env.*
+*.log
+*.jsonl
+.release-evidence/
+src/winact_mcp/data/deployment-build.json
+*.whl
+*.tar.gz
+
+# Private local configuration and agent planning
+config.local.toml
+.mcp.json
+.planning/
+.superpowers/
+.worktrees/
+worktrees/

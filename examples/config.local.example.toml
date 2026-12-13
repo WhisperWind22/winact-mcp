@@ -1,0 +1,58 @@
+# Placeholder-only example. Copy to an external private path before editing.
+# Do not put real account names, credentials, private hosts, screenshots, logs,
+# local user paths, or production client config in this repository.
+
+[runtime]
+host = "127.0.0.1"
+port = 8767
+streamable_http_port = 8767
+sse_port = 8767
+# Optional test override for mocked platform checks. Leave unset for normal use.
+platform_name = "Windows"
+allowed_file_roots = []
+output_roots = []
+
+[capture]
+backend = "mss"
+
+[windows]
+backend = "pywin32"
+
+[input]
+enabled = false
+backend = "sendinput"
+require_control_lease = true
+
+[security]
+enable_uac_broker = false
+# Valid values: "require_force", "deny", "allow".
+destructive_policy = "require_force"
+
+[diagnostics]
+dir = ""
+output_dir = ""
+
+[files]
+allowed_roots = []
+
+[observe]
+output_roots = []
+
+[native]
+enabled = false
+executable = ""
+probe_timeout = 1.0
+startup_timeout = 2.0
+
+[wow]
+# Read by WoW handlers only when a ToolContext supplies this config.
+# Use placeholders here; keep real values in external private config.
+output_root = ""
+expected_app = ""
+expected_window = ""
+
+[ufo]
+# UFO requires an injected public adapter/factory. This placeholder does not
+# connect to anything by itself.
+adapter = "operator_injected_placeholder"
+timeout_seconds = 30

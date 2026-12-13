@@ -1,0 +1,76 @@
+"""Execute the installer stop function with fake processes, never a real stop."""
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell lifecycle regression")
+@pytest.mark.parametrize("mode", ["exited", "fallback", "fallback_no_task", "foreign", "stop_throws"])
+def test_installer_stop_uses_verified_pinned_process_and_marks_partial_stop(mode):
+    installer = Path(__file__).resolve().parents[2] / "scripts/install_windows_desktop.ps1"
+    source = r"""
+$ErrorActionPreference='Stop'
+$script:mode='MODE'
+$script:stopped=0;$script:killed=0;$script:disposed=0;$script:handles=0
+$script:serverStopIssued=$false
+$expected='C:\Program Files\WinAct\known\WinAct.exe'
+$manifest=[pscustomobject]@{installed_exe=$expected;sha256='knownhash'}
+$script:fake=[pscustomobject]@{Exited=$false;MainModule=[pscustomobject]@{FileName=$expected}}
+if($script:mode -eq 'foreign'){$script:fake.MainModule.FileName='C:\foreign.exe'}
+$script:fake|Add-Member ScriptProperty Handle {$script:handles++;return 123}
+$script:fake|Add-Member ScriptProperty HasExited {return $this.Exited}
+$script:fake|Add-Member ScriptMethod WaitForExit {param($timeout);return $this.Exited}
+$script:fake|Add-Member ScriptMethod Dispose {$script:disposed++}
+$script:fake|Add-Member ScriptMethod Kill {
+    if(-not [object]::ReferenceEquals($this,$script:fake)){throw 'must kill the pinned object'}
+    $script:killed++;$this.Exited=$true
+}
+function Get-VerifiedListeners($Manifest){return 41}
+function Get-ScheduledTask {param($TaskName);if($script:mode -eq 'fallback_no_task'){return $null};return [pscustomobject]@{Actions=@([pscustomobject]@{Execute=$expected})}}
+function Get-Process {param($Id);return $script:fake}
+function Get-FileHash {param($LiteralPath,$Algorithm);return [pscustomobject]@{Hash='knownhash'}}
+function Assert-NoLinks($Path){}
+function Get-CimInstance {param($ClassName,$Filter);return [pscustomobject]@{ExecutablePath=$null}}
+function Stop-ScheduledTask {
+    param($TaskName)
+    $script:stopped++
+    if($script:mode -eq 'exited'){$script:fake.Exited=$true}
+    if($script:mode -eq 'stop_throws'){throw 'partial stop failure'}
+}
+function Stop-Process {
+    param($InputObject,$Id,[switch]$Force)
+    if($null -ne $Id -or -not [object]::ReferenceEquals($InputObject,$script:fake)){throw 'must stop the pinned object'}
+    $script:killed++;$InputObject.Exited=$true
+}
+$tokens=$null;$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('INSTALLER',[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'installer parse failed'}
+$function=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Stop-VerifiedServer'},$false)
+Invoke-Expression $function.Extent.Text
+$failed=$false
+try {Stop-VerifiedServer $manifest} catch {$failed=$true}
+if($script:mode -eq 'foreign'){
+    if(-not $failed -or $script:stopped -ne 0 -or $script:killed -ne 0 -or $script:serverStopIssued){throw 'foreign process was not refused before effect'}
+} elseif($script:mode -eq 'stop_throws'){
+    if(-not $failed -or $script:stopped -ne 1 -or -not $script:serverStopIssued){throw 'partial stop was not marked for rollback'}
+} else {
+    $expectedStops=if($script:mode -eq 'fallback_no_task'){0}else{1}
+    if($failed -or $script:stopped -ne $expectedStops -or -not $script:serverStopIssued){throw 'verified stop failed'}
+    if($script:mode -eq 'exited' -and $script:killed -ne 0){throw 'exited process was killed'}
+    if($script:mode -in @('fallback','fallback_no_task') -and $script:killed -ne 1){throw 'running process was not stopped through its handle'}
+}
+if($script:handles -ne 1 -or $script:disposed -ne 1){throw 'process handle lifecycle mismatch'}
+Write-Output 'lifecycle regression passed'
+""".replace("MODE", mode).replace("INSTALLER", str(installer).replace("'", "''"))
+    encoded = base64.b64encode(source.encode("utf-16le")).decode("ascii")
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "lifecycle regression passed" in result.stdout

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "WinAct": {
+      "command": "C:\\winact\\.venv\\Scripts\\winact-mcp.exe",
+      "args": [
+        "--serve",
+        "--transport",
+        "stdio",
+        "--tool-profile",
+        "observe"
+      ]
+    }
+  }
+}

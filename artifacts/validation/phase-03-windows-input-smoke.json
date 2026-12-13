@@ -1,0 +1,7 @@
+{
+  "phase": "03",
+  "reason": "unsupported_platform",
+  "scenarios": [],
+  "status": "blocked",
+  "version": "phase3-windows-smoke/v1"
+}
