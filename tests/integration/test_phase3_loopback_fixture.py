@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import copy
+import socket
+from threading import Thread
+import time
+from typing import Any
 
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 import pytest
+from uvicorn import Config, Server
 
 from tests.fixtures.phase3_loopback_fixture import (
     FIXTURE_VERSION,
@@ -24,15 +33,67 @@ def fixture_server() -> Phase3LoopbackFixture:
     )
 
 
+class _HttpFixture(Phase3LoopbackFixture):
+    async def _call_public_mcp_tool(
+        self, tool: str, arguments: dict[str, Any]
+    ) -> dict[str, Any]:
+        async with httpx.AsyncClient(trust_env=False, timeout=5) as client:
+            async with streamable_http_client(
+                self.server_transport, http_client=client
+            ) as (reader, writer, _):
+                async with ClientSession(reader, writer) as session:
+                    await session.initialize()
+                    result = await session.call_tool(tool, arguments)
+                    self.mcp_calls.append(tool)
+                    return dict(result.structuredContent or {})
+
+
+@pytest.fixture
+def http_server() -> Iterator[Phase3LoopbackFixture]:
+    # Keep the OS-assigned port reserved until Uvicorn takes over the socket.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        host, port = listener.getsockname()
+        fixture = _HttpFixture(
+            fixture_token="test-only-opaque-token",
+            server_transport=f"http://{host}:{port}/mcp",
+        )
+        server = Server(Config(
+            fixture.app.streamable_http_app(), host=host, port=port, log_level="error"
+        ))
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            deadline = time.monotonic() + 5
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    pytest.fail("Phase 3 MCP HTTP server did not start")
+                thread.join(timeout=0.01)
+            yield fixture
+        finally:
+            server.should_exit = True
+            thread.join(timeout=5)
+            assert not thread.is_alive(), "Phase 3 MCP HTTP server did not stop"
+
+
 def test_fixture_health_and_all_scenarios_are_bounded_and_reach_real_mcp(
     fixture_server: Phase3LoopbackFixture,
 ) -> None:
+    _check_scenarios(fixture_server, "http://127.0.0.1:9876/mcp")
+
+
+def test_all_scenarios_over_streamable_http(http_server: Phase3LoopbackFixture) -> None:
+    _check_scenarios(http_server, http_server.server_transport)
+    assert http_server.other_owner_snapshot == {"keys": 0, "buttons": 1}
+
+
+def _check_scenarios(fixture_server: Phase3LoopbackFixture, endpoint: str) -> None:
     assert fixture_server.handle_control(
         method="GET", path="/phase3-fixture/v1/health", peer_host="127.0.0.1"
     ) == {
         "version": FIXTURE_VERSION,
         "ready": True,
-        "server_transport": "http://127.0.0.1:9876/mcp",
+        "server_transport": endpoint,
         "delivery_mode": "simulated",
     }
 
