@@ -1,5 +1,5 @@
 {
-  "expected_tool_count": 57,
+  "expected_tool_count": 61,
   "exposure_modes": {
     "all": [
       {
@@ -6748,6 +6748,773 @@
             "text"
           ],
           "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "hwnd": {
+              "description": "Required foreground handle from active_window. The tool never activates another window.",
+              "title": "Hwnd",
+              "type": "integer"
+            },
+            "region": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional window-relative rectangle in physical pixels. Defaults to the visible window bounds."
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "title": "observeArguments",
+          "type": "object"
+        },
+        "name": "observe",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Click once only if the foreground window, geometry, hit, point and guard still match observe. Wait for a region change or target color. Check input_sent separately from effect_verified; never replay on timeout.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "control_lease_token": {
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "effect": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle to check after clicking. Choose a small area that identifies the expected result."
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+            },
+            "rgb": {
+              "anyOf": [
+                {
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "prefixItems": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional expected RGB at the effect rectangle center. Otherwise require a visible change in that rectangle.",
+              "title": "Rgb"
+            },
+            "timeout_ms": {
+              "default": 1000,
+              "description": "Observation budget in milliseconds (0–5000). Never retries input.",
+              "title": "Timeout Ms",
+              "type": "integer"
+            },
+            "x": {
+              "description": "Zero-based horizontal pixel in the original observe image.",
+              "title": "X",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Zero-based vertical pixel in the original observe image.",
+              "title": "Y",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "x",
+            "y",
+            "guard",
+            "effect",
+            "control_lease_token"
+          ],
+          "title": "act_checkedArguments",
+          "type": "object"
+        },
+        "name": "act_checked",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Hover then send Ctrl+C once in the observed window. Read only a fresh clipboard update from its process and parse an English or Russian PoE 2 item. Replaces clipboard contents; never returns previous text.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "control_lease_token": {
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+            },
+            "timeout_ms": {
+              "default": 800,
+              "description": "Observation budget in milliseconds (0–5000). Never retries input.",
+              "title": "Timeout Ms",
+              "type": "integer"
+            },
+            "x": {
+              "description": "Zero-based horizontal pixel in the original observe image.",
+              "title": "X",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Zero-based vertical pixel in the original observe image.",
+              "title": "Y",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "x",
+            "y",
+            "guard",
+            "control_lease_token"
+          ],
+          "title": "inspect_itemArguments",
+          "type": "object"
+        },
+        "name": "inspect_item",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Move one visual footprint to a matching empty slot. Drag once, or pick and explicitly confirm place with the returned continuation after checking the cursor. Requires matching pixels, not just occupancy. Never retry an uncertain move.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "control_lease_token": {
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "destination": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Same-size, non-overlapping frame-relative destination footprint."
+            },
+            "empty_reference": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Separate known-empty footprint in the same frame. Destination must match it pixel for pixel."
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+            },
+            "mode": {
+              "description": "drag sends a single drag; pick stops before placement. Only call place after independently confirming the held item.",
+              "enum": [
+                "drag",
+                "pick",
+                "place"
+              ],
+              "title": "Mode",
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle enclosing the entire source footprint. Use identical rectangles for pick and place."
+            },
+            "timeout_ms": {
+              "default": 1000,
+              "description": "Observation budget in milliseconds (0–5000). Never retries input.",
+              "title": "Timeout Ms",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "mode",
+            "source",
+            "destination",
+            "empty_reference",
+            "guard",
+            "control_lease_token"
+          ],
+          "title": "move_verifiedArguments",
+          "type": "object"
+        },
+        "name": "move_verified",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
           "type": "object"
         }
       }
@@ -43409,6 +44176,70 @@
       "order": 100004,
       "output_schema_status": "structured_content_v1",
       "security_gate": "explicit semantic opt-in; local stdio observe profile; password values refused"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "capture",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "observe",
+      "order": 100005,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "act_checked",
+      "order": 100006,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "inspect_item",
+      "order": 100007,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "move_verified",
+      "order": 100008,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
     }
   ]
 }

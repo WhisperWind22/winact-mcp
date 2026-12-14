@@ -644,6 +644,7 @@ def shared_drag_delivery(
     hold_after: float,
     move_steps: int,
     sleep_fn: Callable[[float], None],
+    before_press: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Deliver the sole drag event sequence used by generic and WoW tools."""
     validate_input_sequence(backend, button=button)
@@ -656,6 +657,8 @@ def shared_drag_delivery(
     )
     if hold_before > 0:
         sleep_fn(float(hold_before))
+    if before_press is not None:
+        before_press()
     registry.mouse_down(button, backend_name)
     _deliver_counted(
         lambda: backend.mouse_down(button=button),

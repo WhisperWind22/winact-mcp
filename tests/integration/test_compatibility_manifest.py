@@ -17,7 +17,7 @@ _EXPECTED_MODE_COUNTS = {
     "wow": 53,
     "ufo": 52,
     "native": 51,
-    "all": 54,
+    "all": 58,
     "desktop": 25,
     "observe": 9,
     "semantic_stdio": 12,
@@ -50,9 +50,8 @@ def test_manifest_matches_registry_and_matrix() -> None:
     manifest = build_manifest()
     tools = manifest["tools"]
 
-    assert len(tools) == 57
     names = [row["name"] for row in tools]
-    assert len(set(names)) == 57
+    assert len(set(names)) == len(tools) == len(ALL_TOOL_SPECS)
 
     specs_by_name = {spec.name: spec for spec in ALL_TOOL_SPECS}
     assert set(names) == set(specs_by_name)
@@ -113,7 +112,7 @@ def test_native_behavior_mode_has_no_manifest_or_schema_expansion() -> None:
     native_entries = manifest["exposure_modes"]["native"]
 
     assert native_entries == default_entries
-    assert len(manifest["tools"]) == 57
+    assert len(manifest["tools"]) == len(ALL_TOOL_SPECS)
     assert {entry["name"] for entry in native_entries} <= {
         entry["name"] for entry in manifest["tools"]
     }

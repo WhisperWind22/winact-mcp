@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from importlib.metadata import PackageNotFoundError, version
 import os
 import re
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from winact_mcp import __repository__, __version__
+from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 from mcp.types import CallToolResult, ImageContent
 
 from winact_mcp.backends.capabilities import public_capability_projection
@@ -278,8 +280,37 @@ def server_info(context: ToolContext) -> ToolResultEnvelope:
     """Return public package/runtime details without machine-local paths."""
     _execute_pending_external_providers(context)
     from winact_mcp.provenance import build_identity, source_identity
+
+    try:
+        sdk_version = version("mcp")
+    except PackageNotFoundError:
+        sdk_version = "unavailable"
     data = {
         "server_version": __version__,
+        "mcp_sdk_version": sdk_version,
+        "mcp_protocol": {
+            "supported_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
+            # ToolContext is shared; only initialize has the per-session answer.
+            "negotiated_version_source": "initialize.result.protocolVersion",
+        },
+        "coordinate_contract": {
+            "units": "physical_screen_pixels",
+            "screen_origin": "primary_monitor_top_left",
+            "axes": {"x": "right", "y": "down"},
+            "negative_coordinates": True,
+            "screenshot": {
+                "origin": "captured_area_top_left",
+                "pixels_per_screen_pixel": 1,
+                "displayed_point": "zero_based_pixel_in_displayed_image_excluding_padding",
+                "screen_x": "left + floor((x + 0.5) * width / displayed_width)",
+                "screen_y": "top + floor((y + 0.5) * height / displayed_height)",
+                "bounds": (
+                    "Use physical left/top of the captured area (e.g. region or selected "
+                    "monitor) and original screenshot width/height. Do not apply DPI "
+                    "scaling or assume an unknown origin."
+                ),
+            },
+        },
         "repository": __repository__,
         "implementation": "winact_mcp.package",
         "source_identity": source_identity(),

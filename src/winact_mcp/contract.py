@@ -33,7 +33,7 @@ EXPOSURE_MODE_CONFIGS: dict[str, AppConfig] = {
     "wow": AppConfig(enabled_extensions=frozenset({"wow"})),
     "ufo": AppConfig(enabled_extensions=frozenset({"ufo"})),
     "native": AppConfig(enabled_extensions=frozenset({"native"})),
-    "all": AppConfig(enabled_extensions=frozenset({"wow", "ufo", "native"})),
+    "all": AppConfig(enabled_extensions=frozenset({"wow", "ufo", "native", "checked"})),
     "desktop": AppConfig(tool_profile="desktop"),
     "observe": AppConfig(tool_profile="observe"),
     "semantic_stdio": AppConfig(

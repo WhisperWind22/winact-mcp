@@ -604,6 +604,11 @@ class PyWin32WindowBackend:
         self._uia_worker: Any | None = None
         self._uia_worker_lock = Lock()
 
+    def cursor_position(self) -> tuple[int, int]:
+        """Read signed screen coordinates without moving the cursor."""
+        x, y = self._gui.GetCursorPos()
+        return int(x), int(y)
+
     def active_window_handle(self) -> int:
         """Return the current foreground window handle."""
         return int(self._gui.GetForegroundWindow())

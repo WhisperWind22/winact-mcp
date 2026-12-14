@@ -41,6 +41,9 @@ INPUT_ACTION_TOOLS = frozenset(
     {
         "click",
         "drag",
+        "act_checked",
+        "inspect_item",
+        "move_verified",
         "type_text",
         "hotkey",
         "scroll",

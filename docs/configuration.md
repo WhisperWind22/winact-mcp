@@ -112,7 +112,7 @@ winact-mcp --serve \
 | `--host` | host string | Defaults to `127.0.0.1`. Non-loopback binds fail closed. |
 | `--port` | TCP port | Defaults to `8767`. Used for Streamable HTTP and default SSE port. |
 | `--config` | path | Optional TOML path. Use an external private path for real values. |
-| `--extension` | `wow`, `ufo`, `native`, `semantic`, `game` | May be repeated. `game` aliases to `wow` only. `semantic` requires `--transport stdio --tool-profile observe`. |
+| `--extension` | `wow`, `ufo`, `native`, `semantic`, `checked`, `game` | May be repeated. `game` aliases to `wow` only. `semantic` requires `--transport stdio --tool-profile observe`. `checked` adds [frame-bound operations](usage.md#checked-operations) only in `full`. |
 
 `full` and `desktop` CLI servers reserve one controller slot for the Windows
 user/session/desktop even when input is disabled. `observe` does not reserve it.

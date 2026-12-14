@@ -139,7 +139,7 @@ def test_provider_contributions_cannot_change_frozen_tool_registry() -> None:
     assert tuple(spec.name for spec in TOOL_SPECS) == expected
     assert tuple(spec.name for spec in exposed_specs()) == expected_default
     assert tuple(spec.name for spec in exposed_specs(enabled_extensions=("wow", "ufo"))) == tuple(
-        spec.name for spec in ALL_TOOL_SPECS if spec.extension_gate != "semantic"
+        spec.name for spec in ALL_TOOL_SPECS if spec.extension_gate in {None, "wow", "ufo"}
     )
 
 

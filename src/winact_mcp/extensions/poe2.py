@@ -1,0 +1,153 @@
+"""Process and clipboard format checks for the optional PoE 2 item reader."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+_EXECUTABLES = {
+    "pathofexile.exe",
+    "pathofexilesteam.exe",
+    "pathofexile_x64.exe",
+    "pathofexile_x64steam.exe",
+    "pathofexile2.exe",
+    "pathofexile2steam.exe",
+}
+_MAX_CHARS = 16_384
+_MAX_LINES = 128
+_MAX_LINE_CHARS = 512
+_INVALID = "invalid_item_format"
+_DIVIDER = "--------"
+_CLASS_LABELS = {"item class", "class", "класс предмета", "класс"}
+_RARITIES = {
+    "rarity": {
+        "normal", "magic", "rare", "unique", "gem", "currency", "divination card", "quest",
+    },
+    "редкость": {
+        "обычный", "волшебный", "редкий", "уникальный", "камень", "валюта",
+        "гадальная карта", "задание",
+    },
+}
+_REQUIREMENTS = {"requires", "requirements", "требуется", "требования"}
+_ATTRIBUTES = {
+    "level": "level", "уровень": "level", "ур": "level",
+    "strength": "strength", "str": "strength", "сила": "strength", "сил": "strength",
+    "dexterity": "dexterity", "dex": "dexterity", "ловкость": "dexterity", "ловк": "dexterity",
+    "intelligence": "intelligence", "int": "intelligence", "интеллект": "intelligence", "инт": "intelligence",
+}
+
+
+def matches_process(name: str) -> bool:
+    """Match an executable basename, never a title, path or command line."""
+    return isinstance(name, str) and name.isascii() and name.lower() in _EXECUTABLES
+
+
+def _field(line: str) -> tuple[str, str]:
+    label, _, value = line.partition(":")
+    return label.strip().casefold(), value.strip()
+
+
+def _number(value: str, maximum: int = 100) -> int:
+    if not re.fullmatch(r"[0-9]{1,4}", value):
+        raise ValueError(_INVALID)
+    number = int(value)
+    if not 1 <= number <= maximum:
+        raise ValueError(_INVALID)
+    return number
+
+
+def _add_requirement(requirements: dict[str, int], token: str) -> None:
+    # Inline copies use "64 (unmet) Dex"; older copies use "Dex: 64 (unmet)".
+    clean = re.sub(r"\((?:augmented|unmet)\)", "", token.casefold())
+    if ":" in clean:
+        label, amount = _field(clean)
+    else:
+        words = clean.split()
+        if len(words) != 2:
+            raise ValueError(_INVALID)
+        label, amount = words
+        if label.isdecimal():
+            label, amount = amount, label
+    key = _ATTRIBUTES.get(label.removesuffix("."))
+    if key is None or key in requirements:
+        raise ValueError(_INVALID)
+    requirements[key] = _number(amount, 100 if key == "level" else 9999)
+
+
+def parse_item(text: str) -> dict[str, Any]:
+    """Parse one bounded English or Russian item copy without guessing missing levels."""
+    if not isinstance(text, str) or not 0 < len(text) <= _MAX_CHARS:
+        raise ValueError(_INVALID)
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text):
+        raise ValueError(_INVALID)
+    lines = text.removeprefix("\ufeff").strip().splitlines()
+    if not 5 <= len(lines) <= _MAX_LINES or any(len(line) > _MAX_LINE_CHARS for line in lines):
+        raise ValueError(_INVALID)
+    class_label, item_class = _field(lines[0])
+    rarity_label, rarity = _field(lines[1])
+    expected_rarity = "редкость" if class_label.startswith("класс") else "rarity"
+    if (
+        class_label not in _CLASS_LABELS
+        or not item_class
+        or ":" in item_class
+        or rarity_label != expected_rarity
+        or rarity.casefold() not in _RARITIES[expected_rarity]
+    ):
+        raise ValueError(_INVALID)
+    divider = 3 if lines[3].strip() == _DIVIDER else 4
+    names = [line.strip() for line in lines[2:divider]]
+    if lines[divider].strip() != _DIVIDER or any(
+        not name or ":" in name or name == _DIVIDER for name in names
+    ):
+        raise ValueError(_INVALID)
+
+    requirements: dict[str, int] = {}
+    properties: list[str] = []
+    item_level = None
+    multiline = False
+    has_stat = False
+    for raw in lines[divider + 1:]:
+        line = raw.strip()
+        if not line or line == _DIVIDER:
+            if multiline and not requirements:
+                raise ValueError(_INVALID)
+            multiline = False
+            continue
+        label, value = _field(line)
+        if label in _CLASS_LABELS or label in _RARITIES:
+            raise ValueError(_INVALID)
+        if label in {"item level", "уровень предмета"}:
+            if item_level is not None:
+                raise ValueError(_INVALID)
+            item_level = _number(value)
+        elif label in _REQUIREMENTS:
+            if requirements or multiline or ":" not in line:
+                raise ValueError(_INVALID)
+            multiline = not value
+            if value:
+                for token in value.split(","):
+                    _add_requirement(requirements, token)
+        elif label in {"required level", "требуемый уровень", "требуется уровень"}:
+            _add_requirement(requirements, f"level {value}")
+        elif multiline:
+            _add_requirement(requirements, line)
+        else:
+            # A standalone Level: is a gem property, not a character requirement.
+            properties.append(line)
+            if not has_stat and label and value and any(char.isdecimal() for char in value):
+                has_stat = True
+    if (multiline and not requirements) or not (item_level or requirements or has_stat):
+        raise ValueError(_INVALID)
+    return {
+        "name": names[0],
+        "base_type": names[1] if len(names) == 2 else None,
+        "item_class": item_class,
+        "rarity": rarity,
+        "required_level": requirements.get("level"),
+        "item_level": item_level,
+        "requirements": requirements,
+        "properties": properties,
+    }
+
+
+__all__ = ["matches_process", "parse_item"]

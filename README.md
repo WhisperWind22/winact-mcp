@@ -101,6 +101,11 @@ A client running on another computer cannot reach
 this machine through its own `localhost`. Non-loopback binds are rejected; this
 server has no remote authentication/TLS perimeter.
 
+Run `winact-mcp --check-connection --json` on the client machine to probe
+the loopback HTTP endpoint without capturing the screen or sending input.
+For single-use window observations, checked clicks, item inspection and
+verified transfers, see the opt-in [checked workflow](docs/usage.md#checked-operations).
+
 Use `winact-mcp --doctor --json` to check installed prerequisites and
 configuration. Doctor does not capture the desktop, send input or certify
 native operation.

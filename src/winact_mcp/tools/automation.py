@@ -715,9 +715,11 @@ def batch(
                 item.update({"status": "error", "error": code})
                 hard_stop = code.casefold() in _BATCH_HARD_STOP_CODES
         results.append(item)
-        if hard_stop:
+        # Pickup requires a separate cursor check, even on a successful receipt.
+        if hard_stop or (tool == "move_verified" and item.get("data", {}).get("mode") == "pick"):
             break
-        if stop_on_error and item.get("status") not in {"ok", None}:
+        checked = tool in {"observe", "act_checked", "inspect_item", "move_verified"}
+        if (stop_on_error or checked) and item.get("status") not in {"ok", None}:
             break
     child_receipts = [_child_receipt(item) for item in results]
     aggregate_status = (

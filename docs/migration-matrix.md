@@ -76,8 +76,8 @@ Current status: G007 Host/Origin hardening is documented as implemented in the s
 The historical inventory above remains 52 legacy rows. The current registry adds
 `uac_inspect` and `uac_respond` as guarded tools; both are absent when
 `include_guarded=false`. Their backend is disabled until explicitly configured.
-Three semantic read tools are separate additive entries. The full metadata
-inventory has 57 names, but no supported mode exposes all 57 together.
+Three semantic reads and four checked operations are separate additive entries.
+The full metadata inventory has 61 names, but no mode exposes all 61 together.
 
 | Profile | Expected tool count | Extension-specific additions | Compatibility note |
 | --- | ---: | --- | --- |
@@ -86,6 +86,7 @@ inventory has 57 names, but no supported mode exposes all 57 together.
 | `ufo` | 52 | `ufo_run` | Requires an injected public adapter or factory; no host, account, path, port, token, or secret defaults are embedded. |
 | `native` | 51 | none | Alternate native behavior is metadata for `screenshot`, `capture_diagnostics`, and `record_region`. |
 | `wow` + `ufo` + `native` in full mode | 54 | the three WoW/UFO tool names | `native` contributes runtime/backend metadata only; semantic tools require a different profile. |
+| `checked` in full mode | 55 | `observe`, `act_checked`, `inspect_item`, `move_verified` | Adds four tools, giving 58 together with `wow`, `ufo` and `native`. |
 | `desktop` | 25 | none | Restricts direct registration and batch to the selected desktop tools. |
 | `observe` | 9 | none | Observation/status tools only; no input or batch. |
 | `observe` + `semantic` over stdio | 12 | `ui_snapshot`, `ui_find`, `ui_read` | Read-only COM observations; semantic exposure is rejected for HTTP/SSE or other profiles. |

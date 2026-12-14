@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +16,15 @@ class FakeClipboardModule:
     def __init__(self, value: Any = "hello") -> None:
         self.value = value
         self.calls: list[object] = []
+        self.sequence = 20
+        self.owner = 42
+
+    def GetClipboardSequenceNumber(self) -> int:
+        return self.sequence
+
+    def GetClipboardOwner(self) -> int:
+        self.calls.append("owner")
+        return self.owner
 
     def OpenClipboard(self) -> None:
         self.calls.append("open")
@@ -68,3 +79,114 @@ def test_clipboard_backend_closes_after_read_failure() -> None:
 def test_clipboard_backend_rejects_non_windows_platform() -> None:
     with pytest.raises(UnsupportedPlatformError):
         PyWin32ClipboardBackend(platform_name="Linux", module=FakeClipboardModule())
+
+
+@pytest.fixture
+def clipboard(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeClipboardModule, PyWin32ClipboardBackend]:
+    module = FakeClipboardModule("Сапоги")
+    process = SimpleNamespace(GetWindowThreadProcessId=lambda hwnd: (7, 123 if hwnd == 42 else 456))
+    monkeypatch.setitem(sys.modules, "win32process", process)
+    return module, PyWin32ClipboardBackend(platform_name="Windows", module=module, open_attempts=1)
+
+
+def test_fresh_read_distinguishes_identical_copies_and_sequence_wrap(clipboard) -> None:
+    module, backend = clipboard
+    module.sequence = -1
+    previous = backend.sequence_number()
+    assert previous == 0xFFFFFFFF
+    assert backend.read_updated_text(previous, 123) is None
+    assert module.calls == []
+
+    for sequence in (1, 2):
+        module.sequence = sequence
+        assert backend.read_updated_text(previous, 123) == "Сапоги"
+        previous = sequence
+    assert module.calls.count("close") == 2
+    assert "empty" not in module.calls
+    assert not any(isinstance(call, tuple) and call[0] == "set" for call in module.calls)
+
+
+def _win32_failure(*args: Any) -> None:
+    raise OSError("private data")
+
+
+def test_fresh_read_rejects_unavailable_sequence(clipboard, monkeypatch) -> None:
+    module, backend = clipboard
+    module.sequence = 0
+    with pytest.raises(RuntimeError, match="^clipboard_sequence_unavailable$"):
+        backend.sequence_number()
+    monkeypatch.setattr(module, "GetClipboardSequenceNumber", _win32_failure)
+    with pytest.raises(RuntimeError, match="^clipboard_sequence_unavailable$"):
+        backend.read_updated_text(19, 123)
+    assert module.calls == []
+
+
+@pytest.mark.parametrize("previous,pid", [(0, 123), (19, 0), (19, -1)])
+def test_fresh_read_needs_known_baseline_and_pid(clipboard, previous, pid) -> None:
+    module, backend = clipboard
+    with pytest.raises(ValueError):
+        backend.read_updated_text(previous, pid)
+    assert module.calls == []
+
+
+@pytest.mark.parametrize("owner,code", [(0, "unavailable"), (43, "mismatch")])
+def test_fresh_read_checks_owner_before_accessing_data(clipboard, owner, code) -> None:
+    module, backend = clipboard
+    module.owner = owner
+    with pytest.raises(RuntimeError, match=f"^clipboard_owner_{code}$"):
+        backend.read_updated_text(19, 123)
+    assert module.calls == ["open", "owner", "close"]
+
+
+def test_unresolvable_owner_is_not_permission_to_read(clipboard, monkeypatch) -> None:
+    module, backend = clipboard
+    monkeypatch.setattr(sys.modules["win32process"], "GetWindowThreadProcessId", _win32_failure)
+    with pytest.raises(RuntimeError, match="^clipboard_owner_unavailable$"):
+        backend.read_updated_text(19, 123)
+    assert module.calls == ["open", "owner", "close"]
+
+
+@pytest.mark.parametrize("values", [(20, 21), (20, 20, 21)])
+def test_fresh_read_rejects_change_during_open_or_read(clipboard, monkeypatch, values) -> None:
+    module, backend = clipboard
+    monkeypatch.setattr(module, "GetClipboardSequenceNumber", iter(values).__next__)
+    with pytest.raises(RuntimeError, match="^clipboard_sequence_changed$"):
+        backend.read_updated_text(19, 123)
+    assert module.calls[-1] == "close"
+    if len(values) == 2:
+        assert ("get", 13) not in module.calls
+
+
+def test_fresh_read_rejects_owner_change_during_read(clipboard, monkeypatch) -> None:
+    module, backend = clipboard
+    monkeypatch.setattr(module, "GetClipboardOwner", iter((42, 43)).__next__)
+    with pytest.raises(RuntimeError, match="^clipboard_owner_mismatch$"):
+        backend.read_updated_text(19, 123)
+    assert module.calls[-1] == "close"
+
+
+@pytest.mark.parametrize("value", [None, b"not Unicode"])
+def test_changed_non_text_clipboard_is_not_a_pending_copy(clipboard, value) -> None:
+    module, backend = clipboard
+    module.value = value
+    with pytest.raises(RuntimeError, match="^clipboard_text_unavailable$"):
+        backend.read_updated_text(19, 123)
+    assert module.calls[-1] == "close"
+
+
+@pytest.mark.parametrize(
+    "method,code",
+    [
+        ("OpenClipboard", "clipboard_busy"),
+        ("GetClipboardOwner", "clipboard_owner_unavailable"),
+        ("GetClipboardData", "clipboard_read_failed"),
+        ("CloseClipboard", "clipboard_read_failed"),
+    ],
+)
+def test_fresh_read_sanitizes_api_errors(clipboard, monkeypatch, method, code) -> None:
+    module, backend = clipboard
+    monkeypatch.setattr(module, method, _win32_failure)
+    with pytest.raises(RuntimeError, match=f"^{code}$"):
+        backend.read_updated_text(19, 123)
+    if method in {"GetClipboardOwner", "GetClipboardData"}:
+        assert module.calls[-1] == "close"

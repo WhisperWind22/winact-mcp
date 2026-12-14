@@ -85,7 +85,7 @@ def _render_default_posture_report(config_path: Path) -> str:
         ("input_enabled", str(cfg.input_enabled).lower()),
         (
             "enabled_extensions",
-            "none (wow, ufo, native, semantic all require explicit --extension opt-in)",
+            "none (wow, ufo, native, semantic, checked all require explicit --extension opt-in)",
         ),
         ("destructive_policy", cfg.destructive_policy),
         (

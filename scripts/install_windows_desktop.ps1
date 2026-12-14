@@ -9,6 +9,7 @@ param(
     [string]$SigningThumbprint,
     [string]$TimestampServer = 'http://timestamp.sectigo.com',
     [switch]$EnableWow,
+    [switch]$EnableChecked,
     [switch]$ValidateOnly,
     [switch]$StageOnly,
     [string]$RollbackBackup
@@ -264,6 +265,7 @@ try {
     if ($ownerSid -eq 'S-1-5-18') { throw 'Normal server owner must be an interactive user' }
     $arguments = '--serve-dual --config "' + $runtimeConfigPath + '"'
     if ($EnableWow) { $arguments += ' --extension wow' }
+    if ($EnableChecked) { $arguments += ' --extension checked' }
     $action = New-ScheduledTaskAction -Execute $installedExe -Argument $arguments -WorkingDirectory $installRoot
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $ownerSid
     $serverPrincipal = New-ScheduledTaskPrincipal -UserId $ownerSid -LogonType Interactive -RunLevel Highest

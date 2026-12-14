@@ -78,6 +78,58 @@ are still required. There are no general semantic mutation tools yet. Ordinary
 it. Requested names and values are visible to your client/model provider;
 see the [reference and privacy contract](semantic-uia-contract.md).
 
+## Check the connection without a script
+
+Register `http://127.0.0.1:8767/mcp` as a Streamable HTTP server in the
+client. For a remote desktop, arrange a trusted loopback tunnel separately.
+Run `winact-mcp --check-connection --json` on the client machine. This probes
+TCP, MCP initialization, `server_info` and tool discovery, not the client's
+registration. It does not capture a desktop. Use `--port` for another local
+port. Check `initialize` for the negotiated protocol and server wrapper;
+use `server_info.data.server_version` and `build_identity` for WinAct.
+After restarting the client, check that it lists the tools and, only on an
+authorized desktop, try `server_info`, `active_window`, then `screenshot`
+with an explicit region. A successful probe alone does not verify capture.
+
+## Checked operations
+
+Start the `full` server with `--extension checked` and region capture (`mss`).
+This adds four tools, not an autonomous loop. Keep input disabled for observation.
+For actions enable input, acquire a control lease and supply `control_lease_token`
+even if ordinary input does not require one. Work on an unlocked, unobstructed
+desktop. Do not automate a third-party application unless its rules permit it.
+
+1. Use `active_window`, then `observe` with that exact `hwnd` and optionally
+   a window-relative `region`. It captures **screen pixels**, including any
+   overlapping content. Use the smallest useful region. Only the most recent
+   frame per app is usable, for 30 seconds. No frame is written to disk.
+2. Work in original image pixels, origin `(0,0)`. Rectangles are
+   `{left, top, width, height}`. For a resized preview, map x to
+   `floor((x + 0.5) * original_width / displayed_width)` and likewise for y.
+   Do not add the returned screen origin for checked calls. Choose a `guard`
+   covering the active tab or another stable, distinguishing panel marker.
+3. Choose **one** operation. Pass `frame_id`, `guard` and the lease token.
+   Obtain another observation before another action. Never repeat input after
+   an uncertain receipt. Check `input_sent` (`null` means uncertain) and
+   `effect_verified` separately. The server does not answer confirmation dialogs.
+
+| Tool | Additional arguments and evidence |
+| --- | --- |
+| `act_checked` | `x`, `y`, `effect` and optionally `rgb: [r,g,b]`. Click once, then wait up to `timeout_ms` for a change in `effect` or the exact target color at its center. A matching color before input is refused. The image is the last checked effect crop, not the whole screen. A change alone does not identify a particular dialog. |
+| `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Hover and send Ctrl+C once. The clipboard is overwritten, not saved or restored. A new sequence number, matching owner PID and recognized English/Russian item format are required. Identical copies are valid. Only parsed item fields are returned; they are visible to the client. |
+| `move_verified` | `source`, `destination`, `empty_reference` and `mode`. Mark complete, same-sized, disjoint footprints and an independent known-empty reference, all outside the guard. The destination must match the reference exactly. `drag` sends one drag. `pick` clicks once and verifies both slots look empty. Independently check the held item before requesting `place` with the returned `continuation_id` as `frame_id`, unchanged rectangles and the same lease. Never place if uncertain. |
+
+Move results show the source and destination crops side by side and report
+`operation_id`, `last_confirmed_step`, expected and observed pixels. Final success
+requires an empty source and an exact visual match at the destination. This
+cannot distinguish visually identical items or prove what is held on a custom
+cursor (`cursor_state: unknown`). Hover highlights, tooltips, nonuniform empty
+slots and animations inside a checked area can cause conservative refusals.
+After a disconnect, changed focus, mouse movement or timeout, inspect the
+screen and cursor before deciding how to recover. There is no automatic resume.
+A failed checked call stops `batch` even with `stop_on_error=false`; a successful
+pickup also ends the batch. Release the lease when finished.
+
 ## Check the connection with the Python MCP SDK
 
 Run this with the same virtual environment used for the install. The `mcp`

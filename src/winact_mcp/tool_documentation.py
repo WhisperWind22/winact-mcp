@@ -18,6 +18,10 @@ from .tools.contracts import ToolHandler
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "server_info": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+    "observe": "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.",
+    "act_checked": "Click once only if the foreground window, geometry, hit, point and guard still match observe. Wait for a region change or target color. Check input_sent separately from effect_verified; never replay on timeout.",
+    "inspect_item": "Hover then send Ctrl+C once in the observed window. Read only a fresh clipboard update from its process and parse an English or Russian PoE 2 item. Replaces clipboard contents; never returns previous text.",
+    "move_verified": "Move one visual footprint to a matching empty slot. Drag once, or pick and explicitly confirm place with the returned continuation after checking the cursor. Requires matching pixels, not just occupancy. Never retry an uncertain move.",
     "screenshot": "Capture one desktop, monitor or window frame as an MCP image. Use the returned capture metadata when interpreting coordinates; pixels may contain private application content.",
     "capture_diagnostics": "Inspect capture backend availability and bounded probe results. This may capture a frame; it does not certify every application or capture mode.",
     "uia_snapshot": "Read a bounded structural Windows accessibility tree using optional application/title filters. These nodes do not provide semantic action references; use their bounds with coordinate input, or opt into the ui_* read tools.",
@@ -185,6 +189,23 @@ _PARAMETERS: dict[str, str] = {
 }
 
 _OVERRIDES: dict[str, dict[str, str]] = {
+    "observe": {
+        "hwnd": "Required foreground handle from active_window. The tool never activates another window.",
+        "region": "Optional window-relative rectangle in physical pixels. Defaults to the visible window bounds.",
+    },
+    **{name: {
+        "frame_id": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+        "guard": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match.",
+        "x": "Zero-based horizontal pixel in the original observe image.",
+        "y": "Zero-based vertical pixel in the original observe image.",
+        "effect": "Frame-relative rectangle to check after clicking. Choose a small area that identifies the expected result.",
+        "rgb": "Optional expected RGB at the effect rectangle center. Otherwise require a visible change in that rectangle.",
+        "mode": "drag sends a single drag; pick stops before placement. Only call place after independently confirming the held item.",
+        "source": "Frame-relative rectangle enclosing the entire source footprint. Use identical rectangles for pick and place.",
+        "destination": "Same-size, non-overlapping frame-relative destination footprint.",
+        "empty_reference": "Separate known-empty footprint in the same frame. Destination must match it pixel for pixel.",
+        "timeout_ms": "Observation budget in milliseconds (0–5000). Never retries input.",
+    } for name in ("act_checked", "inspect_item", "move_verified")},
     "click": {
         "element_name": "Unsupported legacy selector: omit or pass null/empty. A non-empty value returns unsupported_selector without clicking.",
         "control_type": "Unsupported legacy selector: omit or pass null/empty. Use ui_find for semantic observation, not this click selector.",

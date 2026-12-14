@@ -40,7 +40,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Start the MCP server with the selected transport.",
     )
     serving.add_argument("--doctor", action="store_true", help="Check local configuration and dependencies.")
-    parser.add_argument("--json", action="store_true", help="Emit the doctor report as JSON.")
+    serving.add_argument(
+        "--check-connection",
+        action="store_true",
+        help=(
+            "Probe Streamable HTTP at http://127.0.0.1:8767/mcp (10 seconds; "
+            "no desktop input or capture). Check registration in your MCP client separately."
+        ),
+    )
+    parser.add_argument("--json", action="store_true", help="Emit a diagnostic report as JSON.")
     parser.add_argument(
         "--tool-profile", choices=("full", "desktop", "observe"), default=None,
         help="Select a tool surface (default: full).",
@@ -52,10 +60,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="MCP transport (default: streamable-http).",
     )
     parser.add_argument(
-        "--host", default=None, help="Bind host for HTTP transports."
+        "--host", default=None, help="HTTP bind host or probe address (127.0.0.1 or ::1)."
     )
     parser.add_argument(
-        "--port", type=int, default=None, help="Bind port for HTTP transports."
+        "--port", type=int, default=None, help="HTTP bind or probe port."
     )
     parser.add_argument(
         "--sse-port", type=int, default=None, help="SSE port for --serve-dual."
@@ -69,7 +77,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--extension",
         action="append",
         default=[],
-        help="Enable an optional extension gate (wow, ufo, native, semantic; game aliases to wow).",
+        help=(
+            "Enable an optional extension gate (wow, ufo, native, semantic, "
+            "checked; checked requires --tool-profile full; game aliases to wow)."
+        ),
     )
     return parser
 
@@ -95,8 +106,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_semantic_child()
     parser = build_parser()
     args = parser.parse_args(arguments)
-    if args.json and not args.doctor:
-        parser.error("--json requires --doctor")
+    if args.json and not (args.doctor or args.check_connection):
+        parser.error("--json requires --doctor or --check-connection")
     if args.doctor:
         if any(value is not None for value in (args.transport, args.tool_profile, args.host,
                                                 args.port, args.sse_port)) or args.extension:
@@ -106,6 +117,22 @@ def main(argv: list[str] | None = None) -> int:
         return run_doctor(config_path=args.config, json_output=args.json)
     if args.serve_dual and args.transport == "stdio":
         parser.error("--serve-dual serves only HTTP and SSE")
+    if args.check_connection:
+        if any(value is not None for value in (
+            args.config, args.transport, args.tool_profile, args.sse_port
+        )) or args.extension:
+            parser.error("--check-connection accepts only --host, --port and --json")
+        if args.host not in (None, "127.0.0.1", "::1"):
+            parser.error("--check-connection requires a literal 127.0.0.1 or ::1 address")
+        if args.port is not None and not 1 <= args.port <= 65535:
+            parser.error("--check-connection requires a port from 1 to 65535")
+        if not _networking_allowed():
+            return 2
+        from .connection import run_connection_check
+
+        return run_connection_check(
+            ipv6=args.host == "::1", port=args.port or 8767, json_output=args.json
+        )
     if args.serve or args.serve_dual:
         args.transport = args.transport or "streamable-http"
         args.tool_profile = args.tool_profile or "full"
@@ -113,9 +140,7 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _serve(args: argparse.Namespace) -> int:
-    if args.transport == "stdio":
-        logging.basicConfig(stream=sys.stderr, level=logging.INFO, force=True)
+def _networking_allowed() -> bool:
     if sys.platform == "win32":
         from .backends.desktop_security import process_identity
         try:
@@ -124,10 +149,18 @@ def _serve(args: argparse.Namespace) -> int:
                 raise OSError("unknown process identity")
             if user_sid == "S-1-5-18":
                 print("winact-mcp: MCP networking must not run as SYSTEM", file=sys.stderr)
-                return 2
+                return False
         except Exception:
             print("winact-mcp: cannot verify process identity", file=sys.stderr)
-            return 2
+            return False
+    return True
+
+
+def _serve(args: argparse.Namespace) -> int:
+    if args.transport == "stdio":
+        logging.basicConfig(stream=sys.stderr, level=logging.INFO, force=True)
+    if not _networking_allowed():
+        return 2
     from .runtime import RuntimeConfig, windows_runtime_status
     status = windows_runtime_status()
     if not status.available:

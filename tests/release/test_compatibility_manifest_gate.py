@@ -31,5 +31,5 @@ def test_release_gate_keeps_native_behavior_inside_the_committed_52_tool_contrac
 
     release_checks.check_compatibility_manifest(Path("."))
     manifest = contract.build_manifest()
-    assert len(manifest["tools"]) == 57
+    assert len(manifest["tools"]) == manifest["expected_tool_count"]
     assert manifest["exposure_modes"]["native"] == manifest["exposure_modes"]["default"]

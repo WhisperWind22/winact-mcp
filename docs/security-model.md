@@ -49,10 +49,11 @@ Release-only operations do not depend on display enumeration or target matching.
 
 ## Output schema and compatibility
 
-The registry inventories 57 names: 52 historical migration rows, two guarded
-UAC consent tools and three semantic read tools. Default full exposure has 51
-tools, with consent disabled until configured; enabling `wow`, `ufo` and
-`native` gives 54. Semantic reads are exposed separately in the 12-tool stdio
+The registry inventories 61 names: 52 historical migration rows, two guarded
+UAC consent tools, three semantic reads and four checked operations. Default full
+exposure has 51 tools, with consent disabled until configured; enabling `wow`,
+`ufo` and `native` gives 54. `checked` adds four more; its inputs always require
+a control lease. Semantic reads are exposed separately in the 12-tool stdio
 observe profile. Stable tools use object-shaped `structuredContent` with declared
 `outputSchema`; contract tests check conformance for every declared schema.
 

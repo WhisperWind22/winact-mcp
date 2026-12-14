@@ -17,7 +17,7 @@ from .schemas import (
     TOOL_RESULT_OUTPUT_SCHEMA,
 )
 
-ExtensionGate = Literal["wow", "ufo", "native", "semantic"]
+ExtensionGate = Literal["wow", "ufo", "native", "semantic", "checked"]
 ExposureKind = Literal["default", "guarded", "extension"]
 OutputSchemaStatus = Literal[
     "structured_content_v1",
@@ -27,7 +27,7 @@ OutputSchemaStatus = Literal[
 
 MATRIX_RESOURCE = "migration-matrix.csv"
 EXPECTED_TOOL_COUNT = 52
-_EXTENSION_ALIASES = {"game": "wow", "wow": "wow", "ufo": "ufo", "native": "native", "semantic": "semantic"}
+_EXTENSION_ALIASES = {"game": "wow", "wow": "wow", "ufo": "ufo", "native": "native", "semantic": "semantic", "checked": "checked"}
 TOOL_PROFILES = ("full", "desktop", "observe")
 _OBSERVE_TOOLS = frozenset({
     "server_info", "screen_info", "screenshot", "uia_snapshot", "window_list",
@@ -271,7 +271,23 @@ SEMANTIC_TOOL_SPECS = tuple(
     )
     for index, name in enumerate(("ui_snapshot", "ui_find", "ui_read"))
 )
-ALL_TOOL_SPECS = TOOL_SPECS + ADDITIONAL_TOOL_SPECS + SEMANTIC_TOOL_SPECS
+CHECKED_TOOL_SPECS = tuple(
+    ToolSpec(
+        name=name, category="capture" if name == "observe" else "input",
+        module="winact_mcp.tools.checked", handler_module="winact_mcp.tools.checked",
+        source_line=100005 + index, default_exposure="opt-in full only", exposure="extension",
+        extension_gate="checked", extension_behavior_gate=None,
+        output_mode="json string" if name == "inspect_item" else "MCP Image",
+        output_schema_status="structured_content_v1" if name == "inspect_item" else "mcp_image_explicit",
+        annotations={"read_only": name == "observe", "destructive": name != "observe",
+                     "idempotent": False, "open_world": False},
+        security_gate="explicit opt-in; foreground window; input requires lease and single-use frame",
+        compatibility_status="additive frame-bound operations", migration_status="added",
+        required_extra_or_config="Windows region capture; --extension checked",
+    )
+    for index, name in enumerate(("observe", "act_checked", "inspect_item", "move_verified"))
+)
+ALL_TOOL_SPECS = TOOL_SPECS + ADDITIONAL_TOOL_SPECS + SEMANTIC_TOOL_SPECS + CHECKED_TOOL_SPECS
 
 
 def get_tool_spec(name: str) -> ToolSpec:
