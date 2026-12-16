@@ -227,11 +227,12 @@ def _shortcut_panel(frame: Frame, first: Any, second: Any, point: Point) -> Rect
             continue
         keys = Rectangle(left=left, top=top, width=width, height=height)
         badges = keys.crop(second)[:, :round(41 * scale)]
-        if not _matches(badges, keys.crop(first)[:, :badges.shape[1]]):
-            continue
+        # The translucent gaps between caps show animated scenery. Count
+        # only newly drawn bronze pixels stable in both hover samples.
         r, g, b = np.moveaxis(badges.astype(np.int16), -1, 0)
         bronze = (r >= 80) & (r > g) & (g - b >= 12) & (r - b < 80)
         bronze &= _changed(keys.crop(frame.pixels)[:, :badges.shape[1]], badges, 8)
+        bronze &= ~_changed(keys.crop(first)[:, :badges.shape[1]], badges, 3)
         if all(.23 < row.mean() < .9 for row in np.array_split(bronze, 3)):
             return keys
     return None

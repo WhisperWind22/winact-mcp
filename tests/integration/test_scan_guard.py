@@ -24,6 +24,28 @@ def test_park_waits_for_fading_letters_but_not_moving_scenery():
     assert not _card_present(world, card, changed_world)
 
 
+def test_shortcut_caps_require_stable_ink_not_static_scenery():
+    from winact_mcp.backends.capture import CaptureRegion
+    from winact_mcp.core.scan_guard import _shortcut_panel
+    from winact_mcp.state.frames import Frame, FrameWindow, Rectangle
+
+    region = CaptureRegion(0, 0, 480, 320)
+    window = FrameWindow(1, 2, "PathOfExileSteam.exe", "Game", CaptureRegion(0, 0, 2560, 1440), 1)
+    original = np.zeros((320, 480, 3), np.uint8)
+    frame = Frame(window, region, original, (0, 0), 0)
+    first = original.copy()
+    for y in (104, 133, 162):
+        first[y:y + 17, 175:207] = (173, 148, 107)
+    second = first.copy()
+    second[127, 194:209] = 35
+    assert _shortcut_panel(frame, first, second, (100, 100)) == Rectangle(
+        left=170, top=100, width=224, height=88,
+    )
+    second[133:150, 175:207] = (110, 95, 65)
+    assert _shortcut_panel(frame, first, second, (100, 100)) is None
+    assert _shortcut_panel(frame, original, first, (100, 100)) is None
+
+
 class Stash(Desktop):
     def __init__(self, change="none"):
         super().__init__()

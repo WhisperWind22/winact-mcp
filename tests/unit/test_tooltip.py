@@ -63,6 +63,22 @@ def test_side_card_over_a_bright_tab_ends_where_grid_returns():
     )
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_bright_scenery_touching_title_does_not_enlarge_card(side):
+    before = np.full((320, 560, 3), 70, np.uint8)
+    first = before.copy()
+    card = Rectangle(left=100, top=20, width=360, height=164)
+    pixels = card.crop(first)
+    pixels[:] = 8
+    pixels[0] = 210
+    pixels[15:30, 90:260:2] = 190
+    pixels[78:145:4, 40:320:3] = 175
+    second = first.copy()
+    edge = slice(82, 100) if side == "left" else slice(460, 478)
+    second[20:160, edge] = 150
+    assert find_tooltip(before, first, second, (280, 216)) == card
+
+
 def test_side_card_ends_even_with_half_the_footer_obscured_by_shortcuts():
     before = np.full((400, 600, 3), 65, dtype=np.uint8)
     after = before.copy()

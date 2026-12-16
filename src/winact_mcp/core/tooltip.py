@@ -96,8 +96,19 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
         if top + min_height >= len(image):
             break
         for left, right in _runs(image[top].max(axis=1) > 80, min_width):
+            # A bright patch of scenery can join the top stroke and make
+            # the card appear wider from frame to frame. Bound the stroke
+            # by the dark backing below it before checking for motion.
+            if right - left > _MAX_WIDTH or max(left + x0 - point[0], point[0] - right - x0 + 1) > _MAX_GAP:
+                continue
+            backing = image[top + 8:top + min_height, left:right].max(axis=2)
+            columns = np.flatnonzero((backing < 62).mean(axis=0) > .55)
+            if not columns.size:
+                continue
+            right = left + int(columns[-1]) + 1
+            left += int(columns[0])
             width = right - left
-            if width > _MAX_WIDTH or max(left + x0 - point[0], point[0] - right - x0 + 1) > _MAX_GAP:
+            if width < min_width:
                 continue
             if unstable[top, left + 5:right - 5].mean() > 0.01:
                 continue
