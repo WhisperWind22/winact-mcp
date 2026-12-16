@@ -128,6 +128,23 @@ def test_rejects_invalid_rgb_before_starting_ocr(monkeypatch, pixels):
     assert not evidence.tooltip_matches(pixels, parse_item(_BOOTS))
 
 
+def test_spaced_card_separates_ink_without_including_decorations_or_changing_original():
+    gray = np.zeros((180, 320), np.uint8)
+    gray[:3] = 200
+    gray[:28, :15] = 210
+    gray[14:33, 100:210:2] = 211
+    gray[66:68] = 180
+    gray[88:104, 60:220:3] = 145
+    gray[117:136, 80:240:2] = 194
+    before = gray.copy()
+    spaced = evidence._spaced_card(gray)
+    lines = list(evidence._runs(spaced[:, :, 0].max(axis=1) > 50, 6))
+    assert len(lines) == 3
+    assert all(b[0] - a[1] >= 32 for a, b in zip(lines, lines[1:]))
+    assert not spaced[:, :40].any()
+    assert np.array_equal(before, gray)
+
+
 def test_only_selected_noncontiguous_crop_goes_to_worker(monkeypatch):
     frame = np.full((120, 280, 3), 255, np.uint8)
     crop = frame[20:80, 15:95]

@@ -78,6 +78,19 @@ def test_grid_stroke_above_rounded_panel_is_not_a_second_header():
     )
 
 
+def test_unchanged_tab_underline_above_card_does_not_borrow_its_footer():
+    before = np.full((360, 480, 3), 60, dtype=np.uint8)
+    before[30, 90:230] = 210
+    after = before.copy()
+    after[55:220, 48:296] = 5
+    after[55, 48:296] = 210
+    after[65:73, 100:210:2] = 185
+    after[130:200:4, 80:260:3] = 200
+    assert find_tooltip(before, after, after, (160, 245)) == Rectangle(
+        left=48, top=55, width=248, height=165,
+    )
+
+
 def test_successive_items_share_card_position_but_not_title_and_stats():
     before = np.full((300, 460, 3), 60, dtype=np.uint8)
     box = Rectangle(left=150, top=30, width=260, height=160)

@@ -12,7 +12,7 @@ import sys
 from threading import Timer
 from typing import Any
 
-from winact_mcp.core.tooltip import _MAX_HEIGHT, _MAX_WIDTH
+from winact_mcp.core.tooltip import _MAX_HEIGHT, _MAX_WIDTH, _runs
 
 _TIMEOUT = 4.0
 _HEADER = struct.Struct("<HHB")
@@ -49,7 +49,24 @@ foreach ($method in [System.WindowsRuntimeSystemExtensions].GetMethods()) {
         $method.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1') {
         $task = $method.MakeGenericMethod($resultType).Invoke($null, @($operation))
         $result = $task.GetAwaiter().GetResult()
-        $lines = foreach ($line in $result.Lines) { $line.Text }
+        # WinRT sometimes reads right-aligned values before their labels.
+        # Pair by screen position, never by values expected from the clipboard.
+        $words = foreach ($line in $result.Lines) {
+            foreach ($word in $line.Words) {
+                $r = $word.BoundingRect
+                [PSCustomObject]@{x=$r.X; y=$r.Y+$r.Height/2; h=$r.Height; text=$word.Text}
+            }
+        }
+        $lines = @()
+        $row = @()
+        foreach ($word in ($words | Sort-Object y)) {
+            if ($row.Count -and $word.y - $row[0].y -gt [Math]::Max($word.h,$row[0].h)*0.55) {
+                $lines += (($row | Sort-Object x).text -join ' ')
+                $row = @()
+            }
+            $row += $word
+        }
+        if ($row.Count) { $lines += (($row | Sort-Object x).text -join ' ') }
         $text = $lines -join [char]10
         if (!$text -or $text.Length -gt 16384) { exit 1 }
         $out = [Text.Encoding]::UTF8.GetBytes($text)
@@ -201,6 +218,41 @@ def _matches(text: str, item: dict[str, Any]) -> bool:
     return not required and not any(properties.values())
 
 
+def _spaced_card(gray: Any) -> Any:
+    """Separate tightly spaced glyph rows from rules on decorated item cards."""
+    import numpy as np
+    from PIL import Image
+
+    height, width = gray.shape
+    if width < 128 or height < 96 or (gray[0] > 80).mean() < 0.85:
+        return None
+    value = gray.copy()
+    trim = round(width * 0.09)
+    header = value[:round(width * 0.105)]
+    header[:, :trim] = header[:, -trim:] = 0
+    value[:8] = 0
+    value[(value > 90).sum(axis=1) > width * 0.6] = 0
+    ink = (value > 95).sum(axis=1) >= 3
+    ink[1:-1] |= ink[2:] & ink[:-2]
+    spans = [(start - 1, min(height, end + 1)) for start, end in _runs(ink, 6)]
+    if len(spans) < 2:
+        return None
+    rows = sum(end - start + 24 for start, end in spans)
+    if rows * 3 // 2 > 4096:
+        return None
+    separated = np.zeros((rows, width + 20), dtype=np.uint8)
+    contrast = np.clip((np.arange(256, dtype=np.float32) - 70) * (255 / 150), 0, 255).astype(np.uint8)
+    y = 12
+    for start, end in spans:
+        line = value[start:end]
+        line[(line > 90).sum(axis=1) > width * 0.48] = 0
+        separated[y:y + len(line), 10:-10] = contrast[line]
+        y += len(line) + 24
+    image = Image.fromarray(separated)
+    return np.asarray(image.resize((image.width * 3 // 2, rows * 3 // 2),
+                                   Image.Resampling.BILINEAR))[:, :, None]
+
+
 def tooltip_matches(pixels: Any, item: dict[str, Any]) -> bool:
     """Return only a match decision; never expose OCR text or infer ownership."""
     try:
@@ -211,12 +263,15 @@ def tooltip_matches(pixels: Any, item: dict[str, Any]) -> bool:
                 or not 0 < pixels.shape[0] <= _MAX_HEIGHT or not 0 < pixels.shape[1] <= _MAX_WIDTH):
             return False
         russian = bool(re.search("[а-яё]", item["rarity"], re.IGNORECASE))
-        text = _read_crop(pixels, russian)
-        if not text or _matches(text, item):
-            return bool(text)
+        gray = pixels.max(axis=2)
+        spaced = _spaced_card(gray)
+        text = _read_crop(pixels if spaced is None else spaced, russian)
+        if text and _matches(text, item):
+            return True
+        if not text and spaced is None:
+            return False
         # Suppress bleed-through on translucent panels. Do not relax the
         # matcher or guess missing digits when recognition is uncertain.
-        gray = pixels.max(axis=2)
         np.clip(gray, 70, 155, out=gray)
         gray -= 70
         gray *= 3

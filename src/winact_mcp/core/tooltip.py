@@ -128,6 +128,12 @@ def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
             if not heights.size:
                 continue
             h = int(heights[0])
+            # An unchanged tab underline can borrow a new panel's footer.
+            # A new full-width stroke through the title is the actual rim.
+            if header[0].mean() < 0.1 and (
+                (header[8:] & (value[8:64] > 80)).mean(axis=1) > 0.85
+            ).any():
+                continue
             box = Rectangle(left=left + x0, top=top + y0, width=width, height=h)
             if not _near(box, point, 160):
                 continue
