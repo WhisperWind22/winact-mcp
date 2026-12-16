@@ -50,6 +50,19 @@ def test_overlapping_translucent_cards_with_decorated_header_and_dark_footer():
     assert find_tooltip(after, before, before, point) is None
 
 
+def test_side_card_over_a_bright_tab_ends_where_grid_returns():
+    before = np.full((400, 600, 3), 65, dtype=np.uint8)
+    before[130:148] = 210
+    after = before.copy()
+    after[:240, 50:380] //= 5
+    after[0, 50:380] = 220
+    after[10:20, 140:240] = 180
+    after[80:230:5, 100:330:3] = 175
+    assert find_tooltip(before, after, after, (400, 205)) == Rectangle(
+        left=50, top=0, width=330, height=240,
+    )
+
+
 def test_card_stability_allows_only_sparse_dark_animation_not_glyph_changes():
     from winact_mcp.core.scan import _same_card
 
@@ -58,10 +71,12 @@ def test_card_stability_allows_only_sparse_dark_animation_not_glyph_changes():
     after = before.copy()
     after[60:65, 12:20] = 30
     assert _same_card(before, after)
-    after[20, 40] = 174
+    after[20, 40] = 165  # Translucent lettering over an animated background.
+    assert _same_card(before, after)
+    after[20, 40] = 0
     assert not _same_card(before, after)
     assert not _same_card(after, before)
-    after[:] = 20
+    after[:] = 30
     assert not _same_card(np.zeros_like(after), after)
 
 

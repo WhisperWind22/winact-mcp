@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
-from winact_mcp.core.clipboard_reader import copy_at
+from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.scan_results import Scan
@@ -84,15 +84,17 @@ _LOCAL_FAILURES = {
 
 
 def _same_card(before: Any, after: Any) -> bool:
-    """Ignore small dark background animations, never altered lettering."""
+    """Allow low-contrast animation without accepting changed text strokes."""
     import numpy as np
     from winact_mcp.core.tooltip import _changed
 
     if same_pixels(before, after):
         return True
-    if _changed(before, after, 6).mean() > 0.01:
+    # Translucent glyphs also pick up background animation. A change to
+    # even one high-contrast stroke must still invalidate the sample.
+    changed = _changed(before, after, 24)
+    if changed.mean() > 0.01:
         return False
-    changed = np.any(before != after, axis=2)
     return not (np.any(before[changed] >= 70) or np.any(after[changed] >= 70))
 
 
@@ -144,15 +146,25 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
     if scan.rows:
         patch = frame.patch(*p.point)
         baseline = op.target.capture(frame.region)
-        if not same_pixels(patch.crop(baseline), patch.crop(frame.pixels)):
-            park_cursor(op, guard)
-            frame = op.frame
-            baseline = _sample(op, guard.center, guard)
+        if (not same_pixels(patch.crop(baseline), patch.crop(frame.pixels))
+                or not same_pixels(guard.crop(baseline), guard.crop(frame.pixels))):
+            if frame.cursor != frame.screen(guard.center):
+                park_cursor(op, guard)
+                frame = op.frame
+                baseline = op.target.capture(frame.region)
+            # Already parked: wait without further input while a fading card
+            # covers either region. Never replace the observed reference.
             for _ in range(min(op.timeout // 50, 8)):
-                if same_pixels(patch.crop(baseline), patch.crop(frame.pixels)):
+                if (same_pixels(patch.crop(baseline), patch.crop(frame.pixels))
+                        and same_pixels(guard.crop(baseline), guard.crop(frame.pixels))):
                     break
+                op.target.check(frame, frame.cursor)
+                if op.target.cursor() != frame.cursor:
+                    raise FrameRefusal("cursor_moved")
+                inputs.lease(op.context).check_expiry()
+                frame.check_age()
                 inputs.sleep(op.context, 0.05)
-                baseline = _sample(op, guard.center, guard)
+                baseline = op.target.capture(frame.region)
             # execute() still validates both regions immediately before input.
     update = None
     if parse is None:
@@ -162,7 +174,8 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
             update, hovered = copy_at(op, p.point, guard, allow_ownerless=allow_ownerless)
         except FrameRefusal as exc:
             if str(exc) == "clipboard_owner_unavailable":
-                row["status"] = "clipboard_owner_unavailable"
+                row.update(status="clipboard_owner_unavailable", owner_verified=False,
+                           owner_status=exc.reason if isinstance(exc, OwnerRefusal) else "unavailable")
                 images = True
             elif str(exc) in _LOCAL_FAILURES:
                 row["status"] = _LOCAL_FAILURES[str(exc)]
@@ -176,11 +189,11 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                 images = images or not update.owner_verified
             else:
                 if update.owner_verified:
-                    row.update(status="ok", owner_verified=True, text_ref=f"text:{p.id}",
+                    row.update(status="ok", owner_verified=True, owner_status="pid_matched", text_ref=f"text:{p.id}",
                                fingerprint=sha256(update.text.encode()).hexdigest(),
                                item=item if retain_properties else {k: v for k, v in item.items() if k != "properties"})
                 else:
-                    row.update(status="owner_unverified", owner_verified=False, item=item)
+                    row.update(status="owner_unverified", owner_verified=False, owner_status="null_owner", item=item)
     image = None
     candidate = row.get("status") == "owner_unverified"
     if images or (candidate and op.timeout > delay):

@@ -145,6 +145,7 @@ def _requirements(tokens: tuple[str, ...], remaining: dict[str, int]) -> bool:
 
 _ROLL = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\((\d+(?:\.\d+)?)[-–](\d+(?:\.\d+)?)\)")
 _IMPLICIT = re.compile(r"\{\s*(?:собственное свойство|implicit modifier)(?:\s+—\s+[^{}]+)?\s*\}", re.I)
+_UNIQUE = re.compile(r"\{\s*(?:уникальное свойство|unique modifier)(?:\s+—\s+[^{}]+)?\s*\}", re.I)
 _AFFIX = re.compile(r'\{\s*(?:префикс|суффикс|prefix modifier|suffix modifier)\s+"[^"]+"\s+\((?:уровень|tier):\s*\d+\).*?\}', re.I)
 
 
@@ -153,17 +154,24 @@ def _visible_properties(lines: list[str]) -> Counter[tuple[str, ...]]:
     # single integer rolls with exactly the same signed, unit-bearing wording.
     properties: Counter[tuple[str, ...]] = Counter()
     totals: Counter[tuple[str, str]] = Counter()
-    implicit = False
-    for raw in lines:
-        if _IMPLICIT.fullmatch(raw):
+    implicit = unique = False
+    for index, raw in enumerate(lines):
+        if _IMPLICIT.fullmatch(raw) or _UNIQUE.fullmatch(raw):
             implicit = True
+            unique = bool(_UNIQUE.fullmatch(raw))
             continue
         if _AFFIX.fullmatch(raw):
-            implicit = False
+            implicit = unique = False
             continue
         if _SOCKETS.fullmatch(raw):
             continue
+        # A final unnumbered flavour sentence is not the tagged modifier.
+        if (unique and index == len(lines) - 1 and not _UNIQUE.fullmatch(lines[index - 1])
+                and raw.endswith((".", "!", "?")) and not any(c.isdecimal() for c in raw)):
+            continue
         line = _ANNOTATION.sub("", raw)
+        if unique:
+            line = line.removesuffix(" — Неизменяемое значение").removesuffix(" — Unscalable Value")
         roll = _ROLL.search(line)
         if roll:
             prefix, suffix = line[:roll.start()], line[roll.end():]
@@ -178,6 +186,13 @@ def _visible_properties(lines: list[str]) -> Counter[tuple[str, ...]]:
                 else:
                     totals[prefix, suffix] += int(value)
                 continue
+            # Multi-value stats (e.g. a damage range) retain every actual
+            # number. Validate each roll before removing its hidden bounds.
+            for match in _ROLL.finditer(line):
+                actual, lower, upper = map(Decimal, match.groups())
+                if not lower <= actual <= upper:
+                    raise ValueError("invalid_roll")
+            line = _ROLL.sub(r"\1", line)
         properties[_tokens(line)] += 1
     for (prefix, suffix), total in totals.items():
         properties[_tokens(f"{prefix}{total}{suffix}")] += 1
@@ -189,6 +204,9 @@ def _matches(text: str, item: dict[str, Any]) -> bool:
 
     # Windows OCR can put a right-aligned stat value on its own line.
     text = re.sub(r":[ \t]*\r?\n[ \t]*(?=[+-]?\d)", ": ", text)
+    # WinRT renders a percent glyph as "0/0" on the quality line. Quality
+    # is always a percentage; never reinterpret arbitrary stat fractions.
+    text = re.sub(r"^((?:качество|quality)\s*:?\s*\+\s*\d+)0/0\s*$", r"\1%", text, flags=re.I | re.M)
     lines = [_tokens(line) for line in text.splitlines() if line.strip()]
     name = _tokens(item["name"])
     base = _tokens(item["base_type"]) if item["base_type"] else ()
@@ -232,7 +250,30 @@ def _matches(text: str, item: dict[str, Any]) -> bool:
     return not required and not any(properties.values())
 
 
-def _spaced_card(gray: Any, *, alternate: bool = False) -> Any:
+def _card_gray(pixels: Any) -> Any:
+    """Exclude overlapping key labels and orange lore below the title."""
+    import numpy as np
+
+    gray = pixels.max(axis=2)
+    h, w = gray.shape
+    if h < 100 or w < 128:
+        return gray
+    margin = w * 26 // 100
+    for side in (slice(0, margin), slice(-margin, None)):
+        strip = gray[100:, side]
+        border = strip[:, :20] if side.start == 0 else strip[:, -20:]
+        badge = next(_runs((border > 90).sum(axis=1) >= 8, 8), None)
+        if badge:
+            start = badge[0] + 92
+            area = pixels[start:, side]
+            gray[start:, side][area[..., 2].astype(np.int16) - area[..., 0] < 18] = 0
+    body = pixels[78:]
+    red = body[..., 0].astype(np.int16)
+    gray[78:][(red - body[..., 2] > 40) & (red - body[..., 1] > 30)] = 0
+    return gray
+
+
+def _spaced_card(gray: Any, *, scale: float = 1.5) -> Any:
     """Separate tightly spaced glyph rows from rules on decorated item cards."""
     import numpy as np
     from PIL import Image
@@ -258,11 +299,10 @@ def _spaced_card(gray: Any, *, alternate: bool = False) -> Any:
     if len(spans) < 2:
         return None
     rows = sum(end - start + 24 for start, end in spans)
-    scale = 1.25 if alternate else 1.5
     if rows * scale > 4096:
         return None
     separated = np.zeros((rows, width + 20), dtype=np.uint8)
-    low, high = (60, 230) if alternate else (85, 220)
+    low, high = {1.25: (60, 230), 1.5: (85, 220), 1.75: (75, 205)}[scale]
     contrast = np.clip((np.arange(256, dtype=np.float32) - low) * (255 / (high - low)), 0, 255).astype(np.uint8)
     y = 12
     for start, end in spans:
@@ -291,16 +331,19 @@ def tooltip_matches(pixels: Any, item: dict[str, Any]) -> bool:
         russian = bool(re.search("[а-яё]", item["rarity"], re.IGNORECASE))
         gray = pixels.max(axis=2)
         spaced = _spaced_card(gray)
-        text = _read_crop(pixels if spaced is None else spaced, russian)
-        if text and _matches(text, item):
-            return True
         if spaced is not None:
-            alternate = _spaced_card(gray, alternate=True)
-            if alternate is not None:
-                text = _read_crop(alternate, russian)
-                return bool(text) and _matches(text, item)
-        if not text:
+            # Each pass must match the entire item on its own. Never splice
+            # together favourable lines from inconsistent readings.
+            if _matches(_read_crop(spaced, russian), item):
+                return True
+            for scale, source in ((1.75, _card_gray(pixels)), (1.25, gray)):
+                alternate = _spaced_card(source, scale=scale)
+                if alternate is not None and _matches(_read_crop(alternate, russian), item):
+                    return True
             return False
+        text = _read_crop(pixels, russian)
+        if not text or _matches(text, item):
+            return bool(text)
         # Suppress bleed-through on translucent panels. Do not relax the
         # matcher or guess missing digits when recognition is uncertain.
         np.clip(gray, 70, 155, out=gray)

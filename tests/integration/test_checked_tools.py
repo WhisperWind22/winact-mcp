@@ -541,7 +541,7 @@ def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(mon
             assert "Quiet Pace" not in str(result)
             return
         row = data if single else data["results"][0]
-        assert not row["owner_verified"] and "text_ref" not in row
+        assert not row["owner_verified"] and row["owner_status"] == "null_owner" and "text_ref" not in row
         assert row["text_status" if single else "status"] == (
             "tooltip_confirmed" if change == "none" else "owner_unverified")
         assert row["confirmation"] == {
@@ -681,6 +681,7 @@ def test_ownerless_item_expiring_during_read_is_not_exposed(monkeypatch):
         result, _ = await call("inspect_item", frame_id=(await observe())["frame_id"],
                                x=6, y=10, timeout_ms=0)
         assert result["error"] == "clipboard_owner_unavailable"
+        assert result["data"]["owner_status"] == "freshness_expired"
         assert "Quiet Pace" not in str(result) and "item" not in result["data"]
         assert desktop.events == [("ctrl", "c")]
 

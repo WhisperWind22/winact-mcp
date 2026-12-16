@@ -20,6 +20,12 @@ class ClipboardUpdate:
     owner_verified: bool
 
 
+class OwnerUnavailable(RuntimeError):
+    def __init__(self, reason: str) -> None:
+        super().__init__("clipboard_owner_unavailable")
+        self.reason = reason
+
+
 @cache
 def _owner_api() -> Any:
     if sys.platform != "win32":
@@ -93,16 +99,21 @@ class PyWin32ClipboardBackend:
     def _verified_owner(self, expected_pid: int, allow_ownerless: bool) -> int:
         try:
             owner = self._get_owner()
-            if type(owner) is int and owner == 0 and allow_ownerless is True:
+        except Exception:
+            raise OwnerUnavailable("owner_lookup_failed") from None
+        if type(owner) is not int or owner < 0:
+            raise OwnerUnavailable("owner_lookup_failed")
+        if not owner:
+            if allow_ownerless is True:
                 return 0
-            if type(owner) is not int or owner <= 0:
-                raise RuntimeError("clipboard_owner_unavailable")
+            raise OwnerUnavailable("null_owner")
+        try:
             process = importlib.import_module("win32process")
             _, pid = process.GetWindowThreadProcessId(owner)
         except Exception:
-            raise RuntimeError("clipboard_owner_unavailable") from None
+            raise OwnerUnavailable("pid_unavailable") from None
         if type(pid) is not int or pid <= 0:
-            raise RuntimeError("clipboard_owner_unavailable")
+            raise OwnerUnavailable("pid_unavailable")
         if pid != expected_pid:
             raise RuntimeError("clipboard_owner_mismatch")
         return owner

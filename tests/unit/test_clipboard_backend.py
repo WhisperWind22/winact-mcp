@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from winact_mcp.backends.base import UnsupportedPlatformError
-from winact_mcp.backends.clipboard import ClipboardUpdate, PyWin32ClipboardBackend
+from winact_mcp.backends.clipboard import ClipboardUpdate, OwnerUnavailable, PyWin32ClipboardBackend
 
 
 class FakeClipboardModule:
@@ -135,6 +135,17 @@ def test_fresh_read_checks_owner_before_accessing_data(clipboard, owner, code) -
     module.owner = owner
     with pytest.raises(RuntimeError, match=f"^clipboard_owner_{code}$"):
         backend.read_updated_text(19, 123)
+    assert module.calls == ["open", "owner", "close"]
+
+
+@pytest.mark.parametrize("owner,reason", [(0, "null_owner"), (None, "owner_lookup_failed"), (42, "pid_unavailable")])
+def test_owner_failure_reason_does_not_authorize_text_access(clipboard, monkeypatch, owner, reason):
+    module, backend = clipboard
+    module.owner = owner
+    monkeypatch.setattr(sys.modules["win32process"], "GetWindowThreadProcessId", _win32_failure)
+    with pytest.raises(OwnerUnavailable) as error:
+        backend.read_updated_text(19, 123)
+    assert error.value.reason == reason
     assert module.calls == ["open", "owner", "close"]
 
 

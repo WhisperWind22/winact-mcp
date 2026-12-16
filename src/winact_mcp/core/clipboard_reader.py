@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from winact_mcp.backends.clipboard import ClipboardUpdate
+from winact_mcp.backends.clipboard import ClipboardUpdate, OwnerUnavailable
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
@@ -15,6 +15,12 @@ _CLIPBOARD_ERRORS = frozenset({
     "clipboard_busy", "clipboard_sequence_unavailable", "clipboard_sequence_changed",
     "clipboard_owner_unavailable", "clipboard_owner_mismatch", "clipboard_text_unavailable",
 })
+
+
+class OwnerRefusal(FrameRefusal):
+    def __init__(self, reason: str) -> None:
+        super().__init__("clipboard_owner_unavailable")
+        self.reason = reason
 
 
 def copy_at(op: CheckedAction, point: Point, guard: Rectangle, *,
@@ -61,19 +67,22 @@ def copy_at(op: CheckedAction, point: Point, guard: Rectangle, *,
     for _ in range(1 + (op.timeout + 24) // 25):
         check_hover()
         try:
+            fresh = time.monotonic() - sent_at <= 1.0
             update: ClipboardUpdate | None = clipboard.read_updated_text(
-                previous, frame.window.pid,
-                allow_ownerless=allow_ownerless is True and time.monotonic() - sent_at <= 1.0,
+                previous, frame.window.pid, allow_ownerless=allow_ownerless is True and fresh,
             )
         except RuntimeError as exc:
             code = str(exc)
             # A recoverable clipboard error must not hide focus or cursor loss.
             check_hover()
+            if isinstance(exc, OwnerUnavailable):
+                expired = exc.reason == "null_owner" and allow_ownerless and not fresh
+                raise OwnerRefusal("freshness_expired" if expired else exc.reason) from None
             raise FrameRefusal(code if code in _CLIPBOARD_ERRORS else "clipboard_read_failed") from None
         if update is not None:
             check_hover()
             if not update.owner_verified and (allow_ownerless is not True or time.monotonic() - sent_at > 1.0):
-                raise FrameRefusal("clipboard_owner_unavailable")
+                raise OwnerRefusal("freshness_expired" if allow_ownerless else "null_owner")
             return update, hovered
         remaining = deadline - time.monotonic()
         if remaining <= 0:

@@ -74,6 +74,20 @@ def test_decimal_roll_and_implicit_property_are_not_merged_into_explicit_bonus()
     assert not evidence._matches(text.replace("20% увеличение длительности\n19%", "39%"), item)
 
 
+def test_ranges_quality_and_unique_modifiers_require_every_visible_value():
+    item = parse_item(_BOOTS + """
+{ Unique Modifier — Fire }
+Adds 2(1-2) to 5(4-6) Fire Damage
+{ Unique Modifier }
+No Mana — Unscalable Value
+A line of lore.""")
+    text = _VISIBLE.replace("+ 10 %", "+100/0") + "\nAdds 2 to 5 Fire Damage\nNo Mana"
+    assert evidence._matches(text, item)
+    for wrong in (text.replace("2 to 5", "2 to 4"), text.replace("100/0", "110/0"),
+                  text.replace("No Mana", "No Life")):
+        assert not evidence._matches(wrong, item)
+
+
 def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
     monkeypatch.setattr(evidence, "_read_crop", lambda *_: _VISIBLE)
     assert evidence.tooltip_matches(_CROP, parse_item(_BOOTS))

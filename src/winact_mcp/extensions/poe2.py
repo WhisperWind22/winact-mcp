@@ -212,7 +212,7 @@ def _validated_copy(text: str) -> _ItemCopy:
 
 
 def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_ownerless: bool = False) -> None:
-    from winact_mcp.core.clipboard_reader import copy_at
+    from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
     from winact_mcp.state.frames import FrameRefusal
 
     if not matches_process(op.frame.window.process):
@@ -224,7 +224,8 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_owner
             raise
         from winact_mcp.core.scan import sample_tooltip
 
-        op.data.update(text_status=str(exc), image_status="unverified")
+        op.data.update(text_status=str(exc), image_status="unverified", owner_verified=False,
+                       owner_status=exc.reason if isinstance(exc, OwnerRefusal) else "unavailable")
         image = sample_tooltip(op, point, guard, op.frame.pixels, 0)
         if image is None:
             raise
@@ -249,7 +250,8 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_owner
                        text_status=confirmation if confirmed else "owner_unverified")
         if confirmed:
             op.data["last_confirmed_step"] = confirmation
-    op.data.update(item=item, fresh=True, owner_verified=update.owner_verified)
+    op.data.update(item=item, fresh=True, owner_verified=update.owner_verified,
+                   owner_status="pid_matched" if update.owner_verified else "null_owner")
 
 
 __all__ = ["inspect_at", "matches_process", "parse_item"]

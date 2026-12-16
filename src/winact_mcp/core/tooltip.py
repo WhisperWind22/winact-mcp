@@ -127,20 +127,15 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             edges = np.flatnonzero(stripe[:-3] & stripe[1:-2] & stripe[2:-1] & (dark[3:] < 0.44)) + 3
             heights = edges[edges >= min_height]
             h = int(heights[0]) if heights.size else 0
-            if not left <= point[0] - x0 < right:
-                # A card beside the pointer may end on almost-black empty
-                # cells. Look for the original background returning across
-                # the panel, not just a bright row (which may be grid trim).
-                limit = min(h or len(value), len(value) - 4)
-                transitions = np.flatnonzero((dark[1:limit] < dark[:limit - 1] - 0.015)
-                                              & (dark[:limit - 1] > 0.8)) + 1
-                for edge in transitions[transitions >= min_height]:
-                    if dark[edge - 3:edge].mean() < 0.8:
-                        continue
-                    if (value[edge:edge + 5] > value[edge - 3:edge].mean(axis=0) + 3).mean() < 0.6:
-                        continue
-                    strip = np.s_[top + edge:top + edge + 5, left:right]
-                    if _changed(baseline[strip], image[strip], 3).mean() < 0.35:
+            # A translucent card dims the underlying grid. Its footer is
+            # where the scene returns, not necessarily the first bright rule
+            # (e.g. a tab label visible through the middle of the panel).
+            if not left <= point[0] - x0 < right or not h or h < 160:
+                original = baseline[top:stop, left:right].max(axis=2)
+                dim = (original.astype(np.int16) - value > 4).mean(axis=1)
+                returns = np.flatnonzero((dim[:-1] - dim[1:] > 0.45) & (dim[:-1] > 0.68)) + 1
+                for edge in returns[returns >= min_height]:
+                    if edge + 5 <= len(dim) and dim[edge:edge + 5].mean() < 0.35:
                         h = int(edge)
                         break
             if not h:
@@ -158,7 +153,7 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             if (body <= 32).mean() < 0.65 or ((body > 90).mean(axis=1) > 0.03).sum() < 8:
                 continue
             area = np.s_[top:top + h, left:right]
-            if unstable[area].mean() > 0.01:
+            if unstable[area].mean() > 0.01 and (unstable[area] & (value[:h] >= 90)).mean() > 0.001:
                 continue
             if new[area].mean() < 0.12 and not (
                 changed_title and _changed_lettering(body, new[top + 64:top + h, left:right])
