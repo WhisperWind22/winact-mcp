@@ -202,6 +202,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "delay_ms": "Initial tooltip settle delay per point, 0–1500 ms. Use a timeout greater than this delay.",
         "columns": "Number of columns on the labelled contact sheet, 1–5.",
         "capture_tooltips": "Also capture stable tooltip images. Text and image status are independent.",
+        "allow_ownerless": "Direct PoE 2 calls only. Opt in to parsing a new copy with a NULL owner within one second. candidate_item is untrusted; another app could have written it. Never accepts a foreign PID.",
         "start": "Drag start [x, y] in original frame pixels.",
         "end": "Drag end [x, y] in original frame pixels. The actual view displacement is measured separately.",
         "landmarks": "Two distinct textured, non-overlapping frame rectangles, each 3–128 pixels per side and outside the guard.",

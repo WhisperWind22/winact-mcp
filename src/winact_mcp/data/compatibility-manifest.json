@@ -7168,7 +7168,7 @@
         }
       },
       {
-        "description": "Hover and send Ctrl+C once, replacing the clipboard. Read only a fresh English or Russian PoE 2 copy from the target PID. If ownership is unavailable, a stable tooltip image may be returned instead (fresh=false, no item).",
+        "description": "Hover and send Ctrl+C once, replacing the clipboard. A matching PID yields item. Missing ownership defaults to a tooltip image. Explicit allow_ownerless may yield an unverified candidate_item, never proof of identity.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7206,6 +7206,12 @@
             }
           },
           "properties": {
+            "allow_ownerless": {
+              "default": false,
+              "description": "Direct PoE 2 calls only. Opt in to parsing a new copy with a NULL owner within one second. candidate_item is untrusted; another app could have written it. Never accepts a foreign PID.",
+              "title": "Allow Ownerless",
+              "type": "boolean"
+            },
             "control_lease_token": {
               "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "title": "Control Lease Token",
@@ -9545,7 +9551,7 @@
         }
       },
       {
-        "description": "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Only verified copies yield text. Missing ownership triggers a visual attempt; check status, image_status and next_index. Direct calls only.",
+        "description": "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Only PID-verified copies yield text_ref. Explicit allow_ownerless may yield candidate_item. Check status, image_status and next_index. Direct calls only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -9610,6 +9616,12 @@
             }
           },
           "properties": {
+            "allow_ownerless": {
+              "default": false,
+              "description": "Direct PoE 2 calls only. Opt in to parsing a new copy with a NULL owner within one second. candidate_item is untrusted; another app could have written it. Never accepts a foreign PID.",
+              "title": "Allow Ownerless",
+              "type": "boolean"
+            },
             "capture_tooltips": {
               "default": false,
               "description": "Also capture stable tooltip images. Text and image status are independent.",

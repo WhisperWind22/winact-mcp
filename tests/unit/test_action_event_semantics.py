@@ -26,6 +26,19 @@ def _records(path: Path) -> list[dict]:
     return [json.loads(line) for line in (path / "winact-mcp.jsonl").read_text().splitlines()]
 
 
+def test_checked_guard_refusal_is_diagnosable_without_item_or_clipboard_text(tmp_path):
+    result = ToolResultEnvelope(
+        tool="inspect_many", status="error", error="guard_changed", text="private",
+        data={"action_receipt": {"status": "TARGET_MISMATCH"},
+              "results": [{"candidate_item": {"name": "private"}}]},
+    )
+    ActionEventLog(tmp_path).wrap("inspect_many", lambda: result)()
+    record = _records(tmp_path)[0]
+    assert record["error_code"] == "guard_changed"
+    assert record["action_status"] == "TARGET_MISMATCH"
+    assert "private" not in str(record)
+
+
 @pytest.mark.parametrize("asynchronous", [False, True])
 def test_registered_action_logs_delivery_and_failed_verification_without_result_body(tmp_path, asynchronous):
     secret = "private-text /private/path cookie=private-cookie lease-private-token"  # pragma: allowlist secret -- Synthetic logging redaction sentinel.

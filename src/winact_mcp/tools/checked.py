@@ -163,7 +163,8 @@ class _Checked:
                 return _image(tool, {}, error=str(exc))
 
     async def _scan(self, tool: str, frame_id: str, token: str, points: list[ScanPoint],
-                    guard: Rectangle, timeout: int, delay: int, columns: int, images: bool) -> ImageToolResultEnvelope:
+                    guard: Rectangle, timeout: int, delay: int, columns: int, images: bool,
+                    allow_ownerless: bool = False) -> ImageToolResultEnvelope:
         scan: Scan | None = None
         error = None
         sheet = None
@@ -200,7 +201,8 @@ class _Checked:
                     if any(inputs.registry(self.context).snapshot()["counts"].values()):
                         raise FrameRefusal("held_input")
                     op.frame.check_age()
-                    scan_point(op, scan, point, guard, parse=parse, images=images, delay=delay)
+                    scan_point(op, scan, point, guard, parse=parse, images=images, delay=delay,
+                               allow_ownerless=allow_ownerless)
             data["effect_verified"] = all(row["status"] == "ok" and row.get("image_status", "ok") == "ok"
                                           for row in scan.rows)
             data["last_confirmed_step"] = "scan_completed"
@@ -228,9 +230,9 @@ class _Checked:
     async def inspect_many(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                            control_lease_token: str, timeout_ms: StrictInt = 800,
                            capture_tooltips: StrictBool = False, delay_ms: StrictInt = 250,
-                           columns: StrictInt = 3) -> ImageToolResultEnvelope:
+                           columns: StrictInt = 3, allow_ownerless: StrictBool = False) -> ImageToolResultEnvelope:
         return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
-                                timeout_ms, delay_ms, columns, capture_tooltips)
+                                timeout_ms, delay_ms, columns, capture_tooltips, allow_ownerless)
 
     async def hover_scan(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                          control_lease_token: str, timeout_ms: StrictInt = 1500,
@@ -304,11 +306,12 @@ class _Checked:
         )
 
     def inspect_item(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
-                     control_lease_token: str, timeout_ms: StrictInt = 800) -> ImageToolResultEnvelope:
+                     control_lease_token: str, timeout_ms: StrictInt = 800,
+                     allow_ownerless: StrictBool = False) -> ImageToolResultEnvelope:
         def inspect(op: CheckedAction) -> None:
             from winact_mcp.extensions.poe2 import inspect_at
 
-            inspect_at(op, (x, y), guard)
+            inspect_at(op, (x, y), guard, allow_ownerless=allow_ownerless)
 
         return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect, fresh=False)
 

@@ -16,6 +16,7 @@ from winact_mcp.core.verification import ActionTimer, should_retry
 from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.state.input_state import release_owner_unblocked
 from winact_mcp.state.control_state import ControlLeaseExpiredError
+from winact_mcp.state.frames import FrameRefusal
 
 
 _SAFE_INTEGRITY_BANDS = frozenset(
@@ -525,6 +526,14 @@ class VerifiedActionEngine:
         except InputSecurityError as exc:
             status = exc.status
             evidence = {**_failed_action_evidence(evidence), "error": exc.status}
+        except FrameRefusal as exc:
+            # A checked delivery may refuse the frame before sending anything,
+            # or after a pointer move. This is not a failed input backend.
+            status = "TARGET_MISMATCH" if str(exc) in {
+                "guard_changed", "target_mismatch", "cursor_moved",
+                "window_or_display_changed", "stale_frame",
+            } else "UNVERIFIED"
+            evidence = {**_failed_action_evidence(evidence), "error": str(exc)}
         except ActionTargetMismatchError as exc:
             status = "TARGET_MISMATCH"
             evidence = {

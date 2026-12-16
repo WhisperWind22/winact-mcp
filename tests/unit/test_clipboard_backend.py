@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from winact_mcp.backends.base import UnsupportedPlatformError
-from winact_mcp.backends.clipboard import PyWin32ClipboardBackend
+from winact_mcp.backends.clipboard import ClipboardUpdate, PyWin32ClipboardBackend
 
 
 class FakeClipboardModule:
@@ -99,7 +99,7 @@ def test_fresh_read_distinguishes_identical_copies_and_sequence_wrap(clipboard) 
 
     for sequence in (1, 2):
         module.sequence = sequence
-        assert backend.read_updated_text(previous, 123) == "Сапоги"
+        assert backend.read_updated_text(previous, 123) == ClipboardUpdate("Сапоги", True)
         previous = sequence
     assert module.calls.count("close") == 2
     assert "empty" not in module.calls
@@ -136,6 +136,29 @@ def test_fresh_read_checks_owner_before_accessing_data(clipboard, owner, code) -
     with pytest.raises(RuntimeError, match=f"^clipboard_owner_{code}$"):
         backend.read_updated_text(19, 123)
     assert module.calls == ["open", "owner", "close"]
+
+
+def test_opt_in_requires_stable_null_owner_and_new_revision(clipboard, monkeypatch):
+    module, backend = clipboard
+    module.owner = 0
+    assert backend.read_updated_text(20, 123, allow_ownerless=True) is None
+    assert module.calls == []
+    assert backend.read_updated_text(19, 123, allow_ownerless=True) == ClipboardUpdate("Сапоги", False)
+    monkeypatch.setattr(module, "GetClipboardOwner", iter((0, 42)).__next__)
+    with pytest.raises(RuntimeError, match="clipboard_owner_mismatch"):
+        backend.read_updated_text(19, 123, allow_ownerless=True)
+
+
+@pytest.mark.parametrize("owner", [43, None, False, -1, _win32_failure])
+def test_opt_in_never_treats_foreign_owner_or_api_error_as_null(clipboard, monkeypatch, owner):
+    module, backend = clipboard
+    if callable(owner):
+        monkeypatch.setattr(module, "GetClipboardOwner", owner)
+    else:
+        module.owner = owner
+    with pytest.raises(RuntimeError, match="clipboard_owner_"):
+        backend.read_updated_text(19, 123, allow_ownerless=True)
+    assert ("get", 13) not in module.calls
 
 
 def test_unresolvable_owner_is_not_permission_to_read(clipboard, monkeypatch) -> None:

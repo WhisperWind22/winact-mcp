@@ -69,6 +69,14 @@ def _near(bounds: Rectangle, point: tuple[int, int], gap: int) -> bool:
     return 0 < distance <= gap
 
 
+def _changed_lettering(value: Any, changed: Any) -> bool:
+    """Require several rows of newly lit glyphs, not just a changing background."""
+    import numpy as np
+
+    lit = (value > 90) & changed
+    return bool(np.count_nonzero(lit.sum(axis=1) >= max(4, value.shape[1] // 100)) >= 4)
+
+
 def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
                    origin: tuple[int, int], max_area: float) -> Iterator[Rectangle]:
     """Find a bright continuous header above a dark, text-bearing translucent panel.
@@ -91,11 +99,17 @@ def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
             width = right - left
             if width > _MAX_WIDTH or max(left + x0 - point[0], point[0] - right - x0 + 1) > _MAX_GAP:
                 continue
-            if unstable[top, left:right].any():
+            if unstable[top, left:right].mean() > 0.01:
                 continue
             if top and (image[top - 1, left:right].max(axis=1) > 80).mean() > 0.85:
                 continue
-            if new[top:top + 64, left:right].mean() < 0.15:
+            header = new[top:top + 64, left:right]
+            # A second item often reuses the entire title bar. Its name and
+            # stats must both change before reusing the same panel geometry.
+            changed_title = _changed_lettering(
+                image[top + 8:top + 64, left:right].max(axis=2), header[8:],
+            )
+            if header.mean() < 0.15 and not changed_title:
                 continue
             # A header separator is not a footer. Require a dark run, then a
             # sharp edge across most of the width below the text.
@@ -117,7 +131,11 @@ def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
             if (body <= 32).mean() < 0.65 or ((body > 90).mean(axis=1) > 0.03).sum() < 8:
                 continue
             area = np.s_[top:top + h, left:right]
-            if unstable[area].mean() > 0.01 or new[area].mean() < 0.12:
+            if unstable[area].mean() > 0.01:
+                continue
+            if new[area].mean() < 0.12 and not (
+                changed_title and _changed_lettering(body, new[top + 64:top + h, left:right])
+            ):
                 continue
             yield box
 

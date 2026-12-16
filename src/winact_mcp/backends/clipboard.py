@@ -2,13 +2,49 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from functools import cache
 import importlib
+import sys
 import time
 from typing import Any
 
 from .base import UnsupportedPlatformError, is_windows, unsupported_windows_status
 
 _DWORD_MAX = 0xFFFFFFFF
+
+
+@dataclass(frozen=True, slots=True)
+class ClipboardUpdate:
+    text: str = field(repr=False)
+    owner_verified: bool
+
+
+@cache
+def _owner_api() -> Any:
+    if sys.platform != "win32":
+        raise OSError("clipboard_owner_unavailable")
+    import ctypes
+    from ctypes import wintypes
+
+    get_owner = ctypes.WinDLL("user32", use_last_error=True).GetClipboardOwner
+    get_owner.argtypes = []
+    get_owner.restype = wintypes.HWND
+    return get_owner
+
+
+def _native_owner() -> int:
+    """pywin32 raises on a null HWND even when Win32 reports no error."""
+    if sys.platform != "win32":
+        raise OSError("clipboard_owner_unavailable")
+    import ctypes
+
+    get_owner = _owner_api()
+    ctypes.set_last_error(0)
+    hwnd = get_owner()
+    if not hwnd and ctypes.get_last_error():
+        raise OSError("clipboard_owner_unavailable")
+    return int(hwnd or 0)
 
 
 class PyWin32ClipboardBackend:
@@ -29,6 +65,7 @@ class PyWin32ClipboardBackend:
                 unsupported_windows_status("pywin32_clipboard", value=platform_name)
             )
         self._clipboard = module or importlib.import_module("win32clipboard")
+        self._get_owner = (lambda: module.GetClipboardOwner()) if module is not None else _native_owner
         self._open_attempts = max(1, int(open_attempts))
         self._retry_delay = max(0.0, float(retry_delay))
 
@@ -53,9 +90,11 @@ class PyWin32ClipboardBackend:
             raise RuntimeError("clipboard_sequence_unavailable")
         return value & _DWORD_MAX
 
-    def _verified_owner(self, expected_pid: int) -> int:
+    def _verified_owner(self, expected_pid: int, allow_ownerless: bool) -> int:
         try:
-            owner = self._clipboard.GetClipboardOwner()
+            owner = self._get_owner()
+            if type(owner) is int and owner == 0 and allow_ownerless is True:
+                return 0
             if type(owner) is not int or owner <= 0:
                 raise RuntimeError("clipboard_owner_unavailable")
             process = importlib.import_module("win32process")
@@ -75,8 +114,9 @@ class PyWin32ClipboardBackend:
         value = self._clipboard.GetClipboardData(text_format)
         return value if isinstance(value, str) else None
 
-    def read_updated_text(self, previous: int, expected_pid: int) -> str | None:
-        """Read only a new, stable clipboard revision owned by the target process."""
+    def read_updated_text(self, previous: int, expected_pid: int, *,
+                          allow_ownerless: bool = False) -> ClipboardUpdate | None:
+        """Require a new stable revision; only an explicit NULL HWND can be unverified."""
         if type(previous) is not int or not 0 < previous <= _DWORD_MAX:
             raise ValueError("invalid_clipboard_sequence")
         if type(expected_pid) is not int or not 0 < expected_pid <= _DWORD_MAX:
@@ -90,18 +130,18 @@ class PyWin32ClipboardBackend:
             # Opening can block, and fetching delayed data can trigger rendering.
             if self.sequence_number() != sequence:
                 raise RuntimeError("clipboard_sequence_changed")
-            owner = self._verified_owner(expected_pid)
+            owner = self._verified_owner(expected_pid, allow_ownerless)
             try:
                 text = self._read_open_text()
             except Exception:
                 raise RuntimeError("clipboard_read_failed") from None
             if text is None:
                 raise RuntimeError("clipboard_text_unavailable")
-            if self._verified_owner(expected_pid) != owner:
+            if self._verified_owner(expected_pid, allow_ownerless) != owner:
                 raise RuntimeError("clipboard_owner_mismatch")
             if self.sequence_number() != sequence:
                 raise RuntimeError("clipboard_sequence_changed")
-            return text
+            return ClipboardUpdate(text, owner != 0)
         finally:
             try:
                 self._clipboard.CloseClipboard()

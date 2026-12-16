@@ -161,13 +161,29 @@ returning a summary. `no_update` does **not** prove an empty slot. Set
 separately. The scan timeout applies per observation; the original frame and
 lease still expire. Use smaller groups on a slow interface.
 
-When Windows cannot identify the clipboard owner, `inspect_item` and
+By default, when Windows cannot identify the clipboard owner, `inspect_item` and
 `inspect_many` try to capture the tooltip without repeating Ctrl+C. No
 clipboard text is read without a matching owner PID. A successful image-only
 `inspect_item` returns `fresh=false`, `text_status=clipboard_owner_unavailable`
 and `image_status=ok`, not `item`. In a scan, check each row's
 `status=clipboard_owner_unavailable` and independent `image_status`. Only a
 detected crop has an `image_ref`. A known foreign owner stops the operation.
+
+For games that copy without a window handle, direct `inspect_item` and
+`inspect_many` calls accept `allow_ownerless=true` (off by default, not in
+`batch`). This permits reading a new clipboard revision with a confirmed
+NULL owner within one second of Ctrl+C. The game, cursor, guard, revision
+and ownership must stay consistent. A failed owner lookup or a different
+PID never qualifies. Only a recognized English or Russian item yields
+`candidate_item` with `owner_verified=false`, `effect_verified=false`
+and `owner_unverified` in `text_status` (single) or `status` (scan).
+No raw `text_ref` is issued for these candidates. Another application could
+have supplied a matching copy. Treat candidates as untrusted observations,
+never as authorization to move or exchange items.
+
+Use a small, stationary `guard` inside the observed window, not the whole
+screen. A change in the guard or the target patch stops input with
+`guard_changed` and a `TARGET_MISMATCH` receipt. Observe again before acting.
 
 Save the initial `frame_id`. Call `operation_cancel` with that ID and the same
 active lease to stop before the next point. Check `results` and zero-based

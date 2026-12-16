@@ -211,14 +211,14 @@ def _validated_copy(text: str) -> _ItemCopy:
     return _ItemCopy(lines, (*lines[:index], masked, *lines[index + 1:]), index, count)
 
 
-def inspect_at(op: CheckedAction, point: Point, guard: Rectangle) -> None:
+def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_ownerless: bool = False) -> None:
     from winact_mcp.core.clipboard_reader import copy_at
     from winact_mcp.state.frames import FrameRefusal
 
     if not matches_process(op.frame.window.process):
         raise FrameRefusal("unsupported_process")
     try:
-        text = copy_at(op, point, guard)
+        update = copy_at(op, point, guard, allow_ownerless=allow_ownerless)
     except FrameRefusal as exc:
         if str(exc) != "clipboard_owner_unavailable" or not op.context.check_policy("screenshot", {}):
             raise
@@ -232,10 +232,13 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle) -> None:
         op.data.update(image_status="ok", bounds=bounds.model_dump(), last_confirmed_step="tooltip_captured")
         return
     try:
-        item = parse_item(text)
+        item = parse_item(update.text)
     except ValueError:
         raise FrameRefusal("invalid_item_format") from None
-    op.data.update(item=item, fresh=True, effect_verified=True, last_confirmed_step="verified")
+    if not update.owner_verified:
+        op.data.update(candidate_item=item, fresh=True, owner_verified=False, text_status="owner_unverified")
+        return
+    op.data.update(item=item, fresh=True, owner_verified=True, effect_verified=True, last_confirmed_step="verified")
 
 
 __all__ = ["inspect_at", "matches_process", "parse_item"]

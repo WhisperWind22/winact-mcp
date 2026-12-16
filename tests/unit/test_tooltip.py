@@ -50,6 +50,26 @@ def test_overlapping_translucent_cards_with_decorated_header_and_dark_footer():
     assert find_tooltip(after, before, before, point) is None
 
 
+def test_successive_items_share_card_position_but_not_title_and_stats():
+    before = np.full((300, 460, 3), 60, dtype=np.uint8)
+    box = Rectangle(left=150, top=30, width=260, height=160)
+    card = box.crop(before)
+    card[:] = 9
+    card[0] = (185, 144, 82)
+    card[15:23, 70:150:2] = 230
+    card[80:135:4, 22:220:4] = 165
+    after = before.copy()
+    updated = box.crop(after)
+    updated[15:23, 70:150:2] = 9
+    updated[15:23, 71:151:2] = 230
+    point = (292, 225)
+    assert find_tooltip(before, after, after, point) is None
+    updated[84:92, 88:127:3] = 240
+    assert find_tooltip(before, after, after, point) == box
+    assert find_tooltip(before, before, after, point) is None
+    assert find_tooltip(after, after, after, point) is None
+
+
 def test_result_is_in_observe_space_even_when_search_is_local():
     before = np.zeros((60, 2400, 3), dtype=np.uint8)
     after = before.copy()

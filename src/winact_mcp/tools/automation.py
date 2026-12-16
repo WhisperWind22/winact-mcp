@@ -665,6 +665,8 @@ def batch(
                 if raw_args is not None and not isinstance(raw_args, dict):
                     raise ValueError("invalid_step_arguments")
                 args = dict(raw_args or {})
+                if tool == "inspect_item" and args.get("allow_ownerless", False) is not False:
+                    raise ValueError("ownerless_requires_direct_call")
                 if profile and "profile" not in args:
                     args["profile"] = profile
                 if tool == "sleep" and "seconds" in args:

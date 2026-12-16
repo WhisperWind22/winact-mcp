@@ -75,18 +75,19 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle, baseline: 
 
 
 def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
-               parse: Callable[[str], dict[str, Any]] | None, images: bool, delay: int) -> None:
+               parse: Callable[[str], dict[str, Any]] | None, images: bool, delay: int,
+               allow_ownerless: bool = False) -> None:
     row: dict[str, Any] = p.model_dump()
     frame = op.frame
     # After point one the previous tooltip may still be visible. Never compare
     # its replacement to the initial frame and mistake a stale card for a new one.
     baseline = op.target.capture(frame.region) if scan.rows else frame.pixels
-    text = None
+    update = None
     if parse is None:
         op.execute(p.point, (guard, frame.patch(*p.point)), hover=True)
     else:
         try:
-            text = copy_at(op, p.point, guard)
+            update = copy_at(op, p.point, guard, allow_ownerless=allow_ownerless)
         except FrameRefusal as exc:
             if str(exc) == "clipboard_owner_unavailable":
                 row["status"] = "clipboard_owner_unavailable"
@@ -95,14 +96,19 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                 row["status"] = "no_update"
             else:
                 raise
-        if text is not None:
+        if update is not None:
             try:
-                item = parse(text)
+                item = parse(update.text)
             except ValueError:
                 row["status"] = "invalid_item_format"
+                images = images or not update.owner_verified
             else:
-                row.update(status="ok", text_ref=f"text:{p.id}", fingerprint=sha256(text.encode()).hexdigest(),
-                           item={k: v for k, v in item.items() if k != "properties"})
+                if update.owner_verified:
+                    row.update(status="ok", owner_verified=True, text_ref=f"text:{p.id}",
+                               fingerprint=sha256(update.text.encode()).hexdigest(),
+                               item={k: v for k, v in item.items() if k != "properties"})
+                else:
+                    row.update(status="owner_unverified", owner_verified=False, candidate_item=item)
     image = None
     if images:
         image = sample_tooltip(op, p.point, guard, baseline, delay)
@@ -116,7 +122,7 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
             row["image_status"] = "image_budget_exceeded"
     if parse is None:
         row["status"] = row["image_status"]
-    if text is not None and "text_ref" in row:
-        scan.texts[row["text_ref"]] = text
+    if update is not None and "text_ref" in row:
+        scan.texts[row["text_ref"]] = update.text
     scan.rows.append(row)
     op.frame = replace(frame, cursor=frame.screen(p.point))

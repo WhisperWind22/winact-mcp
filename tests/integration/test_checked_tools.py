@@ -10,6 +10,7 @@ import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from winact_mcp.backends.capture import CaptureFrame
+from winact_mcp.backends.clipboard import ClipboardUpdate
 from winact_mcp.core.action_engine import TargetGuard, VerifiedActionEngine
 from winact_mcp.core.display_topology import CoordinateResolver, DisplayTopologyService
 from winact_mcp.runtime import RuntimePolicy, _action_engine_verify_fn
@@ -117,11 +118,15 @@ class Desktop:
     def sequence_number(self):
         return self.seq
 
-    def read_updated_text(self, previous, expected_pid):
+    def read_updated_text(self, previous, expected_pid, *, allow_ownerless=False):
         assert expected_pid == 51
         if self.response == "foreign":
             raise RuntimeError("clipboard_owner_mismatch")
-        return self.copy if self.seq != previous else None
+        if self.seq == previous:
+            return None
+        if self.response == "ownerless" and not allow_ownerless:
+            raise RuntimeError("clipboard_owner_unavailable")
+        return ClipboardUpdate(self.copy, self.response != "ownerless")
 
 
 def run(desktop, scenario, extension="checked"):
@@ -333,11 +338,107 @@ def test_scan_stops_at_untrusted_copy_and_preserves_confirmed_rows(change):
     run(desktop, scenario, "poe2")
 
 
+@pytest.mark.parametrize("tool", ["hover_scan", "inspect_many"])
+def test_full_frame_revalidation_is_local_and_guard_failure_is_not_a_backend_fault(tool):
+    desktop = Desktop()
+    desktop.window["rect"] = rect(-40, 0, 2560, 1440)
+    desktop.pixels = np.zeros((1440, 2560, 3), dtype=np.uint8)
+    desktop.response = "normal"
+    captures = []
+    capture = desktop.capture
+
+    def record(*, region, **kwargs):
+        captures.append((region.width, region.height))
+        return capture(region=region, **kwargs)
+
+    desktop.capture = record
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        desktop.pixels[900, 2100] = 200
+        result, _ = await call(tool, frame_id=key, guard=rect(2100, 900),
+                               points=[dict(id="ring", x=2150, y=960)])
+        assert result["error"] == "guard_changed"
+        assert result["data"]["action_receipt"]["status"] == "TARGET_MISMATCH"
+        assert captures == [(2560, 1440), (55, 65)]
+        assert not desktop.events and desktop.cursor == (-39, 2)
+
+    run(desktop, scenario, "poe2")
+
+
+def test_ownerless_item_requires_direct_opt_in_and_never_creates_a_verified_copy():
+    desktop = Desktop()
+    desktop.response = "ownerless"
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        args = dict(frame_id=key, x=6, y=10, guard=GUARD, control_lease_token=desktop.token,
+                    allow_ownerless=True, timeout_ms=0)
+        batch, _ = await call("batch", steps=[{"tool": "inspect_item", "args": args}])
+        assert batch["data"]["steps"][0]["status"] == "error" and not desktop.events
+        single, _ = await call("inspect_item", **args)
+        data = single["data"]
+        assert data["candidate_item"]["name"] == "Quiet Pace"
+        assert data["text_status"] == "owner_unverified" and not data["owner_verified"]
+        assert "item" not in data and not data["effect_verified"]
+
+        copies = iter([ITEM, "private sentinel", None])
+        original = desktop.hotkey
+
+        def copy(*keys):
+            desktop.copy = next(copies)
+            original(*keys)
+
+        desktop.hotkey = copy
+        key = (await observe())["frame_id"]
+        result, _ = await call("inspect_many", frame_id=key, allow_ownerless=True,
+                               points=[dict(id=str(x), x=x, y=10) for x in (6, 12, 20)],
+                               timeout_ms=0, delay_ms=0)
+        rows = result["data"]["results"]
+        assert [r["status"] for r in rows] == ["owner_unverified", "invalid_item_format", "no_update"]
+        assert rows[0]["candidate_item"]["item_level"] == 68
+        assert all("text_ref" not in row and "item" not in row for row in rows)
+        assert "private sentinel" not in str(result)
+        blocked, _ = await call("operation_results", frame_id=key, control_lease_token=desktop.token,
+                                ref="text:6")
+        assert blocked["error"] == "unknown_reference"
+        assert desktop.events == [("ctrl", "c")] * 4
+
+    run(desktop, scenario, "poe2")
+
+
+def test_ownerless_candidate_expiring_during_read_is_not_exposed(monkeypatch):
+    from types import SimpleNamespace
+
+    from winact_mcp.core import clipboard_reader
+
+    desktop = Desktop()
+    desktop.response = "ownerless"
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(clipboard_reader, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    read = desktop.read_updated_text
+
+    def slow_read(*args, **kwargs):
+        clock.now += 1.01
+        return read(*args, **kwargs)
+
+    desktop.read_updated_text = slow_read
+
+    async def scenario(observe, call):
+        result, _ = await call("inspect_item", frame_id=(await observe())["frame_id"],
+                               x=6, y=10, allow_ownerless=True, timeout_ms=0)
+        assert result["error"] == "clipboard_owner_unavailable"
+        assert "Quiet Pace" not in str(result) and "candidate_item" not in result["data"]
+        assert desktop.events == [("ctrl", "c")]
+
+    run(desktop, scenario, "poe2")
+
+
 def test_missing_clipboard_owner_returns_visual_evidence_without_replaying_copy():
     desktop = Desktop()
     desktop.response = "normal"
 
-    def missing_owner(previous, expected_pid):
+    def missing_owner(previous, expected_pid, *, allow_ownerless=False):
         raise RuntimeError("clipboard_owner_unavailable")
 
     def move(x, y, duration):
