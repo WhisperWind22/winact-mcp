@@ -70,7 +70,7 @@ def _held_scale(pixels: Any, slot: Rectangle, item: Any) -> int:
 def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Rectangle,
                 probe: Rectangle, guard: Rectangle, slots: SlotEvidence) -> None:
     """Pick once. Only a positively identified moving sprite authorizes placement."""
-    from winact_mcp.core.scan_guard import ScanGuard
+    from winact_mcp.core.scan_guard import ScanGuard, _visible_match
 
     frame = op.frame
     controls = ScanGuard(op, guard).controls
@@ -79,45 +79,60 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
     op.data.update(pick_receipt=op.data["action_receipt"], last_confirmed_step="pickup_sent")
     op.frame = replace(frame, cursor=frame.screen(source.center))
 
-    def approach(slot: Rectangle, checks: tuple[Rectangle, ...]) -> Any:
+    def approach(slot: Rectangle, checks: tuple[Rectangle, ...], carried: Any = None) -> Any:
         action = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
         action.execute(slot.center, checks, hover=True)
         cursor = frame.screen(slot.center)
-        inputs.sleep(op.context, 0.25)
-        op.target.check(frame, cursor)
-        current = op.target.capture(frame.region)
-        op.target.check(frame, cursor)
-        if op.target.cursor() != cursor:
-            raise FrameRefusal("cursor_moved")
-        inputs.lease(op.context).check_expiry()
-        frame.check_age()
-        if not same_pixels(empty.crop(current), slots.empty) or not same_pixels(guard.crop(current), guard.crop(frame.pixels)):
-            raise FrameRefusal("guard_changed")
-        op.frame = replace(frame, cursor=cursor, pixels=current)
-        return current
+        x, y = slot.center
+        cover = Rectangle(left=max(0, x - slot.width), top=max(0, y - slot.height),
+                          width=2 * slot.width, height=2 * slot.height)
+        deadline = time.monotonic() + op.timeout / 1000
+        # A guild tab can acknowledge a pickup several frames after the
+        # pointer reaches the probe. Poll observations, never the click.
+        for attempt in range(1 + op.timeout // 50):
+            if attempt:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                inputs.sleep(op.context, min(remaining, 0.05))
+            op.target.check(frame, cursor)
+            current = op.target.capture(frame.region)
+            op.target.check(frame, cursor)
+            if op.target.cursor() != cursor:
+                raise FrameRefusal("cursor_moved")
+            inputs.lease(op.context).check_expiry()
+            frame.check_age()
+            if not same_pixels(guard.crop(current), guard.crop(frame.pixels)):
+                raise FrameRefusal("guard_changed")
+            if not same_pixels(empty.crop(current), slots.empty):
+                raise FrameRefusal("empty_reference_changed")
+            if not all(_visible_match(box, cover, frame.pixels, current) for box in controls):
+                raise FrameRefusal("guard_changed")
+            if carried is None:
+                if not same_pixels(dest.crop(current), slots.empty):
+                    raise FrameRefusal("destination_occupied")
+                if not same_pixels(source.crop(current), slots.empty):
+                    continue
+                scale = _held_scale(current, probe, slots.item)
+                if not scale:
+                    continue
+                op.data.update(last_confirmed_step="picked", cursor_state="item", held_scale=scale)
+            else:
+                if not same_pixels(source.crop(current), slots.empty):
+                    raise FrameRefusal("source_refilled")
+                # On a quad tab the enlarged sprite's transparent margins
+                # now show different neighbours. Require the entire original
+                # footprint at its centre to have followed the cursor exactly.
+                if not same_pixels(probe.crop(current), slots.empty) or not same_pixels(dest.crop(current), carried):
+                    continue
+            op.frame = replace(frame, cursor=cursor, pixels=current)
+            return current
+        raise FrameRefusal("pickup_unverified" if carried is None else "held_item_changed")
 
     picked = approach(probe, (guard, empty, probe))
     if not all(same_pixels(box.crop(picked), box.crop(frame.pixels)) for box in controls):
         raise FrameRefusal("guard_changed")
-    if not same_pixels(source.crop(picked), slots.empty) or not same_pixels(dest.crop(picked), slots.empty):
-        raise FrameRefusal("pickup_slots_unverified")
-    scale = _held_scale(picked, probe, slots.item)
-    if not scale:
-        raise FrameRefusal("held_item_unverified")
-    op.data.update(last_confirmed_step="picked", cursor_state="item", held_scale=scale)
-    ready = approach(dest, regions)
-    if (not same_pixels(source.crop(ready), slots.empty) or not same_pixels(probe.crop(ready), slots.empty)
-            or _held_scale(ready, dest, slots.item) != scale
-            or not same_pixels(dest.crop(ready), probe.crop(picked))):
-        raise FrameRefusal("held_item_changed")
-    # Only the sprite itself may cover a control. Do not adopt a different
-    # tab or grid as the baseline for the second click.
-    x, y = dest.center
-    for box in controls:
-        if (box.left >= x + dest.width or box.left + box.width <= x - dest.width
-                or box.top >= y + dest.height or box.top + box.height <= y - dest.height):
-            if not same_pixels(box.crop(ready), box.crop(frame.pixels)):
-                raise FrameRefusal("guard_changed")
+    approach(dest, regions, probe.crop(picked))
     place = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
     try:
         place.execute(dest.center, regions)

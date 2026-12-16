@@ -34,6 +34,14 @@ class _ItemDesktop(_TransferDesktop):
         super().__init__()
         self.failure = failure
         self.copies = []
+        self.pending = 0
+
+    def capture(self, **kwargs):
+        if self.pending and self.cursor == (-10, 10):
+            self.pending -= 1
+            if not self.pending:
+                self.pixels[8:12, 4:8] = 0
+        return super().capture(**kwargs)
 
     def hotkey(self, *keys):
         assert keys == ("ctrl", "c")
@@ -57,6 +65,9 @@ class _ItemDesktop(_TransferDesktop):
                 self.pixels[8, 4] = 1
             if self.failure == "missing_sprite":
                 self.held = 0
+            if self.failure == "delayed":
+                self.pending = 4
+                self.pixels[8:12, 4:8] = 144
 
     def move_to(self, x, y, duration):
         super().move_to(x, y, duration)
@@ -104,6 +115,18 @@ def test_poe2_transfer_refuses_unverified_source_or_destination_before_press(fai
             assert not desktop.copies
         if failure == "wrong_fingerprint":
             assert result["error"] == "source_description_mismatch"
+
+    run(desktop, scenario, "poe2")
+
+
+def test_delayed_guild_pickup_waits_for_empty_source_without_another_click():
+    desktop = _ItemDesktop("delayed")
+
+    async def scenario(observe, call):
+        result, _ = await call("move_verified", frame_id=(await observe())["frame_id"],
+                               mode="poe2", cursor_probe=_PROBE, timeout_ms=750, **MOVE)
+        assert desktop.mouse_events == _CLICKS
+        assert result["data"]["destination_confirmed"] and result["data"]["cursor_state"] == "empty"
 
     run(desktop, scenario, "poe2")
 
