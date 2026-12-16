@@ -83,6 +83,19 @@ _LOCAL_FAILURES = {
 }
 
 
+def _same_card(before: Any, after: Any) -> bool:
+    """Ignore small dark background animations, never altered lettering."""
+    import numpy as np
+    from winact_mcp.core.tooltip import _changed
+
+    if same_pixels(before, after):
+        return True
+    if _changed(before, after, 6).mean() > 0.01:
+        return False
+    changed = np.any(before != after, axis=2)
+    return not (np.any(before[changed] >= 70) or np.any(after[changed] >= 70))
+
+
 def corroborate(op: CheckedAction, point: Point, guard: Rectangle, text: str,
                 item: dict[str, Any], hovered: Any, image: tuple[Rectangle, Any] | None) -> str:
     if image is None:
@@ -97,7 +110,7 @@ def corroborate(op: CheckedAction, point: Point, guard: Rectangle, text: str,
 
     def stable() -> bool:
         pixels = _sample(op, point, guard)
-        return same_pixels(patch.crop(pixels), hovered) and same_pixels(bounds.crop(pixels), crop)
+        return same_pixels(patch.crop(pixels), hovered) and _same_card(crop, bounds.crop(pixels))
 
     if not stable():
         return "item_position_changed"

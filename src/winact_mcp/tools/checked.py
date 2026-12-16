@@ -228,13 +228,13 @@ class _Checked:
                     op.frame.check_age()
                     scan_point(op, scan, point, guard, parse=parse, images=images, delay=delay,
                                allow_ownerless=allow_ownerless, retain_properties=self.compact)
+                    # A lingering card or its key legend can obscure the next
+                    # item even in a fresh observe. Clear ownerless hovers
+                    # between OCR samples and before returning to the caller.
+                    if ((scan.rows[-1].get("owner_verified") is False and timeout > delay)
+                            or (index + 1 == len(page) and start_index + len(page) < len(points))):
+                        park_cursor(op, guard)
             more = start_index + len(page) < len(points)
-            if more:
-                with self.lease.operation():
-                    self._authorize(tool, token)
-                    if scan.cancelled:
-                        raise FrameRefusal("cancelled")
-                    park_cursor(op, guard)
             data["effect_verified"] = all(row["status"] in {"ok", "tooltip_confirmed"}
                                           and row.get("image_status", "ok") == "ok" for row in scan.rows)
             data["last_confirmed_step"] = "page_completed" if more else "scan_completed"

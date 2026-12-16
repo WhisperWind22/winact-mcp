@@ -50,6 +50,21 @@ def test_overlapping_translucent_cards_with_decorated_header_and_dark_footer():
     assert find_tooltip(after, before, before, point) is None
 
 
+def test_card_stability_allows_only_sparse_dark_animation_not_glyph_changes():
+    from winact_mcp.core.scan import _same_card
+
+    before = np.zeros((100, 150, 3), np.uint8)
+    before[20:29, 40:60] = 175
+    after = before.copy()
+    after[60:65, 12:20] = 30
+    assert _same_card(before, after)
+    after[20, 40] = 174
+    assert not _same_card(before, after)
+    assert not _same_card(after, before)
+    after[:] = 20
+    assert not _same_card(np.zeros_like(after), after)
+
+
 def test_grid_stroke_above_rounded_panel_is_not_a_second_header():
     before = np.full((360, 480, 3), 60, dtype=np.uint8)
     after = before.copy()

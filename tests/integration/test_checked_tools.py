@@ -534,6 +534,8 @@ def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(mon
         data = result["data"]
         assert desktop.events == [("ctrl", "c")] * (1 if change == "ocr" else 2)
         assert data["effect_verified"] is (change == "none")
+        if not single and change == "none":
+            assert desktop.cursor == (-38, 2)
         if change in {"foreign", "focus"}:
             assert result["error"] == ("target_mismatch" if change == "focus" else "clipboard_owner_mismatch")
             assert "Quiet Pace" not in str(result)
