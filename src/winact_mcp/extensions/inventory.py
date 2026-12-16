@@ -138,7 +138,9 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
             return current
         raise FrameRefusal(reason)
 
-    picked = approach(probe, (guard, empty, probe))
+    # A departing tooltip can obscure the probe and reference on the
+    # pre-move frame. Only park here; both must be proved after parking.
+    picked = approach(probe, (guard,))
     if not all(same_pixels(box.crop(picked), box.crop(frame.pixels)) for box in controls):
         raise FrameRefusal("guard_changed")
     approach(dest, regions, probe.crop(picked))
@@ -253,8 +255,9 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
                            baseline=expected, observe=sample, condition=exact)
             else:
                 final = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
-                final.execute(cursor_probe.center, (guard, empty_reference, cursor_probe),
-                              hover=True, baseline=expected, observe=sample, condition=exact)
+                checks = (guard,) if description is not None else (guard, empty_reference, cursor_probe)
+                final.execute(cursor_probe.center, checks, hover=True,
+                              baseline=expected, observe=sample, condition=exact)
         finally:
             op.last = final.last
             if final is not op and "action_receipt" in final.data:

@@ -72,6 +72,7 @@ class _ItemDesktop(_TransferDesktop):
             if self.failure == "delayed":
                 self.pending = 4
                 self.pixels[8:12, 4:8] = 144
+                self.pixels[8:12, 20:24] = 62
 
     def move_to(self, x, y, duration):
         super().move_to(x, y, duration)
