@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import Decimal
 import importlib
 from pathlib import Path
@@ -10,72 +12,98 @@ import re
 import struct
 import subprocess
 import sys
-from threading import Timer
-from typing import Any
+from threading import Timer, local
+from typing import Any, Literal
 
 from winact_mcp.core.tooltip import _MAX_HEIGHT, _MAX_WIDTH, _runs
 
 _TIMEOUT = 4.0
-_HEADER = struct.Struct("<HHB")
+_HEADER = struct.Struct("<IHHB")
+_REPLY = struct.Struct("<II")
+_MAX_TEXT = 16384
+_Verdict = Literal["match", "contradiction", "unknown"]
 
-# Static Windows PowerShell 5.1 program. Only the dimensions, language selector
-# and Gray8 crop travel over stdin. Neither item text nor pixels enter argv.
+# Static Windows PowerShell 5.1 program. Only a request number, dimensions,
+# language selector and Gray8 crop travel over stdin. No item text or files.
 _WINRT = r"""
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $reader = [System.IO.BinaryReader]::new([Console]::OpenStandardInput())
-$w = $reader.ReadUInt16()
-$h = $reader.ReadUInt16()
-$tag = if ($reader.ReadByte()) { 'ru' } else { 'en' }
-$bytes = $reader.ReadBytes($w * $h)
-if ($bytes.Length -ne $w * $h) { exit 1 }
+$writer = [System.IO.BinaryWriter]::new([Console]::OpenStandardOutput())
 $ocr = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-$engine = $null
-foreach ($language in $ocr::AvailableRecognizerLanguages) {
-    if ($language.LanguageTag.Split('-')[0] -eq $tag) {
-        $engine = $ocr::TryCreateFromLanguage($language)
-        break
-    }
-}
-if ($null -eq $engine) { exit 1 }
-$buffer = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
 $bitmap = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
 $format = [Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Graphics.Imaging, ContentType=WindowsRuntime]::Gray8
 $alpha = [Windows.Graphics.Imaging.BitmapAlphaMode, Windows.Graphics.Imaging, ContentType=WindowsRuntime]::Ignore
-$image = $bitmap::CreateCopyFromBuffer($buffer, $format, $w, $h, $alpha)
-$operation = $engine.RecognizeAsync($image)
 $resultType = [Windows.Media.Ocr.OcrResult, Windows.Foundation, ContentType=WindowsRuntime]
 foreach ($method in [System.WindowsRuntimeSystemExtensions].GetMethods()) {
     if ($method.Name -eq 'AsTask' -and $method.GetParameters().Length -eq 1 -and
         $method.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1') {
-        $task = $method.MakeGenericMethod($resultType).Invoke($null, @($operation))
-        $result = $task.GetAwaiter().GetResult()
-        # WinRT sometimes reads right-aligned values before their labels.
-        # Pair by screen position, never by values expected from the clipboard.
-        $words = foreach ($line in $result.Lines) {
-            foreach ($word in $line.Words) {
-                $r = $word.BoundingRect
-                [PSCustomObject]@{x=$r.X; y=$r.Y+$r.Height/2; h=$r.Height; text=$word.Text}
-            }
-        }
-        $lines = @()
-        $row = @()
-        foreach ($word in ($words | Sort-Object y)) {
-            if ($row.Count -and $word.y - $row[0].y -gt [Math]::Max($word.h,$row[0].h)*0.55) {
-                $lines += (($row | Sort-Object x).text -join ' ')
-                $row = @()
-            }
-            $row += $word
-        }
-        if ($row.Count) { $lines += (($row | Sort-Object x).text -join ' ') }
-        $text = $lines -join [char]10
-        if (!$text -or $text.Length -gt 16384) { exit 1 }
-        $out = [Text.Encoding]::UTF8.GetBytes($text)
-        [Console]::OpenStandardOutput().Write($out, 0, $out.Length)
-        exit 0
+        $asTask = $method.MakeGenericMethod($resultType)
+        break
     }
 }
-exit 1
+if ($null -eq $asTask) { exit 1 }
+$engines = @{}
+
+# Per-request scope: retain the OCR engines, never the images or results.
+function Read-Crop {
+    $w = $reader.ReadUInt16()
+    $h = $reader.ReadUInt16()
+    $tag = if ($reader.ReadByte()) { 'ru' } else { 'en' }
+    $bytes = $reader.ReadBytes($w * $h)
+    if ($bytes.Length -ne $w * $h) { exit 1 }
+    if (!$engines.ContainsKey($tag)) {
+        $engines[$tag] = $null
+        foreach ($language in $ocr::AvailableRecognizerLanguages) {
+            if ($language.LanguageTag.Split('-')[0] -eq $tag) {
+                $engines[$tag] = $ocr::TryCreateFromLanguage($language)
+                break
+            }
+        }
+    }
+    $engine = $engines[$tag]
+    if ($null -eq $engine) { return '' }
+    $buffer = [System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions]::AsBuffer($bytes)
+    $image = $bitmap::CreateCopyFromBuffer($buffer, $format, $w, $h, $alpha)
+    try {
+        $operation = $engine.RecognizeAsync($image)
+        $task = $asTask.Invoke($null, @($operation))
+        $result = $task.GetAwaiter().GetResult()
+    } finally {
+        $image.Dispose()
+    }
+    # Pair right-aligned values by screen position, never by clipboard text.
+    $words = foreach ($line in $result.Lines) {
+        foreach ($word in $line.Words) {
+            $r = $word.BoundingRect
+            [PSCustomObject]@{x=$r.X; y=$r.Y+$r.Height/2; h=$r.Height; text=$word.Text}
+        }
+    }
+    $lines = @()
+    $row = @()
+    foreach ($word in ($words | Sort-Object y)) {
+        if ($row.Count -and $word.y - $row[0].y -gt [Math]::Max($word.h,$row[0].h)*0.55) {
+            $lines += (($row | Sort-Object x).text -join ' ')
+            $row = @()
+        }
+        $row += $word
+    }
+    if ($row.Count) { $lines += (($row | Sort-Object x).text -join ' ') }
+    return $lines -join [char]10
+}
+
+function Write-Result([uint32]$id) {
+    $text = Read-Crop
+    if (!$text -or $text.Length -gt 16384) { $text = '' }
+    $out = [Text.Encoding]::UTF8.GetBytes($text)
+    $writer.Write($id)
+    $writer.Write([int]$out.Length)
+    $writer.Write($out)
+    $writer.Flush()
+}
+while ($true) {
+    Write-Result ($reader.ReadUInt32())
+}
 """
 
 
@@ -87,32 +115,78 @@ def _command() -> list[str]:
     return [str(exe), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", _WINRT]
 
 
-def _read_crop(pixels: Any, russian: bool) -> str:
+class _Session(local):
+    active = False
+    worker: subprocess.Popen[bytes] | None = None
+    serial = 0
+
+    def close(self) -> None:
+        if self.worker is not None:
+            worker, self.worker = self.worker, None
+            with worker:
+                worker.kill()
+
+
+_session = _Session()
+
+
+@contextmanager
+def ocr_session() -> Iterator[None]:
+    """Share one lazy recognizer within a synchronous scan, never across scans."""
+    if _session.active:
+        yield
+        return
+    _session.active = True
+    try:
+        yield
+    finally:
+        _session.active = False
+        _session.close()
+
+
+def _read_crop(gray: Any, russian: bool) -> str:
     import numpy as np
 
-    command = _command()
-    if not command:
-        return ""
-    height, width = pixels.shape[:2]
-    payload = bytearray(_HEADER.size + width * height)
-    _HEADER.pack_into(payload, 0, width, height, russian)
-    # Keep coloured glyphs distinct from the dark panel, then invert for OCR.
-    gray = np.frombuffer(payload, np.uint8, offset=_HEADER.size).reshape(height, width)
-    np.max(pixels, axis=2, out=gray)
-    np.invert(gray, out=gray)
-    with subprocess.Popen(
-        command, cwd=Path(command[0]).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ) as worker:
-        # On Windows communicate(timeout=...) may block writing a full stdin
-        # pipe before reaching its timed wait. Bound that write as well.
-        timer = Timer(_TIMEOUT, worker.kill)
-        timer.start()
-        try:
-            output, _ = worker.communicate(bytes(payload))
-        finally:
-            timer.cancel()
-        return output.decode("utf-8") if worker.returncode == 0 else ""
+    worker = _session.worker
+    if worker is None:
+        command = _command()
+        if not command:
+            return ""
+        worker = subprocess.Popen(
+            command, cwd=Path(command[0]).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        _session.worker = worker
+        _session.serial = 0
+
+    assert worker.stdin is not None and worker.stdout is not None
+    height, width = gray.shape[:2]
+    _session.serial += 1
+    # On Windows a full stdin pipe can block before any timed read or wait.
+    timer = Timer(_TIMEOUT, worker.kill)
+    complete = False
+    timer.start()
+    try:
+        worker.stdin.write(_HEADER.pack(_session.serial, width, height, russian))
+        worker.stdin.write(memoryview(np.invert(gray, order="C")))
+        worker.stdin.flush()
+        header = worker.stdout.read(_REPLY.size)
+        if len(header) != _REPLY.size:
+            raise ValueError("missing_ocr_reply")
+        serial, size = _REPLY.unpack(header)
+        if serial != _session.serial or size > _MAX_TEXT * 4:
+            raise ValueError("invalid_ocr_reply")
+        output = worker.stdout.read(size)
+        if len(output) != size:
+            raise ValueError("short_ocr_reply")
+        text = output.decode("utf-8")
+        complete = True
+        return text if len(text) <= _MAX_TEXT else ""
+    finally:
+        timer.cancel()
+        # Never let a late, malformed or partial reply reach another item.
+        if not complete:
+            _session.close()
 
 
 _PUNCTUATION = str.maketrans({"’": "'", "–": "-", "−": "-"})
@@ -127,20 +201,25 @@ def _tokens(line: str) -> tuple[str, ...]:
                  for t in _TOKEN.findall(line.casefold().translate(_PUNCTUATION)))
 
 
-def _requirements(tokens: tuple[str, ...], remaining: dict[str, int]) -> bool:
+def _requirements(tokens: tuple[str, ...], expected: dict[str, int], remaining: dict[str, int]) -> _Verdict:
     from winact_mcp.extensions.poe2 import _ATTRIBUTES
 
     parts = [t for t in tokens if t not in {",", "."}]
     if not parts or len(parts) % 2:
-        return False
+        return "unknown"
     for i in range(0, len(parts), 2):
         label, amount = parts[i:i + 2]
         if label.isdecimal():
             label, amount = amount, label
         key = _ATTRIBUTES.get(label)
-        if not key or key not in remaining or str(remaining.pop(key)) != amount:
-            return False
-    return True
+        if not key or not amount.isdecimal():
+            return "unknown"
+        if key not in expected or str(expected[key]) != amount:
+            return "contradiction"
+        if key not in remaining:
+            return "unknown"
+        del remaining[key]
+    return "match"
 
 
 _ROLL = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\((\d+(?:\.\d+)?)[-–](\d+(?:\.\d+)?)\)")
@@ -199,7 +278,42 @@ def _visible_properties(lines: list[str]) -> Counter[tuple[str, ...]]:
     return properties
 
 
-def _matches(text: str, item: dict[str, Any]) -> bool:
+def _different_title(seen: tuple[str, ...], expected: tuple[str, ...],
+                     properties: Counter[tuple[str, ...]]) -> bool:
+    from winact_mcp.extensions.poe2 import _REQUIREMENTS
+
+    # A fragment, a stat label whose value was lost, or a broken glyph
+    # must not turn a missing title or base into a conflicting one.
+    return (any(len(t) >= 2 and t.isalpha() for t in seen)
+            and all(t.isalpha() or t in {"-", "'"} for t in seen)
+            and seen[0] not in _REQUIREMENTS
+            and seen not in {("item", "level"), ("уровень", "предмета")}
+            and " ".join(seen) not in " ".join(expected)
+            and not any(prop[:len(seen)] == seen for prop in properties))
+
+
+def _stat_conflict(line: tuple[str, ...], properties: Counter[tuple[str, ...]]) -> bool:
+    if line in properties or not any(t.isalpha() for t in line):
+        return False
+    for expected, missing in properties.items():
+        if len(line) != len(expected):
+            continue
+        differences = [(a, b) for a, b in zip(line, expected) if a != b]
+        # Compare values only with the same label, units and number of slots.
+        # Losing a sign, percent glyph, range endpoint, etc. proves nothing.
+        if all((a[0].isdecimal() and b[0].isdecimal()) or (a in "+-" and b in "+-")
+               for a, b in differences):
+            return True
+        # A complete replacement label in an otherwise identical modifier
+        # (e.g. "+22 to maximum Mana" for Life), not an unrelated lore line.
+        if missing and len(line) > 1 and len(differences) == 1:
+            seen, wanted = differences[0]
+            if seen.isalpha() and wanted.isalpha() and len(seen) > 1 and seen not in wanted:
+                return True
+    return False
+
+
+def _verdict(text: str, item: dict[str, Any]) -> _Verdict:
     from winact_mcp.extensions.poe2 import _REQUIREMENTS
 
     # Windows OCR can put a right-aligned stat value on its own line.
@@ -211,43 +325,70 @@ def _matches(text: str, item: dict[str, Any]) -> bool:
     name = _tokens(item["name"])
     base = _tokens(item["base_type"]) if item["base_type"] else ()
     if not lines or not any(t.isalpha() for t in name):
-        return False
-    if lines[0] == name + base:
-        start = 1
-    elif base and lines[:2] == [name, base]:
-        start = 2
-    else:
-        return False
+        return "unknown"
+    properties = _visible_properties(item["properties"])
+    required = item["requirements"].copy()
+    start = 1
+    title = lines[0] == name + base
+    if not title and base and len(lines) >= 2:
+        if lines[1] == base:
+            if _different_title(lines[0], name, properties):
+                return "contradiction"
+            title = lines[0] == name
+            start = 2
+        elif lines[0] == name and _different_title(lines[1], base, properties):
+            return "contradiction"
+    # A different title with no matching base needs an independent anchor
+    # below it. An isolated OCR line might not be an item header at all.
+    other_title = not title and _different_title(lines[0], name + base, properties)
+    if other_title and re.search(r"(?m)^[^\W\d_][^\d:\r\n]*:[ \t]*[+-]?\d", text):
+        return "contradiction"
 
     # Sockets are graphical; item level may only appear in advanced tooltips.
     # Neither alone is evidence. Require all visible properties, not a bag of
     # unrelated numbers, and consume each OCR line at most once.
-    properties = _visible_properties(item["properties"])
-    required = item["requirements"].copy()
-    if not required and not any(
+    complete = title and (bool(required) or any(
         any(t.isalpha() for t in line) and any(t[0].isdecimal() for t in line)
         for line in properties
-    ):
-        return False
+    ))
     item_level = item["item_level"]
     in_requirements = False
+    extra = []
     for line in lines[start:]:
         if properties[line]:
+            if other_title and any(t[0].isdecimal() for t in line):
+                return "contradiction"
             properties[line] -= 1
         elif line[:2] in {("item", "level"), ("уровень", "предмета")}:
+            if len(line) == 3 and line[2].isdecimal() and item["item_level"] is not None:
+                if other_title or line[2] != str(item["item_level"]):
+                    return "contradiction"
             if item_level is None or line[2:] != (str(item_level),):
-                return False
+                complete = False
             item_level = None
-        elif line and (line[0] in _REQUIREMENTS or line[0] in {"required", "требуемый"}):
-            if not required or (len(line) > 1 and not _requirements(line[1:], required)):
-                return False
-            in_requirements = bool(required)
-        elif any(t[0].isdecimal() for t in line):
+        else:
+            heading = bool(line) and (line[0] in _REQUIREMENTS or line[0] in {"required", "требуемый"})
+            numeric = any(t[0].isdecimal() for t in line)
             # A standalone Level can be a gem property, not a requirement.
-            if not in_requirements or not _requirements(line, required):
-                return False
-            in_requirements = bool(required)
-    return not required and not any(properties.values())
+            if heading or (in_requirements and numeric):
+                if not required:
+                    complete = False
+                in_requirements = bool(required)
+                if heading and len(line) == 1:
+                    continue
+                result = _requirements(line[1:] if heading else line, item["requirements"], required)
+                if result == "contradiction" or (other_title and result == "match"):
+                    return "contradiction"
+                if result == "match":
+                    in_requirements = bool(required)
+                    continue
+                complete = False
+            if numeric:
+                complete = False
+            extra.append(line)
+    if any(_stat_conflict(line, properties) for line in extra):
+        return "contradiction"
+    return "match" if complete and not required and not any(properties.values()) else "unknown"
 
 
 def _card_gray(pixels: Any) -> Any:
@@ -319,37 +460,44 @@ def _spaced_card(gray: Any, *, scale: float = 1.5) -> Any:
                                    Image.Resampling.BILINEAR))[:, :, None]
 
 
-def tooltip_matches(pixels: Any, item: dict[str, Any]) -> bool:
-    """Return only a match decision; never expose OCR text or infer ownership."""
+def tooltip_verdict(pixels: Any, item: dict[str, Any]) -> _Verdict:
+    """Compare a tooltip crop to a parsed item, without returning OCR text.
+
+    Only a complete independent reading can confirm. A recognized conflict
+    vetoes further passes; incomplete or unavailable readings are inconclusive.
+    """
     try:
         import numpy as np
 
         if (not isinstance(pixels, np.ndarray) or pixels.dtype != np.uint8
                 or pixels.ndim != 3 or pixels.shape[2] != 3
                 or not 0 < pixels.shape[0] <= _MAX_HEIGHT or not 0 < pixels.shape[1] <= _MAX_WIDTH):
-            return False
+            return "unknown"
         russian = bool(re.search("[а-яё]", item["rarity"], re.IGNORECASE))
         gray = pixels.max(axis=2)
         spaced = _spaced_card(gray)
-        if spaced is not None:
-            # Each pass must match the entire item on its own. Never splice
-            # together favourable lines from inconsistent readings.
-            if _matches(_read_crop(spaced, russian), item):
-                return True
-            for scale, source in ((1.75, _card_gray(pixels)), (1.25, gray)):
-                alternate = _spaced_card(source, scale=scale)
-                if alternate is not None and _matches(_read_crop(alternate, russian), item):
-                    return True
-            return False
-        text = _read_crop(pixels, russian)
-        if not text or _matches(text, item):
-            return bool(text)
-        # Suppress bleed-through on translucent panels. Do not relax the
-        # matcher or guess missing digits when recognition is uncertain.
-        np.clip(gray, 70, 155, out=gray)
-        gray -= 70
-        gray *= 3
-        enhanced = _read_crop(gray[:, :, None], russian)
-        return bool(enhanced) and _matches(enhanced, item)
+        with ocr_session():
+            first = _read_crop(spaced if spaced is not None else gray[:, :, None], russian)
+            result = _verdict(first, item)
+            if result != "unknown" or not first:
+                return result
+            if spaced is not None:
+                for scale, source in ((1.75, _card_gray(pixels)), (1.25, gray)):
+                    alternate = _spaced_card(source, scale=scale)
+                    if alternate is not None:
+                        result = _verdict(_read_crop(alternate, russian), item)
+                        if result != "unknown":
+                            return result
+                return "unknown"
+            # Suppress bleed-through. Never combine lines across passes.
+            np.clip(gray, 70, 155, out=gray)
+            gray -= 70
+            gray *= 3
+            return _verdict(_read_crop(gray[:, :, None], russian), item)
     except (ImportError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        return False
+        return "unknown"
+
+
+def tooltip_matches(pixels: Any, item: dict[str, Any]) -> bool:
+    """Return only a match decision; never expose OCR text or infer ownership."""
+    return tooltip_verdict(pixels, item) == "match"

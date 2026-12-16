@@ -1,6 +1,7 @@
-"""Game-independent visual evidence for transfers between equal-sized slots."""
+"""Visual slot transfers with optional PoE2 description verification."""
 
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from itertools import combinations
 import time
 from typing import Any, Literal
@@ -32,10 +33,37 @@ class SlotEvidence:
         return np.hstack(crops)
 
 
-def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick", "place"],
+def _description(op: CheckedAction, slot: Rectangle, guard: Rectangle) -> str:
+    from winact_mcp.core.scan import read_confirmed
+
+    # Copy and park have their own receipts. They must never mark the drag as
+    # sent or verified, nor overwrite its delivery receipt on a later refusal.
+    reader = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
+    try:
+        text = read_confirmed(reader, slot.center, guard)
+    finally:
+        if reader.data.get("input_sent", False) is not False:
+            op.data["pointer_moved"] = True
+    op.frame = reader.frame
+    return text
+
+
+def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick", "place", "poe2"],
              source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
-             guard: Rectangle, cursor_probe: Rectangle | None = None) -> None:
+             guard: Rectangle, cursor_probe: Rectangle | None = None,
+             expected_fingerprint: str | None = None) -> None:
     frame = op.frame
+    if mode == "poe2":
+        from winact_mcp.extensions.poe2 import matches_process
+
+        if not matches_process(frame.window.process):
+            raise FrameRefusal("unsupported_process")
+        if cursor_probe is None:
+            raise FrameRefusal("cursor_probe_required")
+        if not all(op.context.check_policy(tool, {}) for tool in ("inspect_item", "screenshot")):
+            raise FrameRefusal("policy_denied")
+    elif expected_fingerprint is not None:
+        raise FrameRefusal("fingerprint_requires_poe2")
     pickup = mode == "pick"
     footprints = (source, destination) if cursor_probe is None else (source, destination, cursor_probe)
     cells = (*footprints, empty_reference)
@@ -61,8 +89,19 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
     op.target.check(frame, *points)
     fixed = guard.crop(frame.pixels)
     exact = {"kind": "unchanged", "epsilon": 0, "change_threshold": 0}
+    description = None
+    sampled_pixels = None
+    if mode == "poe2":
+        op.data.update(source_confirmed=False, destination_confirmed=False)
+        op.target.validate(frame, regions, points, frame.cursor, {})
+        description = _description(op, source, guard)
+        fingerprint = sha256(description.encode()).hexdigest()
+        if expected_fingerprint is not None and fingerprint != expected_fingerprint:
+            raise FrameRefusal("source_description_mismatch")
+        op.data.update(source_confirmed=True, fingerprint=fingerprint, last_confirmed_step="source_confirmed")
 
     def sample() -> Any:
+        nonlocal sampled_pixels
         # All evidence must belong to the same capture, including the independent
         # empty reference. Never adopt a changed background as the new baseline.
         pixels = op.target.capture(frame.region)
@@ -73,6 +112,8 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
             raise FrameRefusal("guard_changed")
         if not same_pixels(empty_reference.crop(pixels), empty):
             raise FrameRefusal("empty_reference_changed")
+        if description is not None:
+            sampled_pixels = pixels
         return np.hstack(tuple(r.crop(pixels) for r in footprints))
 
     references = {source: empty_reference} if frame.pending else None
@@ -96,35 +137,50 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
             references = {source: empty_reference, destination: source}
 
     start = destination.center if mode == "place" else source.center
-    endpoint = destination.center if mode == "drag" else None
+    endpoint = destination.center if mode in {"drag", "poe2"} else None
     expected = slots.expected(pickup=pickup, probe=cursor_probe is not None)
-    final = op
-    if cursor_probe is not None:
-        # The sprite can obscure either slot. Move off the slots before deciding
-        # the effect; preserve the original delivery receipt even if hover fails.
-        op.execute(start, regions, endpoint=endpoint, references=references)
-        at_endpoint = replace(frame, cursor=frame.screen(endpoint or start))
-        final = CheckedAction(op.context, op.target, at_endpoint, op.token, op.timeout, {})
 
-    try:
-        if cursor_probe is None:
-            op.execute(start, regions, endpoint=endpoint, references=references,
-                       baseline=expected, observe=sample, condition=exact)
-        else:
-            final.execute(cursor_probe.center, (guard, empty_reference, cursor_probe),
-                          hover=True, baseline=expected, observe=sample, condition=exact)
-    finally:
-        op.last = final.last
-        if final is not op and "action_receipt" in final.data:
-            op.data["cursor_receipt"] = final.data["action_receipt"]
-        if "observation" in final.data:
-            op.data["observation"] = final.data["observation"]
-        if op.last is not None:
-            crops = np.hsplit(op.last, len(footprints))
-            op.data["observed"] = {
-                "source": slots.classify(crops[0]), "destination": slots.classify(crops[1]),
-                "cursor": slots.classify(crops[2]) if cursor_probe else "unknown",
-            }
+    def verify_slots() -> None:
+        final = op
+        try:
+            if cursor_probe is None:
+                op.execute(start, regions, endpoint=endpoint, references=references,
+                           baseline=expected, observe=sample, condition=exact)
+            else:
+                final = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
+                final.execute(cursor_probe.center, (guard, empty_reference, cursor_probe),
+                              hover=True, baseline=expected, observe=sample, condition=exact)
+        finally:
+            op.last = final.last
+            if final is not op and "action_receipt" in final.data:
+                op.data["cursor_receipt"] = final.data["action_receipt"]
+            if "observation" in final.data:
+                op.data["observation"] = final.data["observation"]
+            if op.last is not None:
+                crops = np.hsplit(op.last, len(footprints))
+                op.data["observed"] = {
+                    "source": slots.classify(crops[0]), "destination": slots.classify(crops[1]),
+                    "cursor": slots.classify(crops[2]) if cursor_probe else "unknown",
+                }
+
+    if cursor_probe is not None:
+        # The sprite can obscure either slot. Deliver once and move off the
+        # slots before deciding the effect, even if later verification fails.
+        op.execute(start, regions, endpoint=endpoint, references=references)
+        op.frame = replace(frame, cursor=frame.screen(endpoint or start))
+    verify_slots()
+    if description is not None:
+        # Only the capture that proved the source cleared, the same sprite at
+        # destination and an empty cursor can authorize a copy at the new slot.
+        assert cursor_probe is not None and sampled_pixels is not None
+        op.data["last_confirmed_step"] = "slots_verified"
+        op.frame = replace(frame, pixels=sampled_pixels, cursor=frame.screen(cursor_probe.center))
+        if _description(op, destination, guard) != description:
+            raise FrameRefusal("destination_description_mismatch")
+        op.data.update(destination_confirmed=True, last_confirmed_step="destination_confirmed")
+        # The copy moved the cursor. Prove both slots and the empty cursor in
+        # one fresh capture against the original references, without dragging.
+        verify_slots()
 
     position = cursor_probe.center if cursor_probe else endpoint or start
     op.data.update(effect_verified=True, cursor_position=list(position))

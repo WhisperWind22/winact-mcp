@@ -110,7 +110,7 @@ def _replay(result, items, empty):
     return plan
 
 
-def test_sort_by_class_then_required_level_null_last_and_scans_stay_in_original_order():
+def test_sort_by_class_then_required_level_null_first_and_scans_stay_in_original_order():
     items = [_item("boots", 4), _item("ring", 1), _item("unknown", 2), _item("belt", 3)]
     evidence = [
         SortItem(id="unknown", item_class="Armour", required_level=None),
@@ -122,7 +122,47 @@ def test_sort_by_class_then_required_level_null_last_and_scans_stay_in_original_
     result = plan_inventory(GRID, items, empty, sort_items=evidence)
     plan = _replay(result, items, empty)
     assert [p["id"] for p in result.data["scan_targets"]] == ["ring", "unknown", "belt", "boots"]
-    assert [p["id"] for p in plan["targets"]] == ["boots", "belt", "unknown", "ring"]
+    assert [p["id"] for p in plan["targets"]] == ["unknown", "boots", "belt", "ring"]
+
+
+@pytest.mark.parametrize("size", [12, 24])
+def test_sort_preview_preserves_duplicate_fingerprints_and_shares_one_buffer(size):
+    grid = Grid(size=size, left=0, top=0, width=240, height=240)
+    # Two ordered trailing classes make shifting the tail into the only
+    # vacancy costlier than breaking the cycle between the two pairs.
+    items = [_item(name, x, width=2, height=2)
+             for x, name in zip((1, 3, 5, 7, 9, 11), ("b1", "b2", "a1", "a2", "c", "d"))]
+    evidence = [
+        SortItem(id="b1", item_class="Boots", required_level=0, fingerprint="pair-b"),
+        SortItem(id="b2", item_class="Boots", required_level=0, fingerprint="pair-b"),
+        SortItem(id="a1", item_class="boots", fingerprint="pair-a"),
+        SortItem(id="a2", item_class="boots", required_level=None, fingerprint="pair-a"),
+        SortItem(id="c", item_class="Rings"),
+        SortItem(id="d", item_class="Wands"),
+    ]
+    empty = [Cell(column=x, row=y) for x in (size - 1, size) for y in (size - 1, size)]
+    result = plan_inventory(grid, items, empty, sort_items=evidence, dry_run=True)
+    plan = _replay(result, items, empty)
+    assert result.data["dry_run"] is True
+    assert [p.get("fingerprint") for p in plan["targets"]] == [
+        "pair-a", "pair-a", "pair-b", "pair-b", None, None,
+    ]
+    assert plan["conservation"] == {
+        "instance_count": 6, "fingerprint_counts": {"pair-a": 2, "pair-b": 2}, "unfingerprinted_items": 2,
+    }
+    assert plan["moved_items"] == 4
+    assert plan["move_count"] == 5
+    assert sum(move["temporary"] for move in plan["moves"]) == 1
+
+
+def test_sort_refuses_execution_and_destinations_on_another_tab():
+    items = [_item("a", 1)]
+    result = plan_inventory(GRID, items, sort_items=_metadata(items), dry_run=False)
+    assert result.error == "dry_run_required"
+    assert not result.data
+    result = plan_inventory(GRID, items, sort_items=[{"id": "a", "item_class": "Boots", "tab": "other"}])
+    assert result.error == "invalid_inventory_input"
+    assert not result.data
 
 
 @pytest.mark.parametrize("size", [12, 24])
@@ -198,7 +238,7 @@ def test_sort_requires_one_to_one_evidence_and_no_new_requests(evidence, request
     {"item_class": "Ring", "required_level": True},
     {"item_class": "Ring", "item_level": 42},
 ])
-def test_sort_rejects_invalid_or_missing_required_level_or_class(entry):
+def test_sort_rejects_invalid_class_required_level_or_item_level_substitution(entry):
     result = plan_inventory(GRID, [_item("x", 1)], sort_items=[{"id": "x", **entry}])
     assert result.error == "invalid_inventory_input"
     assert not result.data

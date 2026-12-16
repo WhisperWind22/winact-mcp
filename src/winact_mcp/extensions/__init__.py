@@ -139,18 +139,18 @@ _BUILTINS = (
     BuiltinExtension(
         "inventory", includes=("checked",), policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("move_verified", "Drag once or pick then confirm place with the continuation. Supply cursor_probe for visual held-item checks. Check both slots and cursor_verified. Never retry an uncertain move.", 100008, image=True),
-            ExtensionTool("plan_inventory", "Plan placements or sort known footprints by class and required level with sort_items. Offline only; unknown cells are unavailable.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
+            ExtensionTool("move_verified", "One drag or pick/place. Direct poe2 mode needs cursor_probe, copies both descriptions with Ctrl+C and verifies slots and cursor. Never retry an uncertain move.", 100008, image=True),
+            ExtensionTool("plan_inventory", "Dry run on one grid. Sort known footprints by class and required level (missing first). Check temporary moves and conservation. No input.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
             ExtensionTool("grid_scan", "Read a 12x12 or 24x24 grid in an existing frame without consuming it. Only complete cell-aligned outlines yield scan points. Check unknown_cells.", 100020, "analysis", read_only=True),
         ),
     ),
     BuiltinExtension(
         "poe2", includes=("inventory",), policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("inspect_item", "Hover and overwrite clipboard via Ctrl+C. A matching tooltip can trigger a second copy. tooltip_confirmed is not PID verification; check owner_verified. Strict mode requires PID for text.", 100007, image=True),
+            ExtensionTool("inspect_item", "Hover and overwrite clipboard up to twice. Use text and text_ref only when usable. A null owner can be corroborated by repeat copy or tooltip; strict mode requires PID.", 100007, image=True),
             ExtensionTool("compare_items", "Compare supplied PoE 2 item copies offline. Separate supported charge changes from stable differences. Equal properties alone cannot identify an instance.", 100013, "analysis", read_only=True, policy=_COMPARE_POLICY),
             ExtensionTool("compare_loadouts", "Compare supplied equipment, backpack, cursor and character observations offline. Inspect missing evidence and trade-offs; this never moves items.", 100014, "analysis", read_only=True, policy=_COMPARE_POLICY),
-            ExtensionTool("inspect_many", "Inspect up to 20 of 1–576 points per frame. Resume with start_index=next_index. Ctrl+C overwrites clipboard up to twice per item. tooltip_confirmed is not PID verification. Direct only.", 100019, image=True),
+            ExtensionTool("inspect_many", "Direct only. Read up to 20 of 1–576 points. Ctrl+C overwrites clipboard up to twice per item. Check usable, text_ref, retry_indices. Resume with fresh frame and resume_id.", 100019, image=True),
         ),
     ),
 )

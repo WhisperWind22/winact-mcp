@@ -47,10 +47,10 @@ def test_advanced_rolls_require_the_exact_visible_sum_and_stat_label():
 +11(10-18) к максимуму здоровья
 8(6-10)% повышение редкости""")
     text = "Каменная стена\nШлем\nБроня:\n40\nТребуется: Уровень 10\n+28 к максимуму здоровья\n8% повышение редкости"
-    assert evidence._matches(text, item)
+    assert evidence._verdict(text, item) == "match"
     for wrong in (text.replace("+28", "+17"), text.replace("здоровья", "маны"),
                   text.replace("8%", "9%"), text.replace("40", "41")):
-        assert not evidence._matches(wrong, item)
+        assert evidence._verdict(wrong, item) == "contradiction"
 
 
 def test_decimal_roll_and_implicit_property_are_not_merged_into_explicit_bonus():
@@ -69,9 +69,10 @@ def test_decimal_roll_and_implicit_property_are_not_merged_into_explicit_bonus()
 20% увеличение длительности
 19% увеличение длительности
 Регенерация 3.9 здоровья в секунду"""
-    assert evidence._matches(text, item)
-    assert not evidence._matches(text.replace("3.9", "39"), item)
-    assert not evidence._matches(text.replace("20% увеличение длительности\n19%", "39%"), item)
+    assert evidence._verdict(text, item) == "match"
+    assert evidence._verdict(text.replace("3.9", "39"), item) == "contradiction"
+    merged = text.replace("20% увеличение длительности\n19%", "39%")
+    assert evidence._verdict(merged, item) == "contradiction"
 
 
 def test_ranges_quality_and_unique_modifiers_require_every_visible_value():
@@ -82,10 +83,10 @@ Adds 2(1-2) to 5(4-6) Fire Damage
 No Mana — Unscalable Value
 A line of lore.""")
     text = _VISIBLE.replace("+ 10 %", "+100/0") + "\nAdds 2 to 5 Fire Damage\nNo Mana"
-    assert evidence._matches(text, item)
+    assert evidence._verdict(text, item) == "match"
     for wrong in (text.replace("2 to 5", "2 to 4"), text.replace("100/0", "110/0"),
                   text.replace("No Mana", "No Life")):
-        assert not evidence._matches(wrong, item)
+        assert evidence._verdict(wrong, item) == "contradiction"
 
 
 def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
@@ -95,24 +96,67 @@ def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
 
 @pytest.mark.parametrize("text", [
     "", "Quiet Pace", "Quiet Pace\nLaced Boots\n32 45 10 105 22 5",
+    "Another Item", "??\n!!!", "Quiet Pace\nLaced Boots\nEvasion Rating: ???",
+    "Quiet Pace\nEvasion Rating:\n???\nRequires: Level 32",
+    "Requirements:\nLevel: 32\nDex: 45",
+    _VISIBLE.replace("QUIET PACE", "QUIET"),
+    _VISIBLE.replace("Laced Boots", "L4ced B00ts"),
+    _VISIBLE.replace("Laced Boots\n", ""),
+    _VISIBLE.replace("105", "1O5"),
+    _VISIBLE.replace("+22 to maximum Life\n", ""),
+    _VISIBLE.replace("−5%", "−5"),
+    _VISIBLE.replace("45 Dex", "?? Dex"),
+    _VISIBLE.replace("Requires: Level 32, 45 Dex", "Level: 32\nDex: 45"),
+])
+def test_incomplete_or_unreadable_is_not_a_veto(monkeypatch, text):
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: text)
+    item = parse_item(_BOOTS)
+    assert evidence.tooltip_verdict(_CROP, item) == "unknown"
+    assert not evidence.tooltip_matches(_CROP, item)
+
+
+@pytest.mark.parametrize("text", [
     _VISIBLE.replace("QUIET PACE", "QUIET PACER"),
+    _VISIBLE.replace("QUIET PACE\nLaced Boots", "Silent Step\nIron Boots"),
     _VISIBLE.replace("Laced Boots", "Iron Boots"),
     _VISIBLE.replace("105", "1050"),
     _VISIBLE.replace("105", "22").replace("+22", "+105"),
     _VISIBLE.replace("Life", "Mana"),
-    _VISIBLE.replace("+22 to maximum Life\n", ""),
     _VISIBLE.replace("−5%", "+5%"),
-    _VISIBLE.replace("−5%", "−5"),
     _VISIBLE.replace("45 Dex", "45 Str"),
     _VISIBLE.replace("Level 32", "Level 23"),
     _VISIBLE.replace("Requires: Level 32, 45 Dex", "Item Level: 32"),
-    _VISIBLE.replace("Requires: Level 32, 45 Dex", "Level: 32\nDex: 45"),
     _VISIBLE + "\nItem Level: 64",
     _VISIBLE + "\nEvasion Rating: 999",
+    "Quiet Pace\nLaced Boots\nEvasion Rating: 999",
+    "Quiet Pace\nLaced Boots\nQuality: ??\nRequirements:\nDex: 99",
 ])
-def test_rejects_incomplete_or_contradictory_tooltips(monkeypatch, text):
+def test_recognized_conflict_vetoes_even_if_another_pass_would_match(monkeypatch, text):
+    passes = iter((text, _VISIBLE))
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: next(passes))
+    assert evidence.tooltip_verdict(_CROP, parse_item(_BOOTS)) == "contradiction"
+
+
+@pytest.mark.parametrize(("second", "verdict"), [
+    (_VISIBLE, "match"),
+    (_VISIBLE.replace("105", "106"), "contradiction"),
+    (_VISIBLE.replace("Evasion Rating: 105\n", ""), "unknown"),
+])
+def test_alternate_pass_must_stand_on_its_own(monkeypatch, second, verdict):
+    passes = iter(("Quiet Pace\nLaced Boots\nEvasion Rating: 105", second))
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: next(passes))
+    assert evidence.tooltip_verdict(_CROP, parse_item(_BOOTS)) == verdict
+
+
+def test_one_line_title_conflict_requires_an_item_anchor(monkeypatch):
+    item = parse_item("Class: Rings\nRarity: Normal\nRuby Ring\n--------\nRequires: Level 32")
+    text = "Iron Ring"
     monkeypatch.setattr(evidence, "_read_crop", lambda *_: text)
-    assert not evidence.tooltip_matches(_CROP, parse_item(_BOOTS))
+    assert evidence.tooltip_verdict(_CROP, item) == "unknown"
+    text += "\nRequires: Level 32"
+    assert evidence.tooltip_verdict(_CROP, item) == "contradiction"
+    text = "Iron Ring\nArmour: 90"
+    assert evidence.tooltip_verdict(_CROP, item) == "contradiction"
 
 
 def test_requirement_heading_can_precede_the_actual_values(monkeypatch):
@@ -123,7 +167,7 @@ def test_requirement_heading_can_precede_the_actual_values(monkeypatch):
 
 def test_one_ocr_line_cannot_prove_two_identical_properties(monkeypatch):
     monkeypatch.setattr(evidence, "_read_crop", lambda *_: _VISIBLE)
-    assert not evidence.tooltip_matches(_CROP, parse_item(_BOOTS + "+22 to maximum Life"))
+    assert evidence.tooltip_verdict(_CROP, parse_item(_BOOTS + "+22 to maximum Life")) == "unknown"
 
 
 def test_item_level_and_unlabelled_value_are_not_sufficient(monkeypatch):
@@ -160,7 +204,7 @@ def test_cyrillic_tooltip_with_numeric_range_decimal_and_abbreviations(monkeypat
 ])
 def test_rejects_invalid_rgb_before_starting_ocr(monkeypatch, pixels):
     monkeypatch.setattr(evidence, "_command", lambda: pytest.fail("unexpected process"))
-    assert not evidence.tooltip_matches(pixels, parse_item(_BOOTS))
+    assert evidence.tooltip_verdict(pixels, parse_item(_BOOTS)) == "unknown"
 
 
 def test_spaced_card_separates_ink_without_including_decorations_or_changing_original():
@@ -188,9 +232,11 @@ def test_only_selected_noncontiguous_crop_goes_to_worker(monkeypatch):
     # A real pipe round-trip, without PowerShell or the Windows OCR language pack.
     program = """
 import struct, sys
-data = sys.stdin.buffer.read()
-if data == struct.pack('<HHB', 80, 60, 0) + bytes([135]) * (80 * 60):
-    sys.stdout.buffer.write(b'Ruby Ring\\nRequires: Level 32')
+data = sys.stdin.buffer.read(9 + 80 * 60)
+if data == struct.pack('<IHHB', 1, 80, 60, 0) + bytes([135]) * (80 * 60):
+    text = b'Ruby Ring\\nRequires: Level 32'
+    sys.stdout.buffer.write(struct.pack('<II', 1, len(text)) + text)
+    sys.stdout.buffer.flush()
 """
     monkeypatch.setattr(evidence, "_command", lambda: [sys.executable, "-I", "-c", program])
     item = parse_item("Class: Rings\nRarity: Normal\nRuby Ring\n--------\nRequires: Level 32")
@@ -198,13 +244,48 @@ if data == struct.pack('<HHB', 80, 60, 0) + bytes([135]) * (80 * 60):
     assert np.all(crop == (80, 120, 20))
 
 
-@pytest.mark.parametrize("program", [
-    "import sys; sys.stdin.buffer.read(); sys.stdout.buffer.write(b'\\xff')",
-    "import sys; sys.stdin.buffer.read(); print('Ruby Ring\\nRequires: Level 32'); sys.exit(1)",
-    "import time; time.sleep(10)",  # Never drains the input pipe.
+def test_scan_reuses_worker_but_not_previous_text_or_language(monkeypatch):
+    program = """
+import struct, sys
+for n in (1, 2, 3):
+    serial, w, h, russian = struct.unpack('<IHHB', sys.stdin.buffer.read(9))
+    assert serial == n and russian == (n == 2)
+    sys.stdin.buffer.read(w*h)
+    text = [b'Ruby Ring\\nRequires: Level 32', b'', b'Ruby Ring\\nRequires: Level 33'][n-1]
+    sys.stdout.buffer.write(struct.pack('<II', n, len(text)) + text)
+    sys.stdout.buffer.flush()
+"""
+    monkeypatch.setattr(evidence, "_command", lambda: [sys.executable, "-I", "-c", program])
+    ring = parse_item("Class: Rings\nRarity: Normal\nRuby Ring\n--------\nRequires: Level 32")
+    other = parse_item("Класс: Кольца\nРедкость: Обычный\nКольцо\n--------\nТребуется: Уровень 32")
+    with evidence.ocr_session():
+        assert evidence.tooltip_verdict(_CROP, ring) == "match"
+        assert evidence.tooltip_verdict(_CROP, other) == "unknown"
+        assert evidence.tooltip_verdict(_CROP, ring) == "contradiction"
+    assert evidence.tooltip_verdict(_CROP, ring) == "match"
+
+
+@pytest.mark.parametrize("reply", [
+    "sys.stdout.buffer.write(struct.pack('<II', 1, 1) + b'\\xff')",
+    "sys.stdout.buffer.write(struct.pack('<II', 1, len(text) + 1) + text)",
+    "sys.stdout.buffer.write(struct.pack('<II', 1, 2**32 - 1))",
+    "sys.stdout.buffer.write(struct.pack('<II', 0, len(text)) + text)",
+    "print('Ruby Ring\\nRequires: Level 32'); sys.exit(1)",
+    "import time; time.sleep(10)",  # Never sends the response.
 ])
-def test_malformed_failed_or_stalled_worker_cannot_confirm(monkeypatch, program):
+def test_malformed_failed_or_stalled_worker_cannot_confirm(monkeypatch, reply):
+    program = """
+import struct, sys
+sys.stdin.buffer.read(9 + 120 * 280)
+text = b'Ruby Ring\\nRequires: Level 32'
+""" + reply
     monkeypatch.setattr(evidence, "_command", lambda: [sys.executable, "-I", "-c", program])
     monkeypatch.setattr(evidence, "_TIMEOUT", 0.25)
     item = parse_item("Class: Rings\nRarity: Normal\nRuby Ring\n--------\nRequires: Level 32")
-    assert not evidence.tooltip_matches(np.zeros((700, 700, 3), np.uint8), item)
+    assert evidence.tooltip_verdict(_CROP, item) == "unknown"
+
+
+def test_timeout_also_covers_a_blocked_input_pipe(monkeypatch):
+    monkeypatch.setattr(evidence, "_command", lambda: [sys.executable, "-I", "-c", "import time; time.sleep(10)"])
+    monkeypatch.setattr(evidence, "_TIMEOUT", 0.25)
+    assert evidence.tooltip_verdict(np.zeros((700, 700, 3), np.uint8), parse_item(_BOOTS)) == "unknown"

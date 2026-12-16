@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
 from hashlib import sha256
 import time
@@ -14,6 +13,7 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
+from winact_mcp.core.scan_guard import ScanGuard
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.scan_results import Scan
 
@@ -40,7 +40,21 @@ def validate_scan(frame: Frame, points: list[ScanPoint], guard: Rectangle, delay
         frame.screen(p.point)
 
 
-def _sample(op: CheckedAction, point: Point, guard: Rectangle) -> Any:
+def layout_digest(frame: Frame, points: list[ScanPoint], controls: tuple[Rectangle, ...]) -> bytes:
+    """Bind a continuation to the same window, guard pixels and every requested cell."""
+    digest = sha256(repr((frame.window, frame.region)).encode())
+    for region in controls:
+        digest.update(region.model_dump_json().encode())
+        digest.update(region.crop(frame.pixels).tobytes())
+    for point in points:
+        digest.update(point.model_dump_json().encode())
+        digest.update(frame.patch(*point.point).crop(frame.pixels).tobytes())
+    return digest.digest()
+
+
+def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard) -> Any:
+    if isinstance(guard, ScanGuard):
+        return guard.sample(point)
     target, frame = op.target, op.frame
     cursor = frame.screen(point)
     target.check(frame, cursor)
@@ -55,10 +69,12 @@ def _sample(op: CheckedAction, point: Point, guard: Rectangle) -> Any:
     return pixels
 
 
-def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle, baseline: Any,
+def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard, baseline: Any,
                    delay: int) -> tuple[Rectangle, Any] | None:
     from winact_mcp.core.tooltip import find_tooltip
 
+    if isinstance(guard, ScanGuard) and guard.card is not None:
+        return guard.card
     deadline = time.monotonic() + op.timeout / 1000
     inputs.sleep(op.context, delay / 1000)
     first = _sample(op, point, guard)
@@ -98,35 +114,101 @@ def _same_card(before: Any, after: Any) -> bool:
     return not (np.any(before[changed] >= 70) or np.any(after[changed] >= 70))
 
 
-def corroborate(op: CheckedAction, point: Point, guard: Rectangle, text: str,
+def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
                 item: dict[str, Any], hovered: Any, image: tuple[Rectangle, Any] | None) -> str:
-    if image is None:
-        return "tooltip_unavailable"
-    from winact_mcp.core.item_evidence import tooltip_matches
+    from winact_mcp.core.item_evidence import tooltip_verdict
 
-    bounds, crop = image
-    if not tooltip_matches(crop, item):
-        return "tooltip_unconfirmed"
-    frame = op.frame
-    patch = frame.patch(*point)
+    patch = op.frame.patch(*point)
+    verdict = tooltip_verdict(image[1], item) if image else "unknown"
+    if verdict == "contradiction":
+        return "tooltip_mismatch"
 
     def stable() -> bool:
-        pixels = _sample(op, point, guard)
-        return same_pixels(patch.crop(pixels), hovered) and _same_card(crop, bounds.crop(pixels))
+        pixels = guard.sample(point)
+        return same_pixels(patch.crop(pixels), hovered) and (
+            verdict != "match" or image is not None and _same_card(image[1], image[0].crop(pixels))
+        )
 
     if not stable():
         return "item_position_changed"
-    op.frame = replace(frame, cursor=frame.screen(point))
+    op.frame = replace(op.frame, cursor=op.frame.screen(point))
     try:
         repeated, _ = copy_at(op, point, guard, allow_ownerless=True, expected_hover=hovered)
     except FrameRefusal as exc:
         code = str(exc)
-        if code in _LOCAL_FAILURES or code == "clipboard_owner_unavailable":
+        if code == "clipboard_busy" and verdict == "match" and stable():
+            return "tooltip_confirmed"
+        if code in _LOCAL_FAILURES or code in {"clipboard_owner_unavailable", "item_position_changed"}:
             return code
         raise
     if repeated.text != text:
         return "copy_mismatch"
-    return "tooltip_confirmed" if stable() else "item_position_changed"
+    if not stable():
+        return "item_position_changed"
+    return "tooltip_confirmed" if verdict == "match" else "repeat_copy_confirmed"
+
+
+def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ownerless: bool,
+                  images: bool, delay: int, ref: str) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
+    from winact_mcp.extensions.poe2 import parse_item
+
+    baseline = guard.begin(point)
+    row: dict[str, Any] = {"usable": False, "fresh": False}
+    image = None
+    try:
+        update, hovered = copy_at(op, point, guard, allow_ownerless=allow_ownerless)
+    except OwnerRefusal as exc:
+        row.update(status=str(exc), owner_verified=False, owner_status=exc.reason)
+    except FrameRefusal as exc:
+        if str(exc) == "clipboard_owner_unavailable":
+            row.update(status=str(exc), owner_verified=False, owner_status="unavailable")
+        elif str(exc) in _LOCAL_FAILURES:
+            row["status"] = _LOCAL_FAILURES[str(exc)]
+        else:
+            raise
+    else:
+        try:
+            item = parse_item(update.text)
+        except ValueError:
+            row["status"] = "invalid_item_format"
+        else:
+            row.update(fresh=True, owner_verified=update.owner_verified,
+                       owner_status="pid_matched" if update.owner_verified else "null_owner")
+            if images or (not update.owner_verified and op.timeout > delay):
+                image = sample_tooltip(op, point, guard, baseline, delay)
+            if update.owner_verified:
+                confirmation = "pid_matched"
+                if image:
+                    from winact_mcp.core.item_evidence import tooltip_verdict
+
+                    if tooltip_verdict(image[1], item) == "contradiction":
+                        confirmation = "tooltip_mismatch"
+            else:
+                confirmation = corroborate(op, point, guard, update.text, item, hovered, image)
+            row["confirmation"] = confirmation
+            if confirmation in {"pid_matched", "tooltip_confirmed", "repeat_copy_confirmed"}:
+                row.update(status="ok", usable=True, item=item, text=update.text, text_ref=ref,
+                           fingerprint=sha256(update.text.encode()).hexdigest())
+            elif confirmation in {"copy_mismatch", "tooltip_mismatch", "item_position_changed"}:
+                row["status"] = confirmation
+            else:
+                row.update(status="unconfirmed", item=item)
+    if row["status"] == "clipboard_owner_unavailable" and op.context.check_policy("screenshot", {}):
+        image = sample_tooltip(op, point, guard, baseline, delay)
+    guard.finish(point)
+    return row, image
+
+
+def read_confirmed(op: CheckedAction, point: Point, guard: Rectangle) -> str:
+    """Return only a verified description, never a preview, for a PoE transfer."""
+    tracker = ScanGuard(op, guard)
+    row, _ = inspect_point(op, point, tracker, images=False, delay=0,
+                           allow_ownerless=not op.context.config.get("poe2_require_clipboard_owner", False),
+                           ref="text:item")
+    if not row["usable"]:
+        raise FrameRefusal(row["status"])
+    tracker.park()
+    return str(row["text"])
 
 
 def park_cursor(op: CheckedAction, guard: Rectangle) -> None:
@@ -137,10 +219,8 @@ def park_cursor(op: CheckedAction, guard: Rectangle) -> None:
     inputs.sleep(op.context, 0.12)
 
 
-def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
-               parse: Callable[[str], dict[str, Any]] | None, images: bool, delay: int,
-               allow_ownerless: bool = False, retain_properties: bool = False) -> None:
-    row: dict[str, Any] = p.model_dump()
+def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
+           delay: int) -> tuple[Rectangle, Any] | None:
     frame = op.frame
     baseline = frame.pixels
     if scan.rows:
@@ -166,44 +246,22 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                 inputs.sleep(op.context, 0.05)
                 baseline = op.target.capture(frame.region)
             # execute() still validates both regions immediately before input.
-    update = None
-    if parse is None:
-        op.execute(p.point, (guard, frame.patch(*p.point)), hover=True)
+    op.execute(p.point, (guard, frame.patch(*p.point)), hover=True)
+    image = sample_tooltip(op, p.point, guard, baseline, delay)
+    op.frame = replace(frame, cursor=frame.screen(p.point))
+    return image
+
+
+def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | ScanGuard, *,
+               images: bool, delay: int, allow_ownerless: bool = False) -> None:
+    row = p.model_dump()
+    if isinstance(guard, ScanGuard):
+        evidence, image = inspect_point(op, p.point, guard, allow_ownerless=allow_ownerless,
+                                        images=images, delay=delay, ref=f"text:{p.id}")
+        row.update(evidence)
+        images |= row["status"] == "clipboard_owner_unavailable"
     else:
-        try:
-            update, hovered = copy_at(op, p.point, guard, allow_ownerless=allow_ownerless)
-        except FrameRefusal as exc:
-            if str(exc) == "clipboard_owner_unavailable":
-                row.update(status="clipboard_owner_unavailable", owner_verified=False,
-                           owner_status=exc.reason if isinstance(exc, OwnerRefusal) else "unavailable")
-                images = True
-            elif str(exc) in _LOCAL_FAILURES:
-                row["status"] = _LOCAL_FAILURES[str(exc)]
-            else:
-                raise
-        if update is not None:
-            try:
-                item = parse(update.text)
-            except ValueError:
-                row["status"] = "invalid_item_format"
-                images = images or not update.owner_verified
-            else:
-                if update.owner_verified:
-                    row.update(status="ok", owner_verified=True, owner_status="pid_matched", text_ref=f"text:{p.id}",
-                               fingerprint=sha256(update.text.encode()).hexdigest(),
-                               item=item if retain_properties else {k: v for k, v in item.items() if k != "properties"})
-                else:
-                    row.update(status="owner_unverified", owner_verified=False, owner_status="null_owner", item=item)
-    image = None
-    candidate = row.get("status") == "owner_unverified"
-    if images or (candidate and op.timeout > delay):
-        image = sample_tooltip(op, p.point, guard, baseline, delay)
-    if candidate:
-        assert update is not None
-        confirmation = corroborate(op, p.point, guard, update.text, row["item"], hovered, image)
-        row["confirmation"] = confirmation
-        if confirmation == "tooltip_confirmed":
-            row["status"] = confirmation
+        image = _hover(op, scan, p, guard, delay)
     if images:
         row["image_status"] = "unverified"
     # Commit only a fully validated point. Never keep a full capture or invalid text.
@@ -213,9 +271,8 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
             row.update(image_status="ok", image_ref=f"image:{p.id}", bounds=bounds.model_dump())
         else:
             row["image_status"] = "image_budget_exceeded"
-    if parse is None:
+    if isinstance(guard, Rectangle):
         row["status"] = row["image_status"]
-    if update is not None and "text_ref" in row:
-        scan.texts[row["text_ref"]] = update.text
+    if "text_ref" in row:
+        scan.texts[row["text_ref"]] = row["text"]
     scan.rows.append(row)
-    op.frame = replace(frame, cursor=frame.screen(p.point))

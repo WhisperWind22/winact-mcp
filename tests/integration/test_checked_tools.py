@@ -292,11 +292,12 @@ def test_compact_scan_keeps_trust_and_pages_full_items_without_replay(owner_veri
         result, blocks = await call("inspect_many", points=[dict(id="boots", x=6, y=10)], **args)
         data = result["data"]
         row, = data["results"]
-        assert data["input_sent"] and data["effect_verified"] is owner_verified
-        assert row["status"] == ("ok" if owner_verified else "owner_unverified")
+        assert data["input_sent"] and data["effect_verified"]
+        assert row["status"] == "ok" and row["usable"] and row["fresh"]
+        assert row["confirmation"] == ("pid_matched" if owner_verified else "repeat_copy_confirmed")
         assert row["owner_verified"] is owner_verified
         assert row["item"]["name"] == "Quiet Pace" and row["item"]["required_level"] == 32
-        assert "Armour" not in str(result) and "fingerprint" not in row
+        assert row["text"] == desktop.copy and "properties" not in row["item"]
         assert not any(b.type == "image" for b in blocks)
         page, _ = await call("operation_results", **args)
         detail, = page["data"]["results"]
@@ -304,20 +305,16 @@ def test_compact_scan_keeps_trust_and_pages_full_items_without_replay(owner_veri
         assert detail["owner_verified"] is owner_verified
         assert page["data"]["action_receipt"]["status"] == "COMPLETED"
         text, _ = await call("operation_results", ref="text:boots", **args)
-        if owner_verified:
-            assert row["text_ref"] == "text:boots" and text["data"]["text"] == desktop.copy
-        else:
-            assert "text_ref" not in row and "text_ref" not in detail
-            assert text["error"] == "unknown_reference"
+        assert row["text_ref"] == "text:boots" and text["data"]["text"] == desktop.copy
         token = desktop.lease.acquire(owner="other", ttl_ms=30000, force=True)["lease"]["token"]
         denied, _ = await call("operation_results", frame_id=args["frame_id"], control_lease_token=token)
         assert denied["error"] == "scan_not_available"
-        assert desktop.events == [("ctrl", "c")]
+        assert desktop.events == [("ctrl", "c")] * (1 if owner_verified else 2)
 
     run(desktop, scenario, "poe2")
 
 
-def test_compact_single_retains_parsed_properties_and_expiring_receipt_only(monkeypatch):
+def test_compact_single_retains_confirmed_text_and_receipt_until_expiry(monkeypatch):
     from types import SimpleNamespace
     from winact_mcp.state import scan_results
 
@@ -334,19 +331,19 @@ def test_compact_single_retains_parsed_properties_and_expiring_receipt_only(monk
         result, _ = await call("inspect_item", x=6, y=10, **args)
         data = result["data"]
         assert data["item"]["properties"] == ["Armour: 80"]
-        assert data["fresh"] and not data["effect_verified"] and not data["owner_verified"]
-        assert data["text_status"] == "owner_unverified" and "text_ref" not in data
+        assert data["fresh"] and data["effect_verified"] and not data["owner_verified"]
+        assert data["text_status"] == "ok" and data["text_ref"] == "text:item"
         details, _ = await call("operation_results", **args)
         assert details["data"]["operation_id"] == data["operation_id"]
         assert details["data"]["item"] == data["item"]
         assert "cadence" in details["data"]["action_receipt"]
         assert not details["data"]["owner_verified"]
-        blocked, _ = await call("operation_results", ref="text:item", **args)
-        assert blocked["error"] == "unknown_reference"
+        raw, _ = await call("operation_results", ref="text:item", **args)
+        assert raw["data"]["text"] == desktop.copy
         now = 61
         expired, _ = await call("operation_results", **args)
         assert expired["error"] == "scan_not_available" and "Armour" not in str(expired)
-        assert desktop.events == [("ctrl", "c")]
+        assert desktop.events == [("ctrl", "c")] * 2
 
     run(desktop, scenario, "poe2")
 
@@ -447,7 +444,7 @@ def test_full_frame_revalidation_is_local_and_guard_failure_is_not_a_backend_fau
     run(desktop, scenario, "poe2")
 
 
-def test_direct_ownerless_item_defaults_to_unverified_without_raw_text():
+def test_direct_ownerless_preview_without_a_second_revision_has_no_raw_text():
     desktop = Desktop()
     desktop.response = "ownerless"
 
@@ -455,13 +452,7 @@ def test_direct_ownerless_item_defaults_to_unverified_without_raw_text():
         key = (await observe())["frame_id"]
         args = dict(frame_id=key, x=6, y=10, guard=GUARD, control_lease_token=desktop.token,
                     timeout_ms=0)
-        single, _ = await call("inspect_item", **args)
-        data = single["data"]
-        assert data["item"]["name"] == "Quiet Pace"
-        assert data["text_status"] == "owner_unverified" and not data["owner_verified"]
-        assert data["fresh"] and not data["effect_verified"]
-
-        copies = iter([ITEM, "private sentinel", None])
+        copies = iter([ITEM, None, ITEM, None, "private sentinel", None])
         original = desktop.hotkey
 
         def copy(*keys):
@@ -469,12 +460,19 @@ def test_direct_ownerless_item_defaults_to_unverified_without_raw_text():
             original(*keys)
 
         desktop.hotkey = copy
+        single, _ = await call("inspect_item", **args)
+        data = single["data"]
+        assert data["item"]["name"] == "Quiet Pace"
+        assert data["text_status"] == "unconfirmed" and not data["owner_verified"]
+        assert data["fresh"] and not data["effect_verified"] and not data["usable"]
+        assert "text_ref" not in data and "text" not in data
         key = (await observe())["frame_id"]
         result, _ = await call("inspect_many", frame_id=key,
                                points=[dict(id=str(x), x=x, y=10) for x in (6, 12, 20)],
                                timeout_ms=0, delay_ms=0)
         rows = result["data"]["results"]
-        assert [r["status"] for r in rows] == ["owner_unverified", "invalid_item_format", "no_update"]
+        assert [r["status"] for r in rows] == ["unconfirmed", "invalid_item_format", "no_update"]
+        assert result["data"]["unconfirmed"] == 1 and result["data"]["failed"] == 2
         assert rows[0]["item"]["item_level"] == 68 and not rows[0]["owner_verified"]
         assert all("text_ref" not in row for row in rows)
         assert all("item" not in row for row in rows[1:])
@@ -482,7 +480,7 @@ def test_direct_ownerless_item_defaults_to_unverified_without_raw_text():
         blocked, _ = await call("operation_results", frame_id=key, control_lease_token=desktop.token,
                                 ref="text:6")
         assert blocked["error"] == "unknown_reference"
-        assert desktop.events == [("ctrl", "c")] * 4
+        assert desktop.events == [("ctrl", "c")] * 6
 
     run(desktop, scenario, "poe2")
 
@@ -541,11 +539,13 @@ def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(mon
             assert "Quiet Pace" not in str(result)
             return
         row = data if single else data["results"][0]
-        assert not row["owner_verified"] and row["owner_status"] == "null_owner" and "text_ref" not in row
-        assert row["text_status" if single else "status"] == (
-            "tooltip_confirmed" if change == "none" else "owner_unverified")
+        assert not row["owner_verified"] and row["owner_status"] == "null_owner"
+        assert row["usable"] is (change == "none")
+        assert ("text_ref" in row) == ("text" in row) == row["usable"]
+        if change in {"copy", "ocr", "position"}:
+            assert "item" not in row
         assert row["confirmation"] == {
-            "none": "tooltip_confirmed", "ocr": "tooltip_unconfirmed", "copy": "copy_mismatch",
+            "none": "tooltip_confirmed", "ocr": "tooltip_mismatch", "copy": "copy_mismatch",
             "revision": "clipboard_not_updated", "position": "item_position_changed",
         }[change]
 
@@ -617,6 +617,44 @@ def test_full_tab_pages_resume_after_local_and_hard_errors():
         last = (await page(575))["data"]
         assert last["results"][0]["id"] == "575" and last["next_index"] is None
         assert len(desktop.events) == 43
+
+    run(desktop, scenario, "poe2")
+
+
+def test_resume_rechecks_grid_and_retries_only_failed_indices_after_lease_replacement():
+    desktop = Desktop()
+    desktop.response = "ownerless"
+    original = desktop.hotkey
+
+    def hotkey(*keys):
+        desktop.copy = None if len(desktop.events) == 2 else ITEM
+        original(*keys)
+
+    desktop.hotkey = hotkey
+
+    async def scenario(observe, call):
+        points = [dict(id=str(x), x=x, y=10) for x in (6, 14, 23)]
+        args = dict(points=points, timeout_ms=0, delay_ms=0)
+        key = (await observe())["frame_id"]
+        first, _ = await call("inspect_many", frame_id=key, **args)
+        page = first["data"]
+        assert page["confirmed"] == 2 and page["failed"] == 1 and page["retry_indices"] == [1]
+        assert [row["status"] for row in page["results"]] == ["ok", "no_update", "ok"]
+        desktop.token = desktop.lease.acquire(owner="renewed", ttl_ms=30000, force=True)["lease"]["token"]
+        old, _ = await call("operation_results", frame_id=key, control_lease_token=desktop.token)
+        assert old["error"] == "scan_not_available"
+        args.update(resume_id=page["resume_id"], retry_only=True)
+        for y, x in [(0, 0), (10, 23)]:
+            desktop.pixels[y, x] = 150
+            changed, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **args)
+            assert changed["error"] == "scan_context_changed" and len(desktop.events) == 5
+            desktop.pixels[y, x] = 0
+        done, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **args)
+        assert done["data"]["retry_indices"] == [] and done["data"]["confirmed"] == 1
+        assert [row["index"] for row in done["data"]["results"]] == [1]
+        assert len(desktop.events) == 7
+        again, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **args)
+        assert again["error"] == "no_pending_points" and len(desktop.events) == 7
 
     run(desktop, scenario, "poe2")
 

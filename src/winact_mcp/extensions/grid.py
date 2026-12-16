@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections import defaultdict, deque
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
@@ -67,7 +67,8 @@ class SortItem(_Input):
 
     id: _InstanceId
     item_class: str = Field(max_length=512, pattern=r"\S")
-    required_level: Annotated[int, Field(ge=0)] | None
+    required_level: Annotated[int, Field(ge=0)] | None = None
+    fingerprint: Annotated[str, Field(min_length=1, max_length=128, pattern=r"^\S+$")] | None = None
 
 
 _SortItems = Annotated[list[SortItem], Field(max_length=_MAX_CELLS)]
@@ -82,6 +83,7 @@ class _Plan(_Input):
     empty_cells: _EmptyCells | None
     requests: _Requests | None
     sort_items: _SortItems | None
+    dry_run: bool
 
 
 class _Conflict(Exception):
@@ -125,6 +127,7 @@ def _reserve(free: list[int], item: Request) -> tuple[int, int] | None:
 
 
 _Rank = tuple[str, bool, int]
+_Kind = tuple[_Rank, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +138,7 @@ class _Piece:
     shape: int  # Flat row-major bit mask at the grid origin; shift to the anchor.
 
     @property
-    def kind(self) -> tuple[_Rank, int]:
+    def kind(self) -> _Kind:
         return self.rank, self.shape
 
 
@@ -206,16 +209,41 @@ def _layout(size: int, pieces: list[_Piece], known: int, free: int) -> list[int]
 
 
 def _assign(pieces: list[_Piece], anchors: list[int]) -> list[_Piece]:
-    # A tie is not a reason to move an instance. Reserve every matching resident
-    # before assigning the remaining instances of the same rank and dimensions.
+    # Keep residents that already match the required rank and shape. Each
+    # remaining anchor links its current kind to its desired kind (None for
+    # no anchor). Each kind has equal counts going in and coming out.
+    residents = {p.start: p for p in pieces}
     slots = {pos: p.kind for p, pos in zip(pieces, anchors)}
-    fixed = {p.start: p for p in pieces if slots.get(p.start) == p.kind}
-    others: dict[tuple[_Rank, int], deque[_Piece]] = defaultdict(deque)
+    assigned = {}
+    edges: dict[_Kind | None, list[int]] = defaultdict(list)
     for p in pieces:
-        if p.start not in fixed:
-            others[p.kind].append(p)
-    return [fixed[pos] if pos in fixed else others[p.kind].popleft()
-            for p, pos in zip(pieces, anchors)]
+        if slots.get(p.start) == p.kind:
+            assigned[p.start] = p
+        else:
+            edges[p.kind].append(p.start)
+    for pos in anchors:
+        if pos not in residents:
+            edges[None].append(pos)
+
+    # An Euler circuit per component joins interchangeable items into one
+    # cycle instead of staging each pair separately. _schedule still checks
+    # complete rectangles, since a missing anchor need not mean empty cells.
+    for starts in edges.values():
+        if not starts:
+            continue
+        stack = [starts.pop()]
+        circuit = []
+        while stack:
+            outgoing = edges[slots.get(stack[-1])]
+            if outgoing:
+                stack.append(outgoing.pop())
+            else:
+                circuit.append(stack.pop())
+        for index, pos in enumerate(circuit):
+            source = residents.get(circuit[index - 1])
+            if source is not None:
+                assigned[pos] = source
+    return [assigned[pos] for pos in anchors]
 
 
 def _buffer(size: int, pending: list[tuple[_Piece, int, int]], free: int, goals: int) -> tuple[int, int]:
@@ -282,7 +310,7 @@ def _sort(grid: Grid, items: list[Footprint], metadata: list[SortItem],
         if entry.id in ranks:
             raise _Conflict("duplicate_id")
         level = entry.required_level
-        ranks[entry.id] = entry.item_class.strip().casefold(), level is None, level or 0
+        ranks[entry.id] = entry.item_class.strip().casefold(), level is not None, level or 0
     if len(items) != len(ranks) or any(item.id not in ranks for item in items):
         raise _Conflict("sort_metadata_mismatch")
 
@@ -302,7 +330,37 @@ def _sort(grid: Grid, items: list[Footprint], metadata: list[SortItem],
     return _schedule(grid, pieces, anchors, vacant)
 
 
+def _conservation(scans: list[dict[str, Any]], metadata: list[SortItem],
+                  sort: dict[str, Any]) -> dict[str, Any]:
+    """Replay the preview by instance, including temporary transfers."""
+    current = {scan["id"]: scan for scan in scans}
+    for move in sort["moves"]:
+        key, source, dest = move["id"], move["source"], move["destination"]
+        if (current.get(key) != source or dest["id"] != key
+                or dest["width"] != source["width"] or dest["height"] != source["height"]):
+            raise _Conflict("sort_conservation_failed")
+        current[key] = dest
+
+    # Matching every instance exactly once is stronger than comparing sets
+    # of fingerprints: identical copies must survive as distinct instances.
+    fingerprints = {entry.id: entry.fingerprint for entry in metadata if entry.fingerprint is not None}
+    counts: Counter[str] = Counter()
+    for target in sort["targets"]:
+        key = target["id"]
+        if current.pop(key, None) != target:
+            raise _Conflict("sort_conservation_failed")
+        if key in fingerprints:
+            target["fingerprint"] = fingerprints[key]
+            counts[fingerprints[key]] += 1
+    if current:
+        raise _Conflict("sort_conservation_failed")
+    return {"instance_count": len(scans), "fingerprint_counts": dict(counts),
+            "unfingerprinted_items": len(scans) - counts.total()}
+
+
 def _plan(plan: _Plan) -> dict[str, Any]:
+    if not plan.dry_run:
+        raise _Conflict("dry_run_required")
     grid = plan.grid
     size = grid.size
     if (min(grid.width, grid.height) < size or grid.left + grid.width > _MAX_PIXEL
@@ -362,6 +420,7 @@ def _plan(plan: _Plan) -> dict[str, Any]:
 
     data: dict[str, Any] = {
         "offline": True,
+        "dry_run": plan.dry_run,
         "grid": grid.model_dump(),
         "counts": {
             "occupied_cells": sum(row.bit_count() for row in occupied),
@@ -375,7 +434,9 @@ def _plan(plan: _Plan) -> dict[str, Any]:
         "unplaced": unplaced,
     }
     if plan.sort_items is not None:
-        data["sort"] = _sort(grid, items, plan.sort_items, occupied, free)
+        sort = _sort(grid, items, plan.sort_items, occupied, free)
+        sort["conservation"] = _conservation(scans, plan.sort_items, sort)
+        data["sort"] = sort
     return data
 
 
@@ -391,8 +452,11 @@ def plan_inventory(
         description="New unique IDs and cell dimensions in placement order. No rotation or backtracking.",
     )] = None,
     sort_items: Annotated[_SortItems | None, Field(
-        description="Instead of requests: one id, item_class and required_level (integer or null) per footprint.",
+        description="Instead of requests: one id and item_class per footprint. Optional required_level (absent/null first) and fingerprint.",
     )] = None,
+    dry_run: Annotated[bool, Field(
+        strict=True, description="Preview only. False is refused; this tool never executes a plan.",
+    )] = True,
 ) -> ToolResultEnvelope:
     """Plan scans and placements offline; never observe a window or send input.
 
@@ -403,17 +467,20 @@ def plan_inventory(
     Requests reserve confirmed empty cells in input order, first fit row-major,
     without rotation or backtracking. Check unplaced for partial plans.
 
-    Alternatively, sort_items orders confirmed footprints by case-insensitive
-    class, then ascending required level (null last), by row-major anchor.
-    The planner favors fewer transfers, not compaction; the bounded search is
-    not globally optimal. sort.targets is the final layout; sort.moves includes
-    temporary transfers in execution order. Failure returns no partial sort.
-    Verify each step on a fresh frame; this is cell evidence, not input authority.
+    Alternatively, sort_items orders one tab by case-insensitive class, then
+    ascending required level (missing/null first), by row-major anchor. Never
+    substitute item level. Give identical copies distinct IDs; their optional
+    fingerprints may match. The bounded search favors fewer transfers over
+    compaction, without guaranteeing a global optimum. sort.targets previews
+    the layout; sort.moves includes temporary transfers in execution order.
+    sort.conservation counts instances and fingerprints after replaying the
+    preview, not a live tab. Failure returns no partial sort. Keep dry_run true
+    and verify each step on a fresh frame; this plan never authorizes input.
     """
     try:
         plan = _Plan.model_validate({
             "grid": grid, "footprints": footprints, "empty_cells": empty_cells, "requests": requests,
-            "sort_items": sort_items,
+            "sort_items": sort_items, "dry_run": dry_run,
         })
         data = _plan(plan)
     except (ValidationError, _Conflict) as exc:

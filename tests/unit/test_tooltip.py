@@ -63,6 +63,22 @@ def test_side_card_over_a_bright_tab_ends_where_grid_returns():
     )
 
 
+def test_stat_underline_cannot_borrow_a_grid_edge_below_the_card():
+    before = np.full((540, 640, 3), 60, dtype=np.uint8)
+    before[220:400, 180:360] = 8
+    before[270:350:3, 190:350:2] = 180
+    after = before.copy()
+    after[10:220, 30:450] = 5
+    after[10, 30:450] = 210
+    after[24:40, 160:340:2] = 170
+    after[90:200:3, 95:375:2] = 180
+    after[205, 185:345] = 185
+    after[230:250, 215:312:3] = 145
+    assert find_tooltip(before, after, after, (174, 240)) == Rectangle(
+        left=30, top=10, width=420, height=210,
+    )
+
+
 def test_card_stability_allows_only_sparse_dark_animation_not_glyph_changes():
     from winact_mcp.core.scan import _same_card
 

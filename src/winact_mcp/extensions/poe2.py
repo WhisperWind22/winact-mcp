@@ -211,47 +211,27 @@ def _validated_copy(text: str) -> _ItemCopy:
     return _ItemCopy(lines, (*lines[:index], masked, *lines[index + 1:]), index, count)
 
 
-def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_ownerless: bool = False) -> None:
-    from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
+def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_ownerless: bool = False,
+               guards: list[Rectangle] | None = None) -> None:
+    from winact_mcp.core.scan import inspect_point
+    from winact_mcp.core.scan_guard import ScanGuard
     from winact_mcp.state.frames import FrameRefusal
 
     if not matches_process(op.frame.window.process):
         raise FrameRefusal("unsupported_process")
-    try:
-        update, hovered = copy_at(op, point, guard, allow_ownerless=allow_ownerless)
-    except FrameRefusal as exc:
-        if str(exc) != "clipboard_owner_unavailable" or not op.context.check_policy("screenshot", {}):
-            raise
-        from winact_mcp.core.scan import sample_tooltip
-
-        op.data.update(text_status=str(exc), image_status="unverified", owner_verified=False,
-                       owner_status=exc.reason if isinstance(exc, OwnerRefusal) else "unavailable")
-        image = sample_tooltip(op, point, guard, op.frame.pixels, 0)
-        if image is None:
-            raise
+    tracker = ScanGuard(op, guard, guards)
+    row, image = inspect_point(op, point, tracker, allow_ownerless=allow_ownerless,
+                               images=False, delay=0, ref="text:item")
+    if image is not None or row.get("owner_verified") is False:
+        tracker.park()
+    op.data.update(row, effect_verified=row["usable"], text_status=row["status"])
+    if row["usable"]:
+        op.data["last_confirmed_step"] = row["confirmation"]
+    elif image is not None:
         bounds, op.last = image
         op.data.update(image_status="ok", bounds=bounds.model_dump(), last_confirmed_step="tooltip_captured")
-        return
-    try:
-        item = parse_item(update.text)
-    except ValueError:
-        raise FrameRefusal("invalid_item_format") from None
-    if update.owner_verified:
-        op.data.update(effect_verified=True, last_confirmed_step="verified")
-    else:
-        from winact_mcp.core.scan import corroborate, sample_tooltip
-
-        image = None
-        if op.timeout and op.context.check_policy("screenshot", {}):
-            image = sample_tooltip(op, point, guard, op.frame.pixels, 0)
-        confirmation = corroborate(op, point, guard, update.text, item, hovered, image)
-        confirmed = confirmation == "tooltip_confirmed"
-        op.data.update(confirmation=confirmation, effect_verified=confirmed,
-                       text_status=confirmation if confirmed else "owner_unverified")
-        if confirmed:
-            op.data["last_confirmed_step"] = confirmation
-    op.data.update(item=item, fresh=True, owner_verified=update.owner_verified,
-                   owner_status="pid_matched" if update.owner_verified else "null_owner")
+    if not row["fresh"] and image is None:
+        raise FrameRefusal("clipboard_not_updated" if row["status"] == "no_update" else row["status"])
 
 
 __all__ = ["inspect_at", "matches_process", "parse_item"]

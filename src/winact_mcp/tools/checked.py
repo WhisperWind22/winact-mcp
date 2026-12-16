@@ -16,12 +16,13 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
-from winact_mcp.core.scan import ScanPoint, park_cursor, scan_point, validate_scan
+from winact_mcp.core.scan import ScanPoint, layout_digest, scan_point, validate_scan
+from winact_mcp.core.scan_guard import ScanGuard
 from winact_mcp.schemas import ImagePayload, ImageToolResultEnvelope, ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FRAME_TTL, FrameRefusal, FrameStore, Rectangle
 from winact_mcp.state.operation_history import OperationHistory
-from winact_mcp.state.scan_results import Scan, ScanResults
+from winact_mcp.state.scan_results import Checkpoint, Scan, ScanResults
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
 from winact_mcp.tools.observe import _capture_frame, _json, _png_or_raw_payload
@@ -57,7 +58,7 @@ def _summary(row: dict[str, Any]) -> dict[str, Any]:
     if "item" not in row:
         return row
     item = {k: v for k, v in row["item"].items() if k not in {"properties", "requirements"} and v is not None}
-    return {**{k: v for k, v in row.items() if k not in {"fingerprint", "item"}}, "item": item}
+    return {**row, "item": item}
 
 
 def _save_details(scan: Scan, data: dict[str, Any], error: str | None) -> None:
@@ -72,7 +73,9 @@ def _save_details(scan: Scan, data: dict[str, Any], error: str | None) -> None:
 
 
 class _Checked:
-    def __init__(self, context: ToolContext, *, compact: bool) -> None:
+    def __init__(self, context: ToolContext, *, compact: bool, poe2: bool = False) -> None:
+        self.poe2 = poe2
+        self.checkpoint: Checkpoint | None = None
         self.compact = compact
         self.context = context
         self._poe2_allow_ownerless = not context.config.get("poe2_require_clipboard_owner", False)
@@ -175,6 +178,8 @@ class _Checked:
                     raise FrameRefusal("unknown_reference")
                 if not 0 <= offset <= len(scan.rows):
                     raise FrameRefusal("invalid_offset")
+                if scan.texts:
+                    self._authorize("get_clipboard", control_lease_token)
                 if scan.details is not None and scan.tool == "inspect_item":
                     return _image(tool, scan.details)
                 end = min(len(scan.rows), offset + 5)
@@ -186,7 +191,8 @@ class _Checked:
 
     async def _scan(self, tool: str, frame_id: str, token: str, points: list[ScanPoint],
                     guard: Rectangle, timeout: int, delay: int, columns: int, images: bool,
-                    allow_ownerless: bool = False, start_index: int = 0) -> ImageToolResultEnvelope:
+                    allow_ownerless: bool = False, start_index: int = 0, guards: list[Rectangle] | None = None,
+                    resume_id: str | None = None, retry_only: bool = False) -> ImageToolResultEnvelope:
         scan: Scan | None = None
         error = None
         sheet = None
@@ -199,20 +205,40 @@ class _Checked:
                 frame = self.frames.consume(frame_id, continuation=False)
                 validate_scan(frame, points, guard, delay, columns,
                               limit=576 if tool == "inspect_many" else 20, start_index=start_index)
-                page = points[start_index:start_index + 20]
+                page = points
                 if not 0 <= timeout <= 5000:
                     raise FrameRefusal("invalid_timeout")
-                parse = None
+                op = CheckedAction(self.context, self.target, frame, token, timeout, data)
+                active_guard: Rectangle | ScanGuard = guard
+                state = None
+                indices: list[int] = []
                 if tool == "inspect_many":
                     from winact_mcp.extensions import poe2
 
                     if not poe2.matches_process(frame.window.process):
                         raise FrameRefusal("unsupported_process")
-                    parse = poe2.parse_item
+                    active_guard = ScanGuard(op, guard, guards)
+                    layout = layout_digest(frame, points, active_guard.controls)
+                    if resume_id is not None:
+                        state = self.checkpoint
+                        if state is None or state.key != resume_id or state.layout != layout:
+                            raise FrameRefusal("scan_context_changed")
+                        if start_index not in (0, state.next_index):
+                            raise FrameRefusal("invalid_scan_points")
+                    elif retry_only:
+                        raise FrameRefusal("resume_required")
+                    else:
+                        state = Checkpoint(layout, start_index)
+                    indices = state.page(len(points), retry_only)
+                    if not indices:
+                        raise FrameRefusal("no_pending_points")
+                    start_index = indices[0]
+                    page = [points[i] for i in indices]
+                    self.checkpoint = state
                 data["operation_id"] = frame_id
                 scan = self.scans.begin(frame_id, token, tool, len(points))
                 scan.start_index = start_index
-                op = CheckedAction(self.context, self.target, frame, token, timeout, data)
+                scan.checkpoint = state
 
             for index, point in enumerate(page):
                 # No thread-affine capture backend or held input crosses a worker boundary.
@@ -226,17 +252,17 @@ class _Checked:
                     if any(inputs.registry(self.context).snapshot()["counts"].values()):
                         raise FrameRefusal("held_input")
                     op.frame.check_age()
-                    scan_point(op, scan, point, guard, parse=parse, images=images, delay=delay,
-                               allow_ownerless=allow_ownerless, retain_properties=self.compact)
-                    # A lingering card or its key legend can obscure the next
-                    # item even in a fresh observe. Clear ownerless hovers
-                    # between OCR samples and before returning to the caller.
-                    if ((scan.rows[-1].get("owner_verified") is False and timeout > delay)
-                            or (index + 1 == len(page) and start_index + len(page) < len(points))):
-                        park_cursor(op, guard)
-            more = start_index + len(page) < len(points)
-            data["effect_verified"] = all(row["status"] in {"ok", "tooltip_confirmed"}
-                                          and row.get("image_status", "ok") == "ok" for row in scan.rows)
+                    scan_point(op, scan, point, active_guard, images=images, delay=delay,
+                               allow_ownerless=allow_ownerless)
+                    if state is not None and isinstance(active_guard, ScanGuard):
+                        row = scan.rows[-1]
+                        row["index"] = indices[index]
+                        state.advance(indices[index], row["usable"])
+                        if (not row.get("owner_verified", False) or
+                                (index + 1 == len(page) and state.next_index < len(points))):
+                            active_guard.park()
+            more = state is not None and state.next_index < len(points)
+            data["effect_verified"] = all(row["status"] == "ok" for row in scan.rows)
             data["last_confirmed_step"] = "page_completed" if more else "scan_completed"
         except asyncio.CancelledError:
             error = "cancelled"
@@ -267,10 +293,15 @@ class _Checked:
                            control_lease_token: str, timeout_ms: StrictInt = 800,
                            capture_tooltips: StrictBool = False, delay_ms: StrictInt = 250,
                            columns: StrictInt = 3, allow_ownerless: StrictBool = True,
-                           start_index: StrictInt = 0) -> ImageToolResultEnvelope:
-        return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
-                                timeout_ms, delay_ms, columns, capture_tooltips,
-                                self._poe2_allow_ownerless and allow_ownerless, start_index)
+                           start_index: StrictInt = 0, guards: list[Rectangle] | None = None,
+                           resume_id: str | None = None, retry_only: StrictBool = False) -> ImageToolResultEnvelope:
+        from winact_mcp.core.item_evidence import ocr_session
+
+        with ocr_session():
+            return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
+                                    timeout_ms, delay_ms, columns, capture_tooltips,
+                                    self._poe2_allow_ownerless and allow_ownerless, start_index,
+                                    guards, resume_id, retry_only)
 
     async def hover_scan(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                          control_lease_token: str, timeout_ms: StrictInt = 1500,
@@ -332,8 +363,10 @@ class _Checked:
             # A stale replay or wrong owner must never overwrite the original receipt.
             if consumed:
                 self.history.record(frame_id, token, tool, data, error)
-                if self.compact and tool == "inspect_item":
+                if tool == "inspect_item":
                     scan = self.scans.begin(frame_id, token, tool, 1)
+                    if "text_ref" in data:
+                        scan.texts[data["text_ref"]] = data["text"]
                     _save_details(scan, data, error)
                     self.scans.finish(scan)
         show_evidence = not self.compact or error or not data["effect_verified"]
@@ -350,22 +383,28 @@ class _Checked:
 
     def inspect_item(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                      control_lease_token: str, timeout_ms: StrictInt = 800,
-                     allow_ownerless: StrictBool = True) -> ImageToolResultEnvelope:
+                     allow_ownerless: StrictBool = True,
+                     guards: list[Rectangle] | None = None) -> ImageToolResultEnvelope:
         def inspect(op: CheckedAction) -> None:
             from winact_mcp.extensions.poe2 import inspect_at
 
-            inspect_at(op, (x, y), guard, allow_ownerless=self._poe2_allow_ownerless and allow_ownerless)
+            inspect_at(op, (x, y), guard, allow_ownerless=self._poe2_allow_ownerless and allow_ownerless,
+                       guards=guards)
 
         return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect, fresh=False)
 
-    def move_verified(self, frame_id: str, mode: Literal["drag", "pick", "place"],
+    def move_verified(self, frame_id: str, mode: Literal["drag", "pick", "place", "poe2"],
                       source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
                       guard: Rectangle, control_lease_token: str,
-                      timeout_ms: StrictInt = 1000, cursor_probe: Rectangle | None = None) -> ImageToolResultEnvelope:
+                      timeout_ms: StrictInt = 1000, cursor_probe: Rectangle | None = None,
+                      expected_fingerprint: str | None = None) -> ImageToolResultEnvelope:
         def move(op: CheckedAction) -> None:
             from winact_mcp.extensions.inventory import transfer
 
-            transfer(op, self.frames, mode, source, destination, empty_reference, guard, cursor_probe)
+            if mode == "poe2" and not self.poe2:
+                raise FrameRefusal("poe2_extension_required")
+            transfer(op, self.frames, mode, source, destination, empty_reference, guard, cursor_probe,
+                     expected_fingerprint)
 
         return self._run(
             "move_verified", frame_id, control_lease_token, timeout_ms, move,
@@ -373,8 +412,8 @@ class _Checked:
         )
 
 
-def tool_handlers(context: ToolContext, *, compact: bool = False) -> dict[str, ToolHandler]:
-    app = _Checked(context, compact=compact)
+def tool_handlers(context: ToolContext, *, compact: bool = False, poe2: bool = False) -> dict[str, ToolHandler]:
+    app = _Checked(context, compact=compact, poe2=poe2)
     return {fn.__name__: fn for fn in (
         app.observe, app.act_checked, app.inspect_item, app.move_verified,
         app.observe_regions, app.operation_status, app.operation_history,

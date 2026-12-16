@@ -31,14 +31,14 @@ _EXAMPLES: dict[str, dict[str, Any]] = {
 }
 
 
-def _schema(value: Any) -> Any:
-    """Remove generated titles, not constraints, property names or $refs."""
+def _schema(value: Any, *, brief: bool = False) -> Any:
+    """Keep constraints, names and $refs; verbose planner docs live in tool_help."""
     if isinstance(value, list):
-        return [_schema(item) for item in value]
+        return [_schema(item, brief=brief) for item in value]
     if not isinstance(value, dict):
         return value
-    return {key: _schema(item) for key, item in value.items()
-            if key != "title" or not isinstance(item, str)}
+    return {key: _schema(item, brief=brief) for key, item in value.items()
+            if not (isinstance(item, str) and (key == "title" or brief and key == "description"))}
 
 
 def _reply(result: ToolResultEnvelope | CallToolResult) -> CallToolResult:
@@ -118,7 +118,7 @@ class CompactMCP(FastMCP):
                         details["example"] = {"options": example}
                     visible["options"] = {"type": "object", "description": "See tool_help(name)."}
                 self._help[tool.name] = details
-                projected = _schema({**documented, "properties": visible})
+                projected = _schema({**documented, "properties": visible}, brief=tool.name == "plan_inventory")
                 self._visible[tool.name] = tool.model_copy(update={
                     "inputSchema": projected, "outputSchema": _schema(tool.outputSchema),
                 })

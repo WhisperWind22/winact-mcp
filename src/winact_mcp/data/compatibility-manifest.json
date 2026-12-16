@@ -7168,7 +7168,7 @@
         }
       },
       {
-        "description": "Hover and overwrite clipboard via Ctrl+C. A matching tooltip can trigger a second copy. tooltip_confirmed is not PID verification; check owner_verified. Strict mode requires PID for text.",
+        "description": "Hover and overwrite clipboard up to twice. Use text and text_ref only when usable. A null owner can be corroborated by repeat copy or tooltip; strict mode requires PID.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7208,7 +7208,7 @@
           "properties": {
             "allow_ownerless": {
               "default": true,
-              "description": "Direct PoE 2 calls accept a fresh NULL-owner copy within one second by default. Treat item as untrusted when owner_verified=false. Set false to require a matching PID. Cannot override strict server policy.",
+              "description": "Direct PoE 2 calls can corroborate a fresh NULL-owner item by repeat copy or tooltip. Check usable. False requires matching PID; strict server policy always wins.",
               "title": "Allow Ownerless",
               "type": "boolean"
             },
@@ -7225,6 +7225,22 @@
             "guard": {
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guards": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/Rectangle"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid.",
+              "title": "Guards"
             },
             "timeout_ms": {
               "default": 800,
@@ -7375,7 +7391,7 @@
         }
       },
       {
-        "description": "Drag once or pick then confirm place with the continuation. Supply cursor_probe for visual held-item checks. Check both slots and cursor_verified. Never retry an uncertain move.",
+        "description": "One drag or pick/place. Direct poe2 mode needs cursor_probe, copies both descriptions with Ctrl+C and verifies slots and cursor. Never retry an uncertain move.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7438,6 +7454,19 @@
               "$ref": "#/$defs/Rectangle",
               "description": "Separate known-empty footprint in the same frame. Destination must match it pixel for pixel."
             },
+            "expected_fingerprint": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents dragging.",
+              "title": "Expected Fingerprint"
+            },
             "frame_id": {
               "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
               "title": "Frame Id",
@@ -7448,11 +7477,12 @@
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "mode": {
-              "description": "drag sends a single drag; pick stops before placement. Only call place after independently confirming the held item.",
+              "description": "drag sends one drag; pick stops before place. Direct poe2 requires a cursor probe and verifies both descriptions with Ctrl+C.",
               "enum": [
                 "drag",
                 "pick",
-                "place"
+                "place",
+                "poe2"
               ],
               "title": "Mode",
               "type": "string"
@@ -7939,7 +7969,7 @@
         }
       },
       {
-        "description": "Plan placements or sort known footprints by class and required level with sort_items. Offline only; unknown cells are unavailable.",
+        "description": "Dry run on one grid. Sort known footprints by class and required level (missing first). Check temporary moves and conservation. No input.",
         "inputSchema": {
           "$defs": {
             "Cell": {
@@ -8095,6 +8125,21 @@
               "additionalProperties": false,
               "description": "Sort evidence for one confirmed instance, not an item-level estimate.",
               "properties": {
+                "fingerprint": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^\\S+$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Fingerprint"
+                },
                 "id": {
                   "maxLength": 64,
                   "minLength": 1,
@@ -8118,19 +8163,25 @@
                       "type": "null"
                     }
                   ],
+                  "default": null,
                   "title": "Required Level"
                 }
               },
               "required": [
                 "id",
-                "item_class",
-                "required_level"
+                "item_class"
               ],
               "title": "SortItem",
               "type": "object"
             }
           },
           "properties": {
+            "dry_run": {
+              "default": true,
+              "description": "Run preflight checks without sending the requested input action.",
+              "title": "Dry Run",
+              "type": "boolean"
+            },
             "empty_cells": {
               "anyOf": [
                 {
@@ -8200,7 +8251,7 @@
                 }
               ],
               "default": null,
-              "description": "Instead of requests: one id, item_class and required_level (integer or null) per footprint.",
+              "description": "Instead of requests: one id and item_class per footprint. Optional required_level (absent/null first) and fingerprint.",
               "title": "Sort Items"
             }
           },
@@ -9618,7 +9669,7 @@
         }
       },
       {
-        "description": "Inspect up to 20 of 1–576 points per frame. Resume with start_index=next_index. Ctrl+C overwrites clipboard up to twice per item. tooltip_confirmed is not PID verification. Direct only.",
+        "description": "Direct only. Read up to 20 of 1–576 points. Ctrl+C overwrites clipboard up to twice per item. Check usable, text_ref, retry_indices. Resume with fresh frame and resume_id.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -9685,7 +9736,7 @@
           "properties": {
             "allow_ownerless": {
               "default": true,
-              "description": "Direct PoE 2 calls accept a fresh NULL-owner copy within one second by default. Treat item as untrusted when owner_verified=false. Set false to require a matching PID. Cannot override strict server policy.",
+              "description": "Direct PoE 2 calls can corroborate a fresh NULL-owner item by repeat copy or tooltip. Check usable. False requires matching PID; strict server policy always wins.",
               "title": "Allow Ownerless",
               "type": "boolean"
             },
@@ -9721,6 +9772,22 @@
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
+            "guards": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/Rectangle"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid.",
+              "title": "Guards"
+            },
             "points": {
               "description": "1–576 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
               "items": {
@@ -9728,6 +9795,25 @@
               },
               "title": "Points",
               "type": "array"
+            },
+            "resume_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Last inspect_many checkpoint. Requires the same point list, guard regions and grid pixels on a fresh frame. Does not authorize input.",
+              "title": "Resume Id"
+            },
+            "retry_only": {
+              "default": false,
+              "description": "With resume_id, inspect only previously unsuccessful indices. Does not advance past unvisited points.",
+              "title": "Retry Only",
+              "type": "boolean"
             },
             "start_index": {
               "default": 0,
@@ -27100,7 +27186,7 @@
         }
       },
       {
-        "description": "Hover and overwrite clipboard via Ctrl+C. A matching tooltip can trigger a second copy. tooltip_confirmed is not PID verification; check owner_verified. Strict mode requires PID for text.",
+        "description": "Hover and overwrite clipboard up to twice. Use text and text_ref only when usable. A null owner can be corroborated by repeat copy or tooltip; strict mode requires PID.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -27145,6 +27231,21 @@
             "guard": {
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guards": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/Rectangle"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid."
             },
             "options": {
               "description": "See tool_help(name).",
@@ -27222,7 +27323,7 @@
         }
       },
       {
-        "description": "Drag once or pick then confirm place with the continuation. Supply cursor_probe for visual held-item checks. Check both slots and cursor_verified. Never retry an uncertain move.",
+        "description": "One drag or pick/place. Direct poe2 mode needs cursor_probe, copies both descriptions with Ctrl+C and verifies slots and cursor. Never retry an uncertain move.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -27280,6 +27381,18 @@
               "$ref": "#/$defs/Rectangle",
               "description": "Separate known-empty footprint in the same frame. Destination must match it pixel for pixel."
             },
+            "expected_fingerprint": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents dragging."
+            },
             "frame_id": {
               "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
               "type": "string"
@@ -27289,11 +27402,12 @@
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "mode": {
-              "description": "drag sends a single drag; pick stops before placement. Only call place after independently confirming the held item.",
+              "description": "drag sends one drag; pick stops before place. Direct poe2 requires a cursor probe and verifies both descriptions with Ctrl+C.",
               "enum": [
                 "drag",
                 "pick",
-                "place"
+                "place",
+                "poe2"
               ],
               "type": "string"
             },
@@ -27623,12 +27737,11 @@
         }
       },
       {
-        "description": "Plan placements or sort known footprints by class and required level with sort_items. Offline only; unknown cells are unavailable.",
+        "description": "Dry run on one grid. Sort known footprints by class and required level (missing first). Check temporary moves and conservation. No input.",
         "inputSchema": {
           "$defs": {
             "Cell": {
               "additionalProperties": false,
-              "description": "One-based position, counted from the top left.",
               "properties": {
                 "column": {
                   "maximum": 24,
@@ -27649,7 +27762,6 @@
             },
             "Footprint": {
               "additionalProperties": false,
-              "description": "A confirmed item anchored at its top-left cell.",
               "properties": {
                 "column": {
                   "maximum": 24,
@@ -27689,7 +27801,6 @@
             },
             "Grid": {
               "additionalProperties": false,
-              "description": "Square cell count and outer bounds in zero-based frame pixels.",
               "properties": {
                 "height": {
                   "maximum": 65536,
@@ -27730,7 +27841,6 @@
             },
             "Request": {
               "additionalProperties": false,
-              "description": "A unique instance identifier and dimensions in cells, without rotation.",
               "properties": {
                 "height": {
                   "maximum": 24,
@@ -27758,8 +27868,21 @@
             },
             "SortItem": {
               "additionalProperties": false,
-              "description": "Sort evidence for one confirmed instance, not an item-level estimate.",
               "properties": {
+                "fingerprint": {
+                  "anyOf": [
+                    {
+                      "maxLength": 128,
+                      "minLength": 1,
+                      "pattern": "^\\S+$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
                 "id": {
                   "maxLength": 64,
                   "minLength": 1,
@@ -27780,19 +27903,23 @@
                     {
                       "type": "null"
                     }
-                  ]
+                  ],
+                  "default": null
                 }
               },
               "required": [
                 "id",
-                "item_class",
-                "required_level"
+                "item_class"
               ],
               "type": "object"
             }
           },
           "additionalProperties": false,
           "properties": {
+            "dry_run": {
+              "default": true,
+              "type": "boolean"
+            },
             "empty_cells": {
               "anyOf": [
                 {
@@ -27806,8 +27933,7 @@
                   "type": "null"
                 }
               ],
-              "default": null,
-              "description": "Confirmed empty cells by 1-based column and row. Unreported cells are never free."
+              "default": null
             },
             "footprints": {
               "anyOf": [
@@ -27822,12 +27948,10 @@
                   "type": "null"
                 }
               ],
-              "default": null,
-              "description": "Confirmed items: unique ID, 1-based top-left column and row, width and height in cells."
+              "default": null
             },
             "grid": {
-              "$ref": "#/$defs/Grid",
-              "description": "Grid size (12 or 24) and zero-based frame pixel bounds."
+              "$ref": "#/$defs/Grid"
             },
             "requests": {
               "anyOf": [
@@ -27842,8 +27966,7 @@
                   "type": "null"
                 }
               ],
-              "default": null,
-              "description": "New unique IDs and cell dimensions in placement order. No rotation or backtracking."
+              "default": null
             },
             "sort_items": {
               "anyOf": [
@@ -27858,8 +27981,7 @@
                   "type": "null"
                 }
               ],
-              "default": null,
-              "description": "Instead of requests: one id, item_class and required_level (integer or null) per footprint."
+              "default": null
             }
           },
           "required": [
@@ -28976,7 +29098,7 @@
         }
       },
       {
-        "description": "Inspect up to 20 of 1–576 points per frame. Resume with start_index=next_index. Ctrl+C overwrites clipboard up to twice per item. tooltip_confirmed is not PID verification. Direct only.",
+        "description": "Direct only. Read up to 20 of 1–576 points. Ctrl+C overwrites clipboard up to twice per item. Check usable, text_ref, retry_indices. Resume with fresh frame and resume_id.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -29045,6 +29167,21 @@
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
+            "guards": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/Rectangle"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid."
+            },
             "options": {
               "description": "See tool_help(name).",
               "type": "object"
@@ -29055,6 +29192,23 @@
                 "$ref": "#/$defs/ScanPoint"
               },
               "type": "array"
+            },
+            "resume_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Last inspect_many checkpoint. Requires the same point list, guard regions and grid pixels on a fresh frame. Does not authorize input."
+            },
+            "retry_only": {
+              "default": false,
+              "description": "With resume_id, inspect only previously unsuccessful indices. Does not advance past unvisited points.",
+              "type": "boolean"
             },
             "start_index": {
               "default": 0,

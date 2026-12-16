@@ -46,6 +46,7 @@ class CheckedAction:
                 observe: Callable[[], Any] | None = None,
                 condition: dict[str, Any] | None = None,
                 references: Mapping[Rectangle, Rectangle] | None = None,
+                pixel_match: Callable[[Any, Any], bool] = same_pixels,
                 before_copy: Callable[[], None] | None = None, hover: bool = False) -> None:
         context, frame = self.context, self.frame
         start = frame.screen(point)
@@ -84,7 +85,7 @@ class CheckedAction:
         refusal: str | None = None
 
         def validate(cursor: Point) -> None:
-            self.target.validate(frame, regions, points, cursor, references or {})
+            self.target.validate(frame, regions, points, cursor, references or {}, pixel_match=pixel_match)
             inputs.lease(context).check_expiry()
 
         def deliver(_: Any, held: Any) -> dict[str, Any] | None:

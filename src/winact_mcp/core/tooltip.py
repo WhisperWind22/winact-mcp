@@ -193,10 +193,11 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
     for card in _framed_panels(baseline[area], second[area], new, unstable, point,
                                (x0, y0), 0.4 * width * height):
         if result is not None:
-            # Headers are visited from top to bottom. Inner trim and stat
-            # separators can themselves satisfy the contrast and footer tests.
+            # A stat underline can borrow a distant grid edge as its footer.
+            # If its entire header stroke is inside the first card, it is
+            # not a separate panel, even when the inferred footer is outside.
             if (result.left <= card.left and result.left + result.width >= card.left + card.width
-                    and result.top + result.height >= card.top + card.height):
+                    and card.top < result.top + result.height):
                 continue
             return None
         result = card

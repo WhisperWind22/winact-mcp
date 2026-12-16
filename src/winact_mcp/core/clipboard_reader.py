@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import time
 from typing import Any
 
@@ -9,7 +10,8 @@ from winact_mcp.backends.clipboard import ClipboardUpdate, OwnerUnavailable
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
+from winact_mcp.core.scan_guard import ScanGuard
+from winact_mcp.state.frames import FrameRefusal, Point
 
 _CLIPBOARD_ERRORS = frozenset({
     "clipboard_busy", "clipboard_sequence_unavailable", "clipboard_sequence_changed",
@@ -23,49 +25,43 @@ class OwnerRefusal(FrameRefusal):
         self.reason = reason
 
 
-def copy_at(op: CheckedAction, point: Point, guard: Rectangle, *,
+def copy_at(op: CheckedAction, point: Point, guard: ScanGuard, *,
             allow_ownerless: bool = False,
             expected_hover: Any = None) -> tuple[ClipboardUpdate, Any]:
-    context, target, frame = op.context, op.target, op.frame
+    context, frame = op.context, op.frame
     if not context.check_policy("get_clipboard", {}) or not context.check_policy("mouse_move_relative", {}):
         raise FrameRefusal("policy_denied")
     start = frame.screen(point)
     clipboard = context.backends["clipboard"]
-    previous: int
     sent_at: float
     patch = frame.patch(*point)
     hovered = expected_hover
 
-    def check_hover() -> None:
-        if not same_pixels(target.crop(frame, guard), guard.crop(frame.pixels)):
-            raise FrameRefusal("guard_changed")
-        target.check(frame, start)
-        if target.cursor() != start:
-            raise FrameRefusal("cursor_moved")
-        inputs.lease(context).check_expiry()
-        frame.check_age()
-
-    def before_copy() -> None:
-        nonlocal previous, sent_at, hovered
-        inputs.sleep(context, 0.12)
-        if allow_ownerless:
-            hovered = target.crop(frame, patch)
-            if expected_hover is not None and not same_pixels(hovered, expected_hover):
-                raise FrameRefusal("item_position_changed")
-        check_hover()
+    def sequence() -> int:
         try:
-            previous = clipboard.sequence_number()
-            sent_at = time.monotonic()
+            return int(clipboard.sequence_number())
         except RuntimeError:
             raise FrameRefusal("clipboard_sequence_unavailable") from None
 
-    # The second observation must match the already highlighted item, not
-    # the unhovered patch. Check it immediately before sending the hotkey.
-    regions = (guard, patch) if expected_hover is None else (guard,)
-    op.execute(point, regions, before_copy=before_copy)
+    def before_copy() -> None:
+        nonlocal sent_at, hovered
+        op.frame = replace(frame, cursor=start)
+        inputs.sleep(context, 0.12)
+        pixels = guard.sample(point)
+        if allow_ownerless:
+            hovered = patch.crop(pixels)
+            if expected_hover is not None and not same_pixels(hovered, expected_hover):
+                raise FrameRefusal("item_position_changed")
+        # A revision supplied during pointer movement isn't the result of Ctrl+C.
+        if sequence() != previous:
+            raise FrameRefusal("clipboard_sequence_changed")
+        sent_at = time.monotonic()
+
+    previous = sequence()
+    guard.copy(point, before_copy, repeat=expected_hover is not None)
     deadline = time.monotonic() + op.timeout / 1000
     for _ in range(1 + (op.timeout + 24) // 25):
-        check_hover()
+        guard.sample(point)
         try:
             fresh = time.monotonic() - sent_at <= 1.0
             update: ClipboardUpdate | None = clipboard.read_updated_text(
@@ -74,13 +70,13 @@ def copy_at(op: CheckedAction, point: Point, guard: Rectangle, *,
         except RuntimeError as exc:
             code = str(exc)
             # A recoverable clipboard error must not hide focus or cursor loss.
-            check_hover()
+            guard.sample(point)
             if isinstance(exc, OwnerUnavailable):
                 expired = exc.reason == "null_owner" and allow_ownerless and not fresh
                 raise OwnerRefusal("freshness_expired" if expired else exc.reason) from None
             raise FrameRefusal(code if code in _CLIPBOARD_ERRORS else "clipboard_read_failed") from None
         if update is not None:
-            check_hover()
+            guard.sample(point)
             if not update.owner_verified and (allow_ownerless is not True or time.monotonic() - sent_at > 1.0):
                 raise OwnerRefusal("freshness_expired" if allow_ownerless else "null_owner")
             return update, hovered

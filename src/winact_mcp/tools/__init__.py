@@ -23,13 +23,16 @@ class HandlerCollectionReport:
 
 
 def _load_tool_handlers(
-    module_name: str, context: ToolContext, *, compact: bool = False
+    module_name: str, context: ToolContext, *, compact: bool = False, poe2: bool = False
 ) -> Mapping[str, ToolHandler]:
     module = import_module(module_name)
     factory = getattr(module, "tool_handlers", None)
     if factory is None or not callable(factory):
         raise RuntimeError(f"tool module {module_name!r} has no callable tool_handlers")
-    handlers = factory(context, compact=True) if compact and module_name == "winact_mcp.tools.checked" else factory(context)
+    if module_name == "winact_mcp.tools.checked":
+        handlers = factory(context, compact=compact, poe2=poe2)
+    else:
+        handlers = factory(context)
     if not isinstance(handlers, Mapping):
         raise RuntimeError(f"tool module {module_name!r} returned non-mapping handlers")
     return handlers
@@ -51,8 +54,9 @@ def _load_handler_modules(
     specs: tuple[ToolSpec, ...], context: ToolContext, *, compact: bool = False
 ) -> dict[str, Mapping[str, ToolHandler]]:
     """Instantiate each required module's handlers exactly once per collection."""
+    poe2 = any(spec.name == "inspect_item" for spec in specs)
     return {
-        module_name: _load_tool_handlers(module_name, context, compact=compact)
+        module_name: _load_tool_handlers(module_name, context, compact=compact, poe2=poe2)
         for module_name in sorted({spec.handler_module for spec in specs})
     }
 

@@ -71,7 +71,8 @@ class FrameTarget:
         return frame
 
     def validate(self, frame: Frame, regions: tuple[Rectangle, ...], points: tuple[Point, ...],
-                 cursor: Point, references: Mapping[Rectangle, Rectangle]) -> None:
+                 cursor: Point, references: Mapping[Rectangle, Rectangle], *,
+                 pixel_match: Callable[[Any, Any], bool] = same_pixels) -> None:
         self.check(frame, *points)
         # Compare every region in one capture, without recapturing the whole
         # monitor when the guard and item occupy only a small part of it.
@@ -83,7 +84,7 @@ class FrameTarget:
         for region in regions:
             reference = references.get(region, region)
             x, y = region.left - left, region.top - top
-            if not same_pixels(current[y:y + region.height, x:x + region.width], reference.crop(frame.pixels)):
+            if not pixel_match(current[y:y + region.height, x:x + region.width], reference.crop(frame.pixels)):
                 raise FrameRefusal("guard_changed")
         self.check(frame, *points)
         if self.cursor() != cursor:
