@@ -12,11 +12,12 @@ $env:PYTHONPATH = Join-Path $env:WINACT_SOURCE_ROOT 'src'
 $stamp = @'
 import json, sys
 from pathlib import Path
-from winact_mcp.extensions import DESKTOP_INSTALL_EXTENSIONS
+from winact_mcp.extensions import DESKTOP_INSTALL_EXTENSIONS, TOOL_PROFILES
 from winact_mcp.provenance import source_identity
 
 path = Path(sys.argv[1]) / 'src/winact_mcp/data/deployment-build.json'
-data = dict(source_identity(), source_commit=sys.argv[2], desktop_extensions=DESKTOP_INSTALL_EXTENSIONS)
+data = dict(source_identity(), source_commit=sys.argv[2], desktop_extensions=DESKTOP_INSTALL_EXTENSIONS,
+            tool_profiles=TOOL_PROFILES)
 path.write_text(json.dumps(data) + '\n', encoding='utf-8')
 '@
 & $Python -c $stamp $SourceRoot $SourceCommit

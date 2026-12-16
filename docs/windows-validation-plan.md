@@ -79,7 +79,7 @@ when running repository test scripts.
   contain typed data or lease tokens.
 - [ ] Close the client normally, then test EOF and ordinary server exit. Verify
   no orphan child remains. Test restart with the same executable/config.
-- [ ] Repeat with `--tool-profile desktop` (25 tools) and `full` (51 by default).
+- [ ] Repeat with `--tool-profile desktop` (26 tools) and `full` (51 by default).
   Validate that omitted tools fail both direct calls and batch dispatch.
 - [ ] Repeat discovery with `--tool-profile observe --extension semantic` over
   stdio: require 12 tools and clear parameter descriptions. Verify that enabling

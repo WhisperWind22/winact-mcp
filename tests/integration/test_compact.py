@@ -1,0 +1,96 @@
+"""Exercise the client-visible contract, not the internal handler signature."""
+
+import asyncio
+import json
+
+from mcp.shared.memory import create_connected_server_and_client_session
+import pytest
+
+from winact_mcp.runtime import RuntimeConfig
+from winact_mcp.schemas import ToolResultEnvelope
+from winact_mcp.server import AppConfig, create_app
+from winact_mcp.tools.context import ToolContext
+
+
+@pytest.mark.parametrize('profile,budget', [('desktop', 29000), ('poe2', 32000), ('wow', 23500), ('diagnostics', 7800)])
+def test_discovery_byte_budget(profile, budget):
+    async def measure():
+        app = create_app(AppConfig(tool_profile=profile))
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            tools = (await client.list_tools()).tools
+            return [{k: getattr(t, k) for k in ('name', 'description', 'inputSchema')} for t in tools]
+
+    surface = asyncio.run(measure())
+    size = len(json.dumps(surface, ensure_ascii=False, separators=(',', ':')).encode())
+    assert size <= budget, (profile, size, budget)
+
+
+def test_compact_help_and_call_agree_without_disclosing_hidden_tools_or_duplicate_results(tmp_path):
+    path = tmp_path / 'config.toml'
+    path.write_text('[compact.inspect_many]\ndelay_ms=310\ncolumns=2\n', encoding='utf-8')
+    context = ToolContext(config=RuntimeConfig.from_sources(config_path=path, environ={}).as_context_config())
+    calls = []
+
+    async def inspect_many(points: list[int], delay_ms: int = 250, columns: int = 3,
+                           capture_tooltips: bool = False) -> ToolResultEnvelope:
+        calls.append((points, delay_ms, columns, capture_tooltips))
+        return ToolResultEnvelope(tool='inspect_many', status='error', error='guard_changed', text='duplicate',
+                                  data={'input_sent': False, 'effect_verified': False})
+
+    async def scenario():
+        app = create_app(AppConfig(tool_profile='poe2'), context=context, handlers={'inspect_many': inspect_many})
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            help_result = await client.call_tool('tool_help', {'name': 'inspect_many'})
+            help_data = help_result.structuredContent['data']
+            assert help_data['inputSchema']['properties']['options']['properties']['delay_ms']['default'] == 310
+            hidden = await client.call_tool('tool_help', {'name': 'play_script'})
+            assert hidden.structuredContent['error'] == 'unknown_tool' and not calls
+            for extra in [{'options': {'points': [2]}}, {'delay_ms': 1}, {'options': {'delay_ms': 'bad'}},
+                          {'options': []}, {'options': {'force': True}}, {'control_lease_token': 'unexpected'}]:
+                refusal = await client.call_tool('inspect_many', {'points': [1], **extra})
+                assert refusal.isError and not calls
+            first = await client.call_tool('inspect_many', {'points': [1]})
+            assert not first.content
+            assert first.structuredContent == {'status': 'error', 'tool': 'inspect_many', 'error': 'guard_changed',
+                                               'data': {'input_sent': False, 'effect_verified': False}}
+            await client.call_tool('inspect_many', {'points': [2], **help_data['example']})
+            assert calls == [([1], 310, 2, False), ([2], 350, 2, True)]
+
+    asyncio.run(scenario())
+
+
+def test_compact_batch_options_receive_the_same_validation_as_direct_calls():
+    calls = []
+
+    def click(x: int, y: int, post_settle_ms: int = 0) -> ToolResultEnvelope:
+        calls.append((x, y, post_settle_ms))
+        return ToolResultEnvelope(tool='click', status='ok', text='ok')
+
+    async def scenario():
+        from winact_mcp.tools.automation import batch
+        from winact_mcp.tools.contracts import bind_tool_handler
+
+        context = ToolContext()
+        app = create_app(AppConfig(tool_profile='desktop'), context=context,
+                         handlers={'click': click, 'batch': bind_tool_handler(batch, context)})
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            args = {'x': 3, 'y': 4, 'options': {'post_settle_ms': 150}}
+            steps = [{'tool': 'click', 'args': args}, {'tool': 'click', 'args': {**args, 'options': {'x': 8}}}]
+            result = await client.call_tool('batch', {'steps': steps})
+            assert result.structuredContent['data']['steps'][1]['status'] == 'error'
+            assert calls == [(3, 4, 150)]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('settings', [
+    {'click': {'force': True}}, {'inspect_many': {'control_lease_token': 'invalid'}},
+    {'inspect_item': {'timeout_ms': True}}, {'hover_scan': {'columns': 0}},
+    {'inspect_many': {'capture_tooltips': 'false'}}, {'hover_scan': {'delay_ms': 1501}},
+])
+def test_configuration_cannot_inject_action_arguments_or_invalid_defaults(settings):
+    with pytest.raises(ValueError, match='compact_'):
+        RuntimeConfig.from_sources(config_values={'compact': settings}, environ={})

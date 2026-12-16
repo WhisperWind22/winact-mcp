@@ -76,7 +76,7 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle, baseline: 
 
 def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                parse: Callable[[str], dict[str, Any]] | None, images: bool, delay: int,
-               allow_ownerless: bool = False) -> None:
+               allow_ownerless: bool = False, retain_properties: bool = False) -> None:
     row: dict[str, Any] = p.model_dump()
     frame = op.frame
     # After point one the previous tooltip may still be visible. Never compare
@@ -106,7 +106,7 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                 if update.owner_verified:
                     row.update(status="ok", owner_verified=True, text_ref=f"text:{p.id}",
                                fingerprint=sha256(update.text.encode()).hexdigest(),
-                               item={k: v for k, v in item.items() if k != "properties"})
+                               item=item if retain_properties else {k: v for k, v in item.items() if k != "properties"})
                 else:
                     row.update(status="owner_unverified", owner_verified=False, item=item)
     image = None

@@ -89,7 +89,10 @@ The full metadata inventory has 73 names, but no mode exposes all 73 together.
 | `checked` in full mode | 60 | Observation, checked clicks, hover, pan and operation recovery | No game-specific tools. |
 | `inventory` in full mode | 63 | `move_verified`, `plan_inventory`, `grid_scan`, plus `checked` | Shared visual grid tools. |
 | `poe2` in full mode | 67 | `inspect_item`, `inspect_many`, `compare_items`, `compare_loadouts`, plus `inventory` | Gives 69 with `wow`, 70 with `wow` and `ufo`. |
-| `desktop` | 25 | none | Restricts direct registration and batch to the selected desktop tools. |
+| `desktop` | 26 | `tool_help` | Restricts direct registration and batch to the selected desktop tools. |
+| `poe2` profile | 27 | `tool_help` | Checked input, inventory and item tools plus focused game controls. |
+| `wow` profile | 20 | `tool_help` | WoW tools plus basic controls. |
+| `diagnostics` | 9 | `tool_help` | Status and diagnostics without input or export. |
 | `observe` | 9 | none | Observation/status tools only; no input or batch. |
 | `observe` + `semantic` over stdio | 12 | `ui_snapshot`, `ui_find`, `ui_read` | Read-only COM observations; semantic exposure is rejected for HTTP/SSE or other profiles. |
 

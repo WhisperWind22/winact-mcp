@@ -13,11 +13,12 @@ from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
-from .extensions import BUILTIN_EXTENSIONS, TOOL_PROFILES
+from .extensions import BUILTIN_EXTENSIONS, COMPACT_PROFILES
 from .registry import exposed_specs, get_tool_spec, public_tool_names
-from .schemas import validate_structured_payload
+from .schemas import CompactResult, validate_structured_payload
 
 _TIMEOUT_SECONDS = 10
+_LEGACY_PROFILES = frozenset({"full", "observe", "desktop"})
 _VERSION = re.compile(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}(?:(?:a|b|rc|\.dev|\.post)[0-9]{1,5})?")
 
 
@@ -73,7 +74,12 @@ async def _server_info(session: ClientSession) -> dict[str, Any]:
     )
     if result.isError:
         raise ValueError("server_info failed")
-    envelope = validate_structured_payload(result.structuredContent)
+    payload = result.structuredContent
+    envelope = (
+        CompactResult.model_validate(payload)
+        if isinstance(payload, dict) and "text" not in payload
+        else validate_structured_payload(payload)
+    )
     data = envelope.data
     product = _version(data.get("server_version"))
     if envelope.status != "ok" or envelope.tool != "server_info" or product == "unavailable":
@@ -92,12 +98,19 @@ async def _server_info(session: ClientSession) -> dict[str, Any]:
 
 
 def _tool_profile(names: set[str]) -> str:
-    # Compare the whole core surface, not a sentinel tool or a count.
-    core = {name for name in names if get_tool_spec(name).extension_gate is None}
-    for profile in TOOL_PROFILES:
+    # Compact profiles have fixed extension closures. A partial game surface or
+    # an unrelated extension must not look like a complete, usable profile.
+    if "tool_help" in names:
+        surface = names - {"tool_help"}
+        profiles = COMPACT_PROFILES
+    else:
+        # Pre-compact desktop servers did not advertise tool_help.
+        surface = {name for name in names if get_tool_spec(name).extension_gate is None}
+        profiles = _LEGACY_PROFILES
+    for profile in profiles:
         for guarded in (True, False):
             specs = exposed_specs(tool_profile=profile, include_guarded=guarded)
-            if core == {spec.name for spec in specs}:
+            if surface == {spec.name for spec in specs}:
                 return profile
     return "unavailable"
 
@@ -118,6 +131,7 @@ def _item_gate(tool: types.Tool) -> str:
 async def _list_tools(session: ClientSession) -> dict[str, Any]:
     # Never print arbitrary provider names, descriptions, schemas or cursors.
     known = set(public_tool_names())
+    known.add("tool_help")
     names: set[str] = set()
     item_gates: set[str] = set()
     count = 0

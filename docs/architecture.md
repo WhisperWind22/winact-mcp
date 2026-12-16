@@ -35,7 +35,8 @@ argument. FastMCP derives the public input schema from the resulting signature,
 including parameter help. The compatibility manifest records the exposed
 contracts so changes to names, signatures and descriptions can be reviewed.
 
-The `full`, `desktop` and `observe` profiles filter registration. Production batch
+Profiles filter registration. Compact profiles add app-local `tool_help` and
+validate advanced options against the original typed arguments. Production batch
 dispatch receives an immutable app-local map of the same bound handlers, so two
 apps sharing a runtime do not overwrite each other's exposure rules. Child tools
 still enforce policy. Recursive batches are refused.

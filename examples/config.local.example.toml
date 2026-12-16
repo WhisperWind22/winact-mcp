@@ -48,6 +48,13 @@ startup_timeout = 2.0
 # Set true to require a matching game PID for item text.
 require_clipboard_owner = false
 
+# Optional compact profile defaults. Explicit options override these values.
+[compact.inspect_many]
+timeout_ms = 800
+delay_ms = 250
+columns = 3
+capture_tooltips = false
+
 [wow]
 # Read by WoW handlers only when a ToolContext supplies this config.
 # Use placeholders here; keep real values in external private config.

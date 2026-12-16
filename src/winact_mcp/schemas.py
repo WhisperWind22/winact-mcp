@@ -83,6 +83,16 @@ class ImagePayload(BaseModel):
     bytes: int | None = Field(default=None, ge=0)
 
 
+class CompactResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    status: ResultStatus
+    data: dict[str, Any]
+    error: str | None = None
+    image: dict[str, Any] | None = None
+
+
 class ToolResultEnvelope(BaseModel):
     """Stable structuredContent envelope for migrated JSON-string tools.
 
@@ -156,6 +166,7 @@ def validate_image_payload(payload: Any) -> ImageToolResultEnvelope:
 
 __all__ = [
     "BINARY_TOOL_RESULT_OUTPUT_SCHEMA",
+    "CompactResult",
     "BinaryPayload",
     "BinaryToolResultEnvelope",
     "ChangeVerdict",

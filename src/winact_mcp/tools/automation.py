@@ -7,7 +7,7 @@ import io
 import json
 import math
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -722,6 +722,7 @@ def batch(
 
 def bind_batch_dispatch(
     context: ToolContext, handlers: Mapping[str, ToolHandler],
+    *, prepare: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> ToolHandler:
     """Bind an immutable app-local child registry without changing its runtime.
 
@@ -733,10 +734,12 @@ def bind_batch_dispatch(
     # production handlers are synchronous and already have their context bound.
     from mcp.server.fastmcp.utilities.func_metadata import func_metadata
 
-    def validated_handler(handler: ToolHandler) -> ToolHandler:
+    def validated_handler(name: str, handler: ToolHandler) -> ToolHandler:
         metadata = func_metadata(handler, structured_output=False)
 
         def dispatch(**arguments: Any) -> Any:
+            if prepare is not None:
+                arguments = prepare(name, arguments)
             parsed = metadata.arg_model.model_validate(metadata.pre_parse_json(arguments))
             return handler(**parsed.model_dump_one_level())
 
@@ -747,7 +750,7 @@ def bind_batch_dispatch(
             **context.backends,
             "batch_dispatch_authoritative": True,
             "tool_handlers": MappingProxyType({
-                name: validated_handler(handler) for name, handler in handlers.items() if name != "batch"
+                name: validated_handler(name, handler) for name, handler in handlers.items() if name != "batch"
             }),
         },
         config=context.config,

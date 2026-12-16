@@ -55,7 +55,7 @@ rejects non-empty legacy `element_name`/`control_type` selectors. The
 reference lifetimes, password handling and outstanding native acceptance.
 
 **Tool discovery:** the default full profile exposes 51 tools, or 54 with
-`wow`, `ufo` and `native`. Desktop exposes 25; observe exposes 9, or 12 with
+`wow`, `ufo` and `native`. Desktop exposes 26; observe exposes 9, or 12 with
 `semantic`. In full mode, `checked` adds nine tools; `poe2` includes `checked`
 and `inventory` independently of `wow`. The 73-name registry is a metadata inventory, not one simultaneously
 exposed surface. Tool count does not measure task usefulness. Describe units,

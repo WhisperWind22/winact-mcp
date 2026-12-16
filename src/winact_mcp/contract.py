@@ -40,6 +40,9 @@ EXPOSURE_MODE_CONFIGS: dict[str, AppConfig] = {
         ext.name for ext in BUILTIN_EXTENSIONS.values() if ext.supports_dual
     )),
     "desktop": AppConfig(tool_profile="desktop"),
+    "poe2": AppConfig(tool_profile="poe2"),
+    "wow_profile": AppConfig(tool_profile="wow"),
+    "diagnostics": AppConfig(tool_profile="diagnostics"),
     "observe": AppConfig(tool_profile="observe"),
     **{
         f"{ext.name}_{ext.required_transport}": AppConfig(

@@ -63,7 +63,7 @@ def test_receipts_expire_independently_without_reads_extending_lifetime(monkeypa
 
 def test_replayed_frame_never_replaces_original_receipt():
     lease = ControlLeaseManager()
-    checked = _Checked(ToolContext(backends={"control_lease": lease}))
+    checked = _Checked(ToolContext(backends={"control_lease": lease}), compact=False)
     try:
         token = lease.acquire(owner="test", ttl_ms=30000)["lease"]["token"]
         bounds = CaptureRegion(0, 0, 1, 1)

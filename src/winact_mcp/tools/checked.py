@@ -53,8 +53,27 @@ def _image(tool: str, data: dict[str, Any], pixels: Any = None,
     ))
 
 
+def _summary(row: dict[str, Any]) -> dict[str, Any]:
+    if "item" not in row:
+        return row
+    item = {k: v for k, v in row["item"].items() if k not in {"properties", "requirements"} and v is not None}
+    return {**{k: v for k, v in row.items() if k not in {"fingerprint", "item"}}, "item": item}
+
+
+def _save_details(scan: Scan, data: dict[str, Any], error: str | None) -> None:
+    # Keep the full receipt in the same expiring slot as the rows, not in operation history.
+    scan.details = {**data, "frame_id": scan.frame_id, "tool": scan.tool, "operation_error": error}
+    receipt = data.get("action_receipt")
+    if receipt and not error and receipt["status"] == "COMPLETED":
+        cleanup = receipt["cleanup"]
+        if cleanup.get("status") == "ok" and not cleanup["remaining_count"]:
+            data["action_receipt"] = {**receipt, "cleanup": {"status": "ok", "remaining_count": 0}}
+            del data["action_receipt"]["cadence"]
+
+
 class _Checked:
-    def __init__(self, context: ToolContext) -> None:
+    def __init__(self, context: ToolContext, *, compact: bool) -> None:
+        self.compact = compact
         self.context = context
         self._poe2_allow_ownerless = not context.config.get("poe2_require_clipboard_owner", False)
         self.lease = inputs.lease(context)
@@ -156,8 +175,10 @@ class _Checked:
                     raise FrameRefusal("unknown_reference")
                 if not 0 <= offset <= len(scan.rows):
                     raise FrameRefusal("invalid_offset")
+                if scan.details is not None and scan.tool == "inspect_item":
+                    return _image(tool, scan.details)
                 end = min(len(scan.rows), offset + 5)
-                return _image(tool, {**scan.progress(), "running": scan.running,
+                return _image(tool, {**(scan.details or scan.progress()), "running": scan.running,
                                     "results": scan.rows[offset:end],
                                     "next_offset": end if end < len(scan.rows) else None})
             except FrameRefusal as exc:
@@ -203,7 +224,7 @@ class _Checked:
                         raise FrameRefusal("held_input")
                     op.frame.check_age()
                     scan_point(op, scan, point, guard, parse=parse, images=images, delay=delay,
-                               allow_ownerless=allow_ownerless)
+                               allow_ownerless=allow_ownerless, retain_properties=self.compact)
             data["effect_verified"] = all(row["status"] == "ok" and row.get("image_status", "ok") == "ok"
                                           for row in scan.rows)
             data["last_confirmed_step"] = "scan_completed"
@@ -219,7 +240,11 @@ class _Checked:
         finally:
             if scan:
                 with self.lease.operation():
-                    data.update(scan.progress(), results=scan.rows)
+                    data.update(scan.progress())
+                    if self.compact:
+                        _save_details(scan, data, error)
+                    data["results"] = ([_summary(row) for row in scan.rows]
+                                       if self.compact and tool == "inspect_many" else scan.rows)
                     self.scans.finish(scan)
                     self.history.record(frame_id, token, tool, data, error)
         if scan and scan.rows and (images or scan.images):
@@ -296,7 +321,12 @@ class _Checked:
             # A stale replay or wrong owner must never overwrite the original receipt.
             if consumed:
                 self.history.record(frame_id, token, tool, data, error)
-        return _image(tool, data, op.last if op else None, error)
+                if self.compact and tool == "inspect_item":
+                    scan = self.scans.begin(frame_id, token, tool, 1)
+                    _save_details(scan, data, error)
+                    self.scans.finish(scan)
+        show_evidence = not self.compact or error or not data["effect_verified"]
+        return _image(tool, data, op.last if op and show_evidence else None, error)
 
     def act_checked(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                     effect: Rectangle, control_lease_token: str,
@@ -332,8 +362,8 @@ class _Checked:
         )
 
 
-def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:
-    app = _Checked(context)
+def tool_handlers(context: ToolContext, *, compact: bool = False) -> dict[str, ToolHandler]:
+    app = _Checked(context, compact=compact)
     return {fn.__name__: fn for fn in (
         app.observe, app.act_checked, app.inspect_item, app.move_verified,
         app.observe_regions, app.operation_status, app.operation_history,

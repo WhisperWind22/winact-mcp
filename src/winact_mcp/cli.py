@@ -64,7 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Emit a diagnostic report as JSON.")
     parser.add_argument(
         "--tool-profile", choices=TOOL_PROFILES, default=None,
-        help="Select a tool surface (default: full).",
+        help=(
+            "Select a tool surface (default: full). Desktop, poe2, wow and diagnostics "
+            "use compact schemas with tool_help. The poe2 and wow profiles opt into "
+            "their respective extensions and dependencies. Diagnostics is read-only."
+        ),
     )
     parser.add_argument(
         "--transport",
@@ -180,7 +184,7 @@ def _serve(args: argparse.Namespace) -> int:
     from .registry import normalize_extension_names
 
     try:
-        extensions = normalize_extension_names(args.extension)
+        extensions = normalize_extension_names(args.extension, tool_profile=args.tool_profile)
         validate_extension_mode(extensions, transport=args.transport, tool_profile=args.tool_profile)
     except ValueError as exc:
         print(f"winact-mcp: {exc}", file=sys.stderr)
@@ -195,9 +199,9 @@ def _serve(args: argparse.Namespace) -> int:
         print(f"winact-mcp: invalid runtime config: {exc}", file=sys.stderr)
         return 2
     try:
-        # Input-disabled full/desktop can still manipulate windows. Observe
-        # has no desktop mutations, even if an input backend is configured.
-        ownership = nullcontext() if args.tool_profile == "observe" else acquire_desktop_owner()
+        # Even with input disabled, a controller can still manipulate windows.
+        read_only = args.tool_profile in {"observe", "diagnostics"}
+        ownership = nullcontext() if read_only else acquire_desktop_owner()
         with ownership:
             return _serve_runtime(args, config, extensions)
     except DesktopOwnerError as exc:

@@ -106,7 +106,7 @@ winact-mcp --serve \
 | --- | --- | --- |
 | `--serve` | boolean | Starts the MCP server. Without it the CLI exits after parsing metadata flags. |
 | `--transport` | `streamable-http`, `sse`, `stdio` | HTTP remains the default; stdio is a client-owned subprocess. |
-| `--tool-profile` | `full`, `desktop`, `observe` | Default `full`; profiles filter actual registration and batch dispatch. |
+| `--tool-profile` | `full`, `desktop`, `observe`, `poe2`, `wow`, `diagnostics` | Default `full`; [compact profiles](usage.md#compact-profiles) use structured replies, `tool_help` and `options`. |
 | `--doctor` | boolean | Check prerequisites/config without starting a desktop runtime. |
 | `--json` | boolean | Machine-readable doctor output; valid only with `--doctor`. |
 | `--host` | host string | Defaults to `127.0.0.1`. Non-loopback binds fail closed. |
@@ -114,8 +114,8 @@ winact-mcp --serve \
 | `--config` | path | Optional TOML path. Use an external private path for real values. |
 | `--extension` | `wow`, `ufo`, `native`, `semantic`, `checked`, `inventory`, `poe2`, `game` | May be repeated. `game` aliases to `wow` only. `semantic` requires `--transport stdio --tool-profile observe`. In `full`, `poe2` includes `inventory`, which includes [checked operations](usage.md#checked-operations). |
 
-`full` and `desktop` CLI servers reserve one controller slot for the Windows
-user/session/desktop even when input is disabled. `observe` does not reserve it.
+`full`, `desktop`, `poe2` and `wow` CLI servers reserve one controller slot for the Windows
+user/session/desktop even when input is disabled. `observe` and `diagnostics` do not reserve it.
 This prevents two cooperating CLI runtimes from independently owning input;
 it does not replace the token lease or authorize any tool. Normal shutdown closes
 the runtime and reservation. Forced process termination is not proof that held
@@ -202,6 +202,12 @@ output_roots = []
 [poe2]
 require_clipboard_owner = false
 
+[compact.inspect_many]
+timeout_ms = 800
+delay_ms = 250
+columns = 3
+capture_tooltips = false
+
 [native]
 enabled = false
 executable = ""
@@ -216,7 +222,8 @@ Notes:
 - `[observe].output_roots` and `[runtime].output_roots` are accepted. File-backed capture/template outputs must stay under these roots.
 - `[native]` is stored in `RuntimeConfig.native`; sidecar helpers accept `enabled`, `executable`, `probe_timeout`, and `startup_timeout`.
 - `[poe2].require_clipboard_owner = true` requires a matching clipboard owner PID for item text, even if a client requests `allow_ownerless=true`. The default `false` permits [fresh ownerless item copies](usage.md#checked-operations) on direct calls only.
-- Extension tool exposure is controlled by CLI `--extension`, not by TOML in the current runtime.
+- Compact PoE 2 defaults: `timeout_ms` (0–5000) for `inspect_item`, `inspect_many` and `hover_scan`; `delay_ms` (0–1500) and `columns` (1–5) for both scans; `capture_tooltips` for `inspect_many`; `allow_ownerless` for both inspection tools. Put them under `[compact.<tool>]`. Per-call `options` override these defaults, never server policy. Unknown settings and incorrect types are rejected.
+- CLI `--tool-profile` and `--extension` control exposure, not TOML. `poe2` and `wow` profiles opt into their respective extensions.
 - `auth_enabled` and `tls_enabled` are validation placeholders only; remote HTTP mode is still unsupported in `0.1.1`.
 
 ## Placeholder example

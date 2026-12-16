@@ -50,7 +50,7 @@ file and held-key checks are available.
    not prove capture, UIA, input or cleanup works on the desktop.
 
 2. Stop any previous controlling test server, then start this artifact on
-   localhost. A `full` or `desktop` CLI process reserves the desktop even with
+   localhost. A `full`, `desktop`, `poe2` or `wow` CLI process reserves the desktop even with
    input disabled; do not bypass a controller-ownership refusal.
 
    ```powershell

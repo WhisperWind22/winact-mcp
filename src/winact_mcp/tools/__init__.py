@@ -23,13 +23,13 @@ class HandlerCollectionReport:
 
 
 def _load_tool_handlers(
-    module_name: str, context: ToolContext
+    module_name: str, context: ToolContext, *, compact: bool = False
 ) -> Mapping[str, ToolHandler]:
     module = import_module(module_name)
     factory = getattr(module, "tool_handlers", None)
     if factory is None or not callable(factory):
         raise RuntimeError(f"tool module {module_name!r} has no callable tool_handlers")
-    handlers = factory(context)
+    handlers = factory(context, compact=True) if compact and module_name == "winact_mcp.tools.checked" else factory(context)
     if not isinstance(handlers, Mapping):
         raise RuntimeError(f"tool module {module_name!r} returned non-mapping handlers")
     return handlers
@@ -48,11 +48,11 @@ def _validate_handler(name: str, handler: ToolHandler, module_name: str) -> None
 
 
 def _load_handler_modules(
-    specs: tuple[ToolSpec, ...], context: ToolContext
+    specs: tuple[ToolSpec, ...], context: ToolContext, *, compact: bool = False
 ) -> dict[str, Mapping[str, ToolHandler]]:
     """Instantiate each required module's handlers exactly once per collection."""
     return {
-        module_name: _load_tool_handlers(module_name, context)
+        module_name: _load_tool_handlers(module_name, context, compact=compact)
         for module_name in sorted({spec.handler_module for spec in specs})
     }
 
@@ -83,6 +83,7 @@ def collect_tool_handlers(
     *,
     context: ToolContext | None = None,
     specs: Iterable[ToolSpec] | None = None,
+    compact: bool = False,
 ) -> dict[str, ToolHandler]:
     """Collect typed handlers in registry order from their canonical modules.
 
@@ -91,7 +92,7 @@ def collect_tool_handlers(
     """
     tool_context = context or ToolContext()
     expected_specs = tuple(specs if specs is not None else exposed_specs())
-    module_handlers = _load_handler_modules(expected_specs, tool_context)
+    module_handlers = _load_handler_modules(expected_specs, tool_context, compact=compact)
     return _collect_canonical_handlers(expected_specs, module_handlers)
 
 

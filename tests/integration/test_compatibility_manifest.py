@@ -18,7 +18,10 @@ _EXPECTED_MODE_COUNTS = {
     "ufo": 52,
     "native": 51,
     "all": 70,
-    "desktop": 25,
+    "desktop": 26,
+    "poe2": 27,
+    "wow_profile": 20,
+    "diagnostics": 9,
     "observe": 9,
     "semantic_stdio": 12,
 }
@@ -73,7 +76,7 @@ def test_manifest_build_is_deterministic() -> None:
 
 def test_compact_profiles_are_captured_in_compatibility_manifest() -> None:
     manifest = build_manifest()
-    for mode in ("desktop", "observe"):
+    for mode in ("desktop", "observe", "poe2", "wow_profile", "diagnostics"):
         assert len(manifest["exposure_modes"][mode]) == _EXPECTED_MODE_COUNTS[mode]
 
 

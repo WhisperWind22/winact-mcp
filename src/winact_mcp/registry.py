@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from .extensions import (
     BUILTIN_EXTENSIONS,
+    COMPACT_PROFILES,
     TOOL_PROFILES,
     ExtensionGate,
 )
@@ -50,6 +51,24 @@ _DESKTOP_TOOLS = _OBSERVE_TOOLS | frozenset({
     "batch", "sleep", "launch_app", "window_activate", "window_close",
     "window_restore", "window_minimize",
 })
+_GAME_TOOLS = frozenset({
+    "server_info", "window_list", "active_window", "window_activate", "input_status", "tap",
+    "control_lease_status", "control_lease_acquire", "control_lease_release", "stop_all_input",
+})
+_PROFILE_TOOLS = {
+    "observe": _OBSERVE_TOOLS,
+    "desktop": _DESKTOP_TOOLS,
+    "poe2": _GAME_TOOLS,
+    "wow": _GAME_TOOLS | {
+        "screen_info", "screenshot", "hit_test", "click", "hotkey", "scroll",
+        "mouse_move_relative",
+    },
+    "diagnostics": frozenset({
+        "server_info", "screen_info", "capture_diagnostics", "input_status",
+        "control_lease_status", "diagnostics_log_status", "diagnostics_log_tail",
+        "diagnostics_metrics",
+    }),
+}
 _TOOL_MODULE_BY_CATEGORY = {
     "capture": "winact_mcp.tools.observe",
     "clipboard": "winact_mcp.tools.clipboard",
@@ -133,10 +152,17 @@ def _extension_choices() -> dict[str, frozenset[str]]:
 
 
 _EXTENSION_CHOICES = _extension_choices()
+# A game profile is itself an opt-in. Its dependency closure is also its ceiling.
+_COMPACT_GATES = {
+    profile: _EXTENSION_CHOICES[profile] if profile in {"poe2", "wow"} else frozenset()
+    for profile in COMPACT_PROFILES
+}
 
 
-def normalize_extension_names(values: Iterable[str] | None = None) -> frozenset[str]:
-    """Resolve aliases and transitive dependencies against the built-in catalog."""
+def normalize_extension_names(
+    values: Iterable[str] | None = None, *, tool_profile: str = "full",
+) -> frozenset[str]:
+    """Resolve aliases and dependencies, including the profile's explicit opt-in."""
     enabled: set[str] = set()
     for value in values or ():
         text = str(value).strip().casefold()
@@ -145,6 +171,13 @@ def normalize_extension_names(values: Iterable[str] | None = None) -> frozenset[
         if text not in _EXTENSION_CHOICES:
             raise ValueError(f"unknown extension gate: {value}")
         enabled.update(_EXTENSION_CHOICES[text])
+    if tool_profile in _COMPACT_GATES:
+        # Keep restricted requests visible to validate_extension_mode: an invalid
+        # semantic invocation must fail rather than silently launching a server.
+        gates = _COMPACT_GATES[tool_profile]
+        if not enabled:
+            return gates
+        return gates.union(name for name in enabled if BUILTIN_EXTENSIONS[name].required_transport)
     return frozenset(enabled)
 
 
@@ -320,7 +353,7 @@ def exposed_specs(
     optional extension tools are excluded until their canonical gate is enabled.
     """
     return select_tool_specs(
-        normalize_extension_names(enabled_extensions),
+        normalize_extension_names(enabled_extensions, tool_profile=tool_profile),
         include_guarded=include_guarded, tool_profile=tool_profile,
     )
 
@@ -331,12 +364,15 @@ def select_tool_specs(
     """Apply profile and policy filters to already resolved extension names."""
     if tool_profile not in TOOL_PROFILES:
         raise ValueError(f"unknown tool profile: {tool_profile}")
-    selected = {"desktop": _DESKTOP_TOOLS, "observe": _OBSERVE_TOOLS}.get(tool_profile)
+    selected = None if tool_profile == "full" else _PROFILE_TOOLS[tool_profile]
+    gates = _COMPACT_GATES.get(tool_profile)
+    if gates is None:
+        gates = frozenset(name for name in enabled if BUILTIN_EXTENSIONS[name].profile == tool_profile)
     result: list[ToolSpec] = []
     for spec in ALL_TOOL_SPECS:
         gate = spec.extension_gate
         if gate is not None:
-            if gate not in enabled or BUILTIN_EXTENSIONS[gate].profile != tool_profile:
+            if gate not in gates:
                 continue
         elif selected is not None and spec.name not in selected:
             continue

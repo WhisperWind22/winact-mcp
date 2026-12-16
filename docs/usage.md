@@ -15,22 +15,56 @@ external TOML path. The
 paths; adapt it to the client and installed executable. Actual Windows client
 acceptance remains in the [validation plan](windows-validation-plan.md).
 
-`full` preserves the existing 51-tool default. `desktop` contains 25 existing
-observation, window, input, control and batch tools. `observe` exposes only
+`full` preserves the existing 51-tool default and flat arguments. Use it
+with extensions when you need multiple games or a text-only client.
+`desktop` contains 25 existing observation, window, input, control and batch
+tools plus `tool_help`. `observe` exposes only
 `server_info`, `screen_info`, `screenshot`, `uia_snapshot`, `window_list`,
 `active_window`, `hit_test`, `input_status` and `control_lease_status`.
 Tool selection also restricts batch dispatch. Profiles do not grant permissions
 or make a read/screenshot private from the client.
 
-The production CLI's `full`/`desktop` processes reserve desktop ownership for
-their lifetime; stop an existing controlling server before starting another.
-`observe` does not acquire this reservation. This gate coordinates cooperating
+The production CLI's `full`, `desktop`, `wow` and `poe2` processes reserve desktop
+ownership for their lifetime; stop an existing controlling server before starting
+another. `observe` and `diagnostics` do not reserve control. This gate coordinates cooperating
 CLI servers; it does not prevent manual input, unrelated software or arbitrary
 embedded runtimes from acting. Per-action control leases are still required.
 
 `--doctor` prints a bounded prerequisite report; `--doctor --json` produces JSON.
 It checks installation/configuration without composing GUI backends or proving
 that capture, UIA, input, ownership or cleanup works on the current desktop.
+
+## Compact profiles
+
+Choose one profile at startup. `--tool-profile poe2` selects the checked,
+inventory and PoE 2 tools plus focus, lease, cleanup and tap controls (27 tools).
+`--tool-profile wow` selects WoW and basic controls (20).
+`--tool-profile diagnostics` exposes nine read-only status and diagnostic tools,
+not bundle export or input. These profiles and `desktop` include `tool_help`.
+Game profiles opt into that game only. Additional extension flags cannot widen
+a compact profile. They do not enable input or change policy.
+
+Use a client that reads `structuredContent`: results keep `tool`, `status`,
+`data` and applicable `error` or `image` metadata without a duplicate text
+block. Image blocks are still returned for observations and requested or
+necessary evidence. A non-error protocol response need not mean an action
+succeeded. Check delivery, verification, owner and cleanup before proceeding.
+
+Call `tool_help` with `{"name":"inspect_many"}` for that tool's full schema,
+defaults and option example. Normally send just `frame_id`, `points`, `guard`
+and `control_lease_token`. To also request images, add
+`"options":{"capture_tooltips":true,"columns":2}`. Optional settings listed
+inside `options` are not accepted at the top level. Never put targets, guards
+or lease tokens in `options`. The same rule applies inside desktop batch steps.
+For persistent inspection defaults see [configuration](configuration.md).
+
+In compact PoE 2, `inspect_many` returns summaries. Use `operation_results`
+with the original `frame_id` and same active `control_lease_token` for full
+parsed rows and the action receipt. Follow `next_offset` for pages of five.
+`inspect_item` keeps properties in its initial result; the same lookup returns
+its detailed receipt. Only the last inspection or scan is retained for up to
+60 seconds on that server. No lookup resends Ctrl+C. An unverified item
+never gains a raw text reference.
 
 ## Semantic UIA observation
 

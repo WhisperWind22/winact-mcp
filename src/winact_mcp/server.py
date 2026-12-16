@@ -15,7 +15,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import __version__
 from .config.settings import host_is_allowed, is_loopback_host, origin_is_allowed
 from .diagnostics.events import ActionEventLog
-from .extensions import EXTENSION_COMPATIBILITY_METADATA, NATIVE_BEHAVIOR_NAMES, validate_extension_mode
+from .extensions import COMPACT_PROFILES, EXTENSION_COMPATIBILITY_METADATA, NATIVE_BEHAVIOR_NAMES, validate_extension_mode
 from .registry import ToolSpec, normalize_extension_names, select_tool_specs
 from .schemas import ToolResultEnvelope
 from .state.input_state import HeldInputRegistry, InputBackend
@@ -268,7 +268,10 @@ def register_tool_specs(
     claim full implementation. Tests and future modules may opt into explicit
     contract stubs with ``register_missing=True``.
     """
+    from .compact import CompactMCP, compact_handler
+
     available_handlers = handlers or {}
+    compact = isinstance(app, CompactMCP)
     registered: list[str] = []
     for spec in specs:
         handler = available_handlers.get(spec.name)
@@ -283,6 +286,8 @@ def register_tool_specs(
         if event_log is not None:
             handler = event_log.wrap(spec.name, handler)
         handler = document_handler(spec.name, handler)
+        if compact:
+            handler = compact_handler(handler)
         meta = {
             "winact_mcp": {
                 "category": spec.category,
@@ -301,6 +306,9 @@ def register_tool_specs(
             structured_output=True,
         )(handler)
         registered.append(spec.name)
+    if isinstance(app, CompactMCP):
+        app.register_help()
+        registered.append("tool_help")
     return tuple(registered)
 
 
@@ -317,7 +325,8 @@ def create_app(
     from mcp.server.fastmcp import FastMCP
 
     cfg = config or AppConfig()
-    enabled_extensions = normalize_extension_names(cfg.enabled_extensions)
+    enabled_extensions = normalize_extension_names(cfg.enabled_extensions, tool_profile=cfg.tool_profile)
+    compact = cfg.tool_profile in COMPACT_PROFILES
     validate_extension_mode(enabled_extensions, transport=cfg.transport, tool_profile=cfg.tool_profile)
     if not is_loopback_host(cfg.host):
         raise ValueError("remote_http_mode_unsupported_without_auth_tls")
@@ -331,11 +340,29 @@ def create_app(
         tool_profile=cfg.tool_profile,
     )
     if handlers is None:
-        available_handlers = collect_tool_handlers(context=tool_context, specs=selected_specs)
+        available_handlers = collect_tool_handlers(context=tool_context, specs=selected_specs, compact=compact)
     else:
         available_handlers = {
             spec.name: handlers[spec.name] for spec in selected_specs if spec.name in handlers
         }
+    app_options: dict[str, Any] = dict(
+        name="winact-mcp",
+        instructions=(
+            "Public WinAct server. Tool annotations are advisory only; "
+            "policy metadata and runtime hooks enforce authorization."
+        ),
+        host=cfg.host, port=int(cfg.port), streamable_http_path="/mcp",
+        json_response=True, stateless_http=True,
+    )
+    app: FastMCP
+    prepare = None
+    if compact:
+        from .compact import CompactMCP
+
+        app = CompactMCP(config=tool_context.config, **app_options)
+        prepare = app.arguments
+    else:
+        app = FastMCP(**app_options)
     if "batch" in available_handlers:
         from .tools.automation import batch, bind_batch_dispatch
 
@@ -349,7 +376,7 @@ def create_app(
                 for name, handler in available_handlers.items()
                 if name not in {"batch", "hover_scan", "inspect_many", "operation_results", "operation_cancel"}
             }
-            available_handlers["batch"] = bind_batch_dispatch(tool_context, child_handlers)
+            available_handlers["batch"] = bind_batch_dispatch(tool_context, child_handlers, prepare=prepare)
     input_registry_candidate = tool_context.backends.get(
         "input_registry"
     ) or tool_context.backends.get("held_inputs")
@@ -390,18 +417,6 @@ def create_app(
     # Action builders can obtain this coordinator before delivery without any
     # action payload being retained at the server/transport boundary.
     tool_context.backends["disconnect_recovery"] = disconnect_coordinator
-    app = FastMCP(
-        name="winact-mcp",
-        instructions=(
-            "Public WinAct server. Tool annotations are advisory only; "
-            "policy metadata and runtime hooks enforce authorization."
-        ),
-        host=cfg.host,
-        port=int(cfg.port),
-        streamable_http_path="/mcp",
-        json_response=True,
-        stateless_http=True,
-    )
     original_streamable_http_app = app.streamable_http_app
     original_sse_app = app.sse_app
 

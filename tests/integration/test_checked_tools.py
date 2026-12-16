@@ -32,6 +32,7 @@ ITEM = "Item Class: Boots\nRarity: Rare\nQuiet Pace\nLaced Boots\n--------\nRequ
 
 class Desktop:
     name = "mss"
+    tool_profile = "full"
 
     def __init__(self):
         self.pixels = np.zeros((24, 40, 3), dtype=np.uint8)
@@ -67,7 +68,8 @@ class Desktop:
             "input": self, "input_registry": registry, "control_lease": self.lease, "clipboard": self,
             "display_topology": topology, "action_engine": engine, "sleep": self.sleep,
         })
-        return create_app(AppConfig(port=port, enabled_extensions=frozenset({extension})), context=context)
+        return create_app(AppConfig(port=port, enabled_extensions=frozenset({extension}),
+                                    tool_profile=self.tool_profile), context=context)
 
     def active_window(self):
         return self.window
@@ -268,6 +270,77 @@ def test_identical_copies_are_fresh_but_empty_foreign_or_invalid_never_leak():
                 assert result["data"]["item"]["required_level"] == 32
                 assert result["data"]["item"]["item_level"] == 68
         assert desktop.events == [("ctrl", "c")] * 5
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("owner_verified", [True, False])
+def test_compact_scan_keeps_trust_and_pages_full_items_without_replay(owner_verified):
+    desktop = Desktop()
+    desktop.tool_profile = "poe2"
+    desktop.response = "normal" if owner_verified else "ownerless"
+    desktop.copy = ITEM + "\nArmour: 80"
+
+    async def scenario(observe, call):
+        args = dict(frame_id=(await observe())["frame_id"], control_lease_token=desktop.token)
+        result, blocks = await call("inspect_many", points=[dict(id="boots", x=6, y=10)], **args)
+        data = result["data"]
+        row, = data["results"]
+        assert data["input_sent"] and data["effect_verified"] is owner_verified
+        assert row["status"] == ("ok" if owner_verified else "owner_unverified")
+        assert row["owner_verified"] is owner_verified
+        assert row["item"]["name"] == "Quiet Pace" and row["item"]["required_level"] == 32
+        assert "Armour" not in str(result) and "fingerprint" not in row
+        assert not any(b.type == "image" for b in blocks)
+        page, _ = await call("operation_results", **args)
+        detail, = page["data"]["results"]
+        assert detail["item"]["properties"] == ["Armour: 80"]
+        assert detail["owner_verified"] is owner_verified
+        assert page["data"]["action_receipt"]["status"] == "COMPLETED"
+        text, _ = await call("operation_results", ref="text:boots", **args)
+        if owner_verified:
+            assert row["text_ref"] == "text:boots" and text["data"]["text"] == desktop.copy
+        else:
+            assert "text_ref" not in row and "text_ref" not in detail
+            assert text["error"] == "unknown_reference"
+        token = desktop.lease.acquire(owner="other", ttl_ms=30000, force=True)["lease"]["token"]
+        denied, _ = await call("operation_results", frame_id=args["frame_id"], control_lease_token=token)
+        assert denied["error"] == "scan_not_available"
+        assert desktop.events == [("ctrl", "c")]
+
+    run(desktop, scenario, "poe2")
+
+
+def test_compact_single_retains_parsed_properties_and_expiring_receipt_only(monkeypatch):
+    from types import SimpleNamespace
+    from winact_mcp.state import scan_results
+
+    desktop = Desktop()
+    desktop.tool_profile = "poe2"
+    desktop.response = "ownerless"
+    desktop.copy = ITEM + "\nArmour: 80"
+    now = 0
+    monkeypatch.setattr(scan_results, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def scenario(observe, call):
+        nonlocal now
+        args = dict(frame_id=(await observe())["frame_id"], control_lease_token=desktop.token)
+        result, _ = await call("inspect_item", x=6, y=10, **args)
+        data = result["data"]
+        assert data["item"]["properties"] == ["Armour: 80"]
+        assert data["fresh"] and not data["effect_verified"] and not data["owner_verified"]
+        assert data["text_status"] == "owner_unverified" and "text_ref" not in data
+        details, _ = await call("operation_results", **args)
+        assert details["data"]["operation_id"] == data["operation_id"]
+        assert details["data"]["item"] == data["item"]
+        assert "cadence" in details["data"]["action_receipt"]
+        assert not details["data"]["owner_verified"]
+        blocked, _ = await call("operation_results", ref="text:item", **args)
+        assert blocked["error"] == "unknown_reference"
+        now = 61
+        expired, _ = await call("operation_results", **args)
+        assert expired["error"] == "scan_not_available" and "Armour" not in str(expired)
+        assert desktop.events == [("ctrl", "c")]
+
     run(desktop, scenario, "poe2")
 
 

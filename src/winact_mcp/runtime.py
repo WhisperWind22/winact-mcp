@@ -79,6 +79,30 @@ def _truthy(value: Any, default: bool = False) -> bool:
     return str(value).strip().casefold() in _TRUE_VALUES
 
 
+def _compact_defaults(value: Any) -> dict[str, dict[str, Any]]:
+    # Only benign inspection settings. Never let a file synthesize a lease,
+    # target, force flag or other action argument.
+    allowed = {
+        "inspect_item": {"timeout_ms", "allow_ownerless"},
+        "inspect_many": {"timeout_ms", "delay_ms", "columns", "capture_tooltips", "allow_ownerless"},
+        "hover_scan": {"timeout_ms", "delay_ms", "columns"},
+    }
+    limits = {"timeout_ms": (0, 5000), "delay_ms": (0, 1500), "columns": (1, 5)}
+    if not isinstance(value, dict) or value.keys() - allowed.keys():
+        raise ValueError("compact_tool_invalid")
+    for tool, options in value.items():
+        if not isinstance(options, dict) or options.keys() - allowed[tool]:
+            raise ValueError("compact_option_invalid")
+        for name, setting in options.items():
+            if name in limits:
+                low, high = limits[name]
+                if type(setting) is not int or not low <= setting <= high:
+                    raise ValueError("compact_range_invalid")
+            elif not isinstance(setting, bool):
+                raise ValueError("compact_boolean_invalid")
+    return value
+
+
 def _section(values: Mapping[str, Any], name: str) -> Mapping[str, Any]:
     section = values.get(name)
     return section if isinstance(section, Mapping) else {}
@@ -278,6 +302,7 @@ class RuntimeConfig:
     external_providers: tuple[ExternalProviderSettings, ...] = ()
     platform_name: str | None = None
     poe2_require_clipboard_owner: bool = False
+    compact: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def from_sources(
@@ -392,6 +417,7 @@ class RuntimeConfig:
             ),
             native=dict(_section(file_values, "native")),
             poe2_require_clipboard_owner=poe2.get("require_clipboard_owner", False),
+            compact=_compact_defaults(file_values.get("compact", {})),
             external_providers=parse_external_provider_allowlist(
                 providers.get("allowlist")
             ),
@@ -431,6 +457,8 @@ class RuntimeConfig:
             "destructive_policy": self.destructive_policy,
             "enable_uac_broker": self.uac_broker_enabled,
         }
+        if self.compact:
+            config["compact"] = self.compact
         if self.poe2_require_clipboard_owner:
             config["poe2_require_clipboard_owner"] = True
         if self.allowed_file_roots:

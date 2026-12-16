@@ -15,7 +15,9 @@ param(
     [switch]$ValidateOnly,
     [switch]$StageOnly,
     [string]$RollbackBackup,
-    [string[]]$Extensions = @()
+    [string[]]$Extensions = @(),
+    [ValidateSet('full','desktop','observe','poe2','wow','diagnostics')]
+    [string]$ToolProfile = 'full'
 )
 $ErrorActionPreference = 'Stop'
 $stateRoot = Join-Path $env:ProgramData 'WinAct'
@@ -31,6 +33,15 @@ function Get-DesktopExtensionArguments([string[]]$Names, [string]$BuildStamp) {
     if ($EnableChecked) { $requested += 'checked' }
     if ($EnableInventory) { $requested += 'inventory' }
     if ($EnablePoe2) { $requested += 'poe2' }
+    if ($ToolProfile -and $ToolProfile -ne 'full') {
+        if ($requested.Count -or $Names.Count) { throw 'Select a profile or full-mode extensions, not both' }
+        $profileName = $ToolProfile.ToLowerInvariant()
+        $build = Get-Content -LiteralPath $BuildStamp -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($build.tool_profiles -isnot [array] -or $build.tool_profiles -cnotcontains $profileName) {
+            throw 'Unsupported tool profile for this bundle'
+        }
+        return " --tool-profile $profileName"
+    }
     if ($Names.Count -gt 0) {
         if ($Names.Count -gt 32) { throw 'Too many desktop extensions' }
         $build = Get-Content -LiteralPath $BuildStamp -Raw -Encoding UTF8 | ConvertFrom-Json

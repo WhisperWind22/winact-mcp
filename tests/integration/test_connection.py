@@ -1,5 +1,6 @@
 """Loopback-only connection diagnostics; no desktop runtime or real input."""
 
+import asyncio
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
 import json
@@ -7,11 +8,13 @@ import logging
 import socket
 from threading import Thread
 
+from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 import pytest
 
 from winact_mcp import __version__, cli, connection
 from winact_mcp.backends import desktop_security
+from winact_mcp.server import AppConfig, create_app
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.observe import server_info
 
@@ -131,6 +134,28 @@ def test_check_uses_one_read_only_tool_and_lists_all_pages(endpoint, capsys, cap
     assert calls[2][2] == {"name": "server_info", "arguments": {}}
 
 
+@pytest.mark.parametrize("profile", ["desktop", "poe2", "wow", "diagnostics"])
+def test_probe_identifies_live_compact_surfaces_and_item_metadata(profile):
+    async def scenario():
+        app = create_app(AppConfig(tool_profile=profile))
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as session:
+            await session.initialize()
+            info = await connection._server_info(session)
+            assert info["winact_version"] == __version__
+            report = await connection._list_tools(session)
+            assert report["tool_profile"] == profile
+            assert "tool_help" in report["known_tools"]
+            assert report["inventory_item_layout"] == ("split" if profile == "poe2" else "not_advertised")
+            return set(report["known_tools"])
+
+    names = asyncio.run(scenario())
+    if profile == "poe2":
+        assert connection._tool_profile(names - {"inspect_item"}) == "unavailable"
+        assert connection._tool_profile(names | {"wow_drag_drop"}) == "unavailable"
+    if profile == "desktop":
+        assert connection._tool_profile(names - {"tool_help"}) == "desktop"
+
+
 def test_text_report_does_not_guess_a_missing_sdk_or_build(endpoint, capsys):
     args, responses, _ = endpoint
     data = responses["tools/call"]["structuredContent"]["data"]
@@ -190,7 +215,7 @@ def test_closed_listener_is_not_an_initialization_failure(capsys, monkeypatch):
 @pytest.mark.parametrize("invalid", [
     ["--host", "private_marker"], ["--host", "127.0.0.1@private_marker"], ["--port", "0"],
     ["--port", "65536"], ["--config", "private_marker"], ["--serve"], ["--doctor"],
-    ["--transport", "sse"], ["--extension", "native"],
+    ["--transport", "sse"], ["--extension", "native"], ["--tool-profile", "diagnostics"],
 ])
 def test_connection_rejects_non_loopback_or_server_options(invalid, capsys):
     with pytest.raises(SystemExit) as failure:

@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from winact_mcp.extensions import DESKTOP_INSTALL_EXTENSIONS
+from winact_mcp.extensions import DESKTOP_INSTALL_EXTENSIONS, TOOL_PROFILES
 
 
 def test_desktop_extension_arguments_are_bounded_and_bundle_checked(tmp_path):
@@ -19,7 +19,8 @@ def test_desktop_extension_arguments_are_bounded_and_bundle_checked(tmp_path):
         pytest.skip("PowerShell unavailable")
     installer = Path(__file__).resolve().parents[2] / "scripts/install_windows_desktop.ps1"
     stamp = tmp_path / "deployment-build.json"
-    stamp.write_text(json.dumps({"desktop_extensions": DESKTOP_INSTALL_EXTENSIONS}), encoding="utf-8")
+    stamp.write_text(json.dumps({"desktop_extensions": DESKTOP_INSTALL_EXTENSIONS,
+                                 "tool_profiles": TOOL_PROFILES}), encoding="utf-8")
     source = r"""
 $ErrorActionPreference='Stop'
 $tokens=$null;$errors=$null
@@ -36,6 +37,15 @@ foreach($name in @('semantic','game','unknown','wow --uac-worker','wow"', "wow`n
     try {Get-DesktopExtensionArguments @($name) $stamp} catch {$failed=$true}
     if(-not $failed){throw 'unsupported name accepted'}
 }
+$ToolProfile='poe2'
+$failed=$false
+try {Get-DesktopExtensionArguments @() $stamp} catch {$failed=$true}
+if(-not $failed){throw 'unexpected extension and profile mix'}
+$EnableWow=$false
+foreach($ToolProfile in @('poe2','desktop','diagnostics','wow','observe')){
+    if((Get-DesktopExtensionArguments @() $stamp) -cne " --tool-profile $ToolProfile"){throw 'wrong profile'}
+}
+$ToolProfile='full'
 # Even a malformed bundle catalog must not permit multiple command-line arguments.
 '{"desktop_extensions":["wow --uac-worker"]}' | Set-Content -LiteralPath $stamp -Encoding UTF8
 $failed=$false

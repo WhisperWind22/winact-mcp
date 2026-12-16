@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
 
-TOOL_PROFILES = ("full", "desktop", "observe")
+TOOL_PROFILES = ("full", "desktop", "observe", "poe2", "wow", "diagnostics")
+COMPACT_PROFILES = frozenset(TOOL_PROFILES) - {"full", "observe"}
 ExtensionGate = Literal["wow", "ufo", "native", "semantic", "checked", "inventory", "poe2"]
 
 
@@ -70,7 +71,7 @@ class BuiltinExtension:
 
 _FRAME_POLICY = AddedToolPolicy(
     handler_module="winact_mcp.tools.checked",
-    default_exposure="opt-in full only",
+    default_exposure="opt-in full or poe2 profile",
     security_gate="explicit opt-in; foreground window; input requires lease and single-use frame",
     compatibility_status="additive frame-bound operations",
     requires="Windows region capture",
@@ -79,7 +80,7 @@ _FRAME_POLICY = AddedToolPolicy(
 
 def _offline(module: str) -> AddedToolPolicy:
     return AddedToolPolicy(
-        handler_module=module, default_exposure="opt-in full only",
+        handler_module=module, default_exposure="opt-in full or poe2 profile",
         security_gate="caller-supplied evidence only; no desktop access or input",
         compatibility_status="additive offline analysis", requires="no optional backend",
     )
@@ -180,6 +181,7 @@ def validate_extension_mode(enabled: frozenset[str], *, transport: str, tool_pro
 __all__ = [
     "BUILTIN_EXTENSIONS",
     "CANONICAL_EXTENSION_NAMES",
+    "COMPACT_PROFILES",
     "DESKTOP_INSTALL_EXTENSIONS",
     "EXTENSION_ALIASES",
     "EXTENSION_COMPATIBILITY_METADATA",

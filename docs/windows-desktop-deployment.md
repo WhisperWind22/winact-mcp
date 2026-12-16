@@ -43,6 +43,11 @@ external private TOML configuration:
 & scripts/install_windows_desktop.ps1 -DistRoot <BUILD_OUTPUT>/dist/WinAct -ConfigPath <PRIVATE_TOML> -ProductVersion 0.1.1 -SourceCommit <FULL_COMMIT> -SourceSha256 <PACKAGE_SOURCE_SHA256> -SigningThumbprint <EXISTING_CERTIFICATE_THUMBPRINT> -EnableWow
 ```
 
+Use `-ToolProfile poe2`, `wow`, `desktop` or `diagnostics` for a
+[compact profile](usage.md#compact-profiles), or `observe` for observation
+only. Both listeners use the selected profile. Do not combine a non-full
+profile with extension switches. Older bundles require the default `full` mode.
+
 Pass `-EnableChecked` for [window observations and checked clicks](usage.md#checked-operations).
 Use `-EnableInventory` for shared grid transfers (includes checked operations)
 or `-EnablePoe2` for transfers and item inspection. `-EnableWow` is independent;
@@ -69,7 +74,7 @@ be available before startup. A transport failure shuts down its sibling and
 releases held input. Startup errors are logged in the protected ProgramData
 `WinAct/logs/server.log` with bounded rotation for the installed launcher
 described above. Normal shutdown attempts tracked-input cleanup; abrupt process
-termination does not run the Python cleanup sweep. Full/desktop CLI instances
+termination does not run the Python cleanup sweep. Full, desktop and game CLI instances
 reserve control before composing backends, so a separately launched controlling
 stdio or HTTP server on the same desktop must stop before this launcher starts.
 

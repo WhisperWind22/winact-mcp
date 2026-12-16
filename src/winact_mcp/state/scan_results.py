@@ -25,6 +25,7 @@ class Scan:
     running: bool = True
     expires: float = 0
     image_bytes: int = 0
+    details: dict[str, Any] | None = None
 
     def progress(self) -> dict[str, Any]:
         return {"frame_id": self.frame_id, "tool": self.tool, "requested": self.total,

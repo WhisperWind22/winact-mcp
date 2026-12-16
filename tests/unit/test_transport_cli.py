@@ -43,9 +43,12 @@ def test_doctor_does_not_import_runtime_composition_or_claim_desktop(monkeypatch
 
 
 @pytest.mark.parametrize("transport", ["streamable-http", "sse", "stdio", "dual"])
-@pytest.mark.parametrize("profile", ["full", "desktop", "observe"])
+@pytest.mark.parametrize(("profile", "gates"), [
+    ("full", set()), ("desktop", set()), ("observe", set()), ("diagnostics", set()),
+    ("poe2", {"poe2", "inventory", "checked"}), ("wow", {"wow"}),
+])
 def test_profile_forwarded_and_cli_owns_entire_lifetime(
-    monkeypatch, transport, profile
+    monkeypatch, transport, profile, gates
 ):
     from winact_mcp import cli, deployment, runtime, server
     from winact_mcp.backends import desktop_owner
@@ -71,10 +74,12 @@ def test_profile_forwarded_and_cli_owns_entire_lifetime(
 
     def create(config, *, context):
         assert config.transport == transport and config.tool_profile == profile
+        assert config.enabled_extensions == gates
         return Mock(run=lambda transport: events.append("serve"))
 
-    async def serve(context, *, tool_profile, **kwargs):
+    async def serve(context, *, tool_profile, enabled_extensions, **kwargs):
         assert tool_profile == profile
+        assert enabled_extensions == gates
         events.append("serve")
         deployment._close_context(context)
 
@@ -95,8 +100,20 @@ def test_profile_forwarded_and_cli_owns_entire_lifetime(
     assert cli.main(arguments + ["--tool-profile", profile]) == 0
     expected = ["build", "serve", "close"]
     assert events == (
-        expected if profile == "observe" else ["acquire", *expected, "release"]
+        expected if profile in {"observe", "diagnostics"} else ["acquire", *expected, "release"]
     )
+
+
+@pytest.mark.parametrize("extension", ["semantic", "unknown"])
+def test_compact_profile_dual_rejects_invalid_gates_before_composition(monkeypatch, capsys, extension):
+    from winact_mcp import cli, runtime
+
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setattr(runtime, "windows_runtime_status", lambda: SimpleNamespace(available=True))
+    monkeypatch.setattr(runtime, "build_tool_context", Mock(side_effect=AssertionError))
+    assert cli.main(["--serve-dual", "--tool-profile", "poe2", "--extension", extension]) == 2
+    error = capsys.readouterr().err
+    assert ("semantic_requires_stdio_observe" if extension == "semantic" else "unknown extension") in error
 
 
 def test_busy_desktop_returns_data_free_startup_error_before_composition(
