@@ -487,7 +487,7 @@ def test_direct_ownerless_preview_without_a_second_revision_has_no_raw_text():
 
 @pytest.mark.parametrize("single", [False, True])
 @pytest.mark.parametrize("change", ["none", "copy", "revision", "ocr", "position", "focus", "foreign"])
-def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(monkeypatch, single, change):
+def test_ownerless_confirmation_uses_stable_card_or_two_fresh_copies(monkeypatch, single, change):
     from winact_mcp.core import item_evidence
 
     desktop = Desktop()
@@ -515,6 +515,8 @@ def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(mon
 
     def recognize(pixels, russian):
         assert pixels.shape[:2] == (11, 12) and not russian
+        if change not in {"none", "ocr"}:
+            return ""  # No OCR evidence: validate a second revision instead.
         armour = 81 if change == "ocr" else 80
         return f"Quiet Pace\nLaced Boots\nRequires: Level 32\nArmour: {armour}"
 
@@ -530,7 +532,7 @@ def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(mon
             result, _ = await call("inspect_many", frame_id=key, points=[dict(id="a", x=6, y=10)],
                                    delay_ms=0, timeout_ms=100)
         data = result["data"]
-        assert desktop.events == [("ctrl", "c")] * (1 if change == "ocr" else 2)
+        assert desktop.events == [("ctrl", "c")] * (1 if change in {"none", "ocr"} else 2)
         assert data["effect_verified"] is (change == "none")
         if not single and change == "none":
             assert desktop.cursor == (-38, 2)

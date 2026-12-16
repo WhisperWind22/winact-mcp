@@ -187,19 +187,27 @@ class ScanGuard:
             bounds = find_tooltip(self._baseline, current, second, point)
             if bounds is None or not _item_panel(bounds.crop(self._baseline), bounds.crop(second)):
                 raise FrameRefusal("guard_changed")
-            visible = tuple(box for box in self.controls if not box.overlaps(bounds))
+            # The continuous title stroke stops just inside the rounded
+            # corners. Mask the narrow side trim only for occlusion checks;
+            # keep OCR and stability on the detected crop, and require the
+            # original unmasked controls again after moving away.
+            margin = round(5 * frame.window.bounds.height / 1440)
+            left = max(0, bounds.left - margin)
+            right = min(frame.region.width, bounds.left + bounds.width + margin)
+            self._cover = bounds.model_copy(update={"left": left, "width": right - left})
+            visible = tuple(box for box in self.controls if not box.overlaps(self._cover))
             patch = frame.patch(*point)
             witnesses = [box for box in visible if not box.overlaps(patch) and _textured(box.crop(frame.pixels))]
             if not any(not a.overlaps(b) for a, b in combinations(witnesses, 2)):
                 raise FrameRefusal("guard_changed")
-            if not all(_visible_match(box, bounds, frame.pixels, current) for box in self.controls):
+            if not all(_visible_match(box, self._cover, frame.pixels, current) for box in self.controls):
                 raise FrameRefusal("guard_changed")
             self._visible = visible
             self._card = bounds, bounds.crop(second)
             current = second
         bounds, image = self._card
         if (not _same_card(image, bounds.crop(current))
-                or not all(_visible_match(box, bounds, frame.pixels, current) for box in self.controls)):
+                or not all(_visible_match(box, self._cover, frame.pixels, current) for box in self.controls)):
             raise FrameRefusal("guard_changed")
         return current
 

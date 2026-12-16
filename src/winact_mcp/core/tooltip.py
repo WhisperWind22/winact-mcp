@@ -105,7 +105,8 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             # Exclude bright scenery between that border and the title.
             if (image[top + 6:top + 25, left:right].max(axis=2) > 95).mean() > 0.35:
                 continue
-            if top and (image[top - 1, left:right].max(axis=1) > 80).mean() > 0.85:
+            if (top and (image[top - 1, left:right].max(axis=1) > 80).mean() > 0.85
+                    and (new[top - 1, left:right].mean() > 0.1 or new[top, left:right].mean() < 0.75)):
                 continue
             header = new[top:top + 64, left:right]
             # A second item often reuses the entire title bar. Its name and
@@ -143,7 +144,7 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             # An unchanged tab underline can borrow a new panel's footer.
             # A new full-width stroke through the title is the actual rim.
             if header[0].mean() < 0.1 and (
-                (header[8:] & (value[8:64] > 80)).mean(axis=1) > 0.85
+                (header[1:] & (value[1:64] > 80)).mean(axis=1) > 0.75
             ).any():
                 continue
             box = Rectangle(left=left + x0, top=top + y0, width=width, height=h)
@@ -218,7 +219,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
                 and abs(left - result.left) <= 8 and abs(right - result.left - result.width) <= 8):
             continue
         # Small hotkey badges beside the pointer are not competing cards.
-        if decorated and w < 128 and h < 48:
+        if decorated and w < 128 and h < 64:
             continue
         if new[t:b, x1:r].mean() < 0.7 or unstable[t:b, x1:r].mean() > 0.01:
             continue

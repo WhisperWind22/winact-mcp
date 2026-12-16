@@ -109,9 +109,10 @@ def test_grid_stroke_above_rounded_panel_is_not_a_second_header():
     )
 
 
-def test_unchanged_tab_underline_above_card_does_not_borrow_its_footer():
+@pytest.mark.parametrize("line", [30, 54])
+def test_unchanged_tab_underline_above_card_does_not_borrow_its_footer(line):
     before = np.full((360, 480, 3), 60, dtype=np.uint8)
-    before[30, 90:230] = 210
+    before[line, 35:310] = 210
     after = before.copy()
     after[55:220, 48:296] = 5
     after[55, 48:296] = 210

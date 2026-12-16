@@ -129,15 +129,13 @@ def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
             verdict != "match" or image is not None and _same_card(image[1], image[0].crop(pixels))
         )
 
-    if not stable():
-        return "item_position_changed"
-    op.frame = replace(op.frame, cursor=op.frame.screen(point))
+    if verdict == "match":
+        return "tooltip_confirmed" if stable() else "item_position_changed"
+    # The repeat revalidates the hovered patch just before its hotkey.
     try:
         repeated, _ = copy_at(op, point, guard, allow_ownerless=True, expected_hover=hovered)
     except FrameRefusal as exc:
         code = str(exc)
-        if code == "clipboard_busy" and verdict == "match" and stable():
-            return "tooltip_confirmed"
         if code in _LOCAL_FAILURES or code in {"clipboard_owner_unavailable", "item_position_changed"}:
             return code
         raise
@@ -145,7 +143,7 @@ def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
         return "copy_mismatch"
     if not stable():
         return "item_position_changed"
-    return "tooltip_confirmed" if verdict == "match" else "repeat_copy_confirmed"
+    return "repeat_copy_confirmed"
 
 
 def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ownerless: bool,
