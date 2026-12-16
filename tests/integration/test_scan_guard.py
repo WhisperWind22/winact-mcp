@@ -11,6 +11,19 @@ POINT = {"x": 49, "y": 217}
 CONTROL = rect(186, 34, 14, 4)
 
 
+def test_park_waits_for_fading_letters_but_not_moving_scenery():
+    from winact_mcp.core.scan_guard import _card_present
+
+    world = np.full((120, 240, 3), 65, dtype=np.uint8)
+    card = np.full_like(world, 8)
+    card[10:100:5, 32:200:3] = 180
+    fading = card.copy()
+    fading[10:100:5, 32:200:3] = 145
+    assert _card_present(world, card, fading)
+    changed_world = np.full_like(world, 85)
+    assert not _card_present(world, card, changed_world)
+
+
 class Stash(Desktop):
     def __init__(self, change="none"):
         super().__init__()

@@ -255,7 +255,15 @@ def _card_present(original: Any, card: Any, current: Any) -> bool:
     if same_pixels(original, current):
         return False
     glyphs = (card.max(axis=2) > 90) & _changed(original, card, 16)
-    return bool((glyphs & _changed(original, current, 6)).sum() > glyphs.sum() // 3)
+    # A side card may cover mostly animated scenery. Difference from the
+    # original alone is not evidence the letters survived parking. Require
+    # the strokes to remain bright and close to their observed colour.
+    remaining = glyphs & _changed(original, current, 6)
+    threshold = glyphs.sum() // 3
+    if remaining.sum() <= threshold:
+        return False
+    lit = (current.max(axis=2) > 60) & ~_changed(card, current, 48)
+    return bool((remaining & lit).sum() > threshold)
 
 
 class ScanGuard:
