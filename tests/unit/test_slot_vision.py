@@ -138,6 +138,19 @@ def test_thin_ring_on_saturated_placement_feedback(scale, slot_only):
     assert actual == scale and confidence >= .9 and valid is False
 
 
+def test_recentered_tall_sprite_on_green_probe():
+    slot = Rectangle(left=0, top=0, width=140, height=210)
+    sprite = np.zeros((210, 140, 3), dtype=np.uint8)
+    sprite[16:190:5, 17:113] = (190, 150, 140)
+    sprite[15:182, 25:100:7] = (95, 117, 150)
+    carried = np.zeros_like(sprite)
+    carried[:-2, :-2] = sprite[2:, 2:]
+    carried[(carried == 0).all(axis=2)] = (2, 77, 4)
+    scale, score, valid = held_evidence(carried, slot, sprite)
+    assert scale == 1 and score >= .90 and valid is True
+    assert not held_evidence(carried, slot, sprite[::-1])[0]
+
+
 @pytest.mark.parametrize("length", [1, 35])
 def test_a_speck_or_ruling_is_not_a_sprite(length):
     slot = Rectangle(left=0, top=0, width=35, height=35)

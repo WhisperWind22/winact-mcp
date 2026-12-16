@@ -135,6 +135,10 @@ def _same_card(before: Any, after: Any) -> bool:
     changed = _changed(before, after, 24)
     if changed.mean() > 0.01:
         return False
+    # Rounded gold trim is translucent over the animated world. Restrict
+    # the glyph check to the interior, retaining the global change limit.
+    if min(changed.shape) >= 96:
+        changed[:, :5] = changed[:, -5:] = False
     return not (np.any(before[changed] >= 70) or np.any(after[changed] >= 70))
 
 

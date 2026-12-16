@@ -139,7 +139,23 @@ def _score(actual: Any, expected: Any) -> float:
                 _centre(clear)[:] |= np.abs(slot - tint).max(axis=2) <= 18
         return thumbnail(np.where(clear[:, :, None], 0, image))
 
-    return _correlation(foreground(actual), foreground(expected))
+    a, b = foreground(actual), foreground(expected)
+    score = _correlation(a, b)
+    if score >= .90 or min(a.shape[:2]) < 24:
+        return score
+    # The held sprite is centred separately from the stored icon. Compare
+    # the same interior at most one thumbnail pixel (two source pixels)
+    # either side. Never wrap pixels or lower the acceptance threshold.
+    core = b[1:-1, 1:-1]
+    rows, cols = core.shape[:2]
+    for y in range(3):
+        for x in range(3):
+            if x == y == 1:
+                continue
+            score = max(score, _correlation(a[y:y+rows, x:x+cols], core))
+            if score >= .90:
+                return score
+    return score
 
 
 def follow_match(actual: Any, carried: Any) -> bool:

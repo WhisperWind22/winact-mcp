@@ -99,7 +99,7 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             width = right - left
             if width > _MAX_WIDTH or max(left + x0 - point[0], point[0] - right - x0 + 1) > _MAX_GAP:
                 continue
-            if unstable[top, left:right].mean() > 0.01:
+            if unstable[top, left + 5:right - 5].mean() > 0.01:
                 continue
             # A revealed grid border above the card can share its footer.
             # Exclude bright scenery between that border and the title.
@@ -160,7 +160,10 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             if (body <= 32).mean() < 0.65 or ((body > 90).mean(axis=1) > 0.03).sum() < 8:
                 continue
             area = np.s_[top:top + h, left:right]
-            if unstable[area].mean() > 0.01 and (unstable[area] & (value[:h] >= 90)).mean() > 0.001:
+            # Through the dark body the animated world can vary by more
+            # than six levels. Distinguish that from changing lettering.
+            moving = unstable[area][:, 5:-5]
+            if moving.mean() > .01 and (moving & (value[:h, 5:-5] >= 90)).mean() > .001:
                 continue
             if new[area].mean() < 0.12 and not (
                 changed_title and _changed_lettering(body, new[top + 64:top + h, left:right])
