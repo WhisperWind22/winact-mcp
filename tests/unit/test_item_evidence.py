@@ -33,6 +33,26 @@ Requires: Level 32, 45 Dex
 _CROP = np.zeros((120, 280, 3), dtype=np.uint8)
 
 
+def test_advanced_rolls_require_the_exact_visible_sum_and_stat_label():
+    item = parse_item("""Класс: Шлемы
+Редкость: Редкий
+Каменная стена
+Шлем
+--------
+Броня: 40 (augmented)
+Требуется: Уровень 10
+{ Префикс "Крепкий" (Уровень: 1) — Здоровье }
++17(10-19) к максимуму здоровья
+{ Префикс "Прочный" (Уровень: 3) — Здоровье }
++11(10-18) к максимуму здоровья
+8(6-10)% повышение редкости""")
+    text = "Каменная стена\nШлем\nБроня:\n40\nТребуется: Уровень 10\n+28 к максимуму здоровья\n8% повышение редкости"
+    assert evidence._matches(text, item)
+    for wrong in (text.replace("+28", "+17"), text.replace("здоровья", "маны"),
+                  text.replace("8%", "9%"), text.replace("40", "41")):
+        assert not evidence._matches(wrong, item)
+
+
 def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
     monkeypatch.setattr(evidence, "_read_crop", lambda *_: _VISIBLE)
     assert evidence.tooltip_matches(_CROP, parse_item(_BOOTS))

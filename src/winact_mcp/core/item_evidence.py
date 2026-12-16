@@ -125,9 +125,39 @@ def _requirements(tokens: tuple[str, ...], remaining: dict[str, int]) -> bool:
     return True
 
 
+_ROLL = re.compile(r"(?<![\d.])(\d+)\((\d+)[-–](\d+)\)")
+_AFFIX = re.compile(r'\{\s*(?:префикс|суффикс|prefix modifier|suffix modifier)\s+"[^"]+"\s+\((?:уровень|tier):\s*\d+\).*?\}', re.I)
+
+
+def _visible_properties(lines: list[str]) -> Counter[tuple[str, ...]]:
+    # Advanced copies expose the contributing rolls separately. Only sum
+    # single integer rolls with exactly the same signed, unit-bearing wording.
+    properties: Counter[tuple[str, ...]] = Counter()
+    totals: Counter[tuple[str, str]] = Counter()
+    for raw in lines:
+        if _AFFIX.fullmatch(raw) or _SOCKETS.fullmatch(raw):
+            continue
+        line = _ANNOTATION.sub("", raw)
+        roll = _ROLL.search(line)
+        if roll:
+            prefix, suffix = line[:roll.start()], line[roll.end():]
+            value, low, high = map(int, roll.groups())
+            if not low <= value <= high:
+                raise ValueError("invalid_roll")
+            if not any(c.isdecimal() for c in prefix + suffix):
+                totals[prefix, suffix] += value
+                continue
+        properties[_tokens(line)] += 1
+    for (prefix, suffix), total in totals.items():
+        properties[_tokens(f"{prefix}{total}{suffix}")] += 1
+    return properties
+
+
 def _matches(text: str, item: dict[str, Any]) -> bool:
     from winact_mcp.extensions.poe2 import _REQUIREMENTS
 
+    # Windows OCR can put a right-aligned stat value on its own line.
+    text = re.sub(r":[ \t]*\r?\n[ \t]*(?=[+-]?\d)", ": ", text)
     lines = [_tokens(line) for line in text.splitlines() if line.strip()]
     name = _tokens(item["name"])
     base = _tokens(item["base_type"]) if item["base_type"] else ()
@@ -143,8 +173,7 @@ def _matches(text: str, item: dict[str, Any]) -> bool:
     # Sockets are graphical; item level may only appear in advanced tooltips.
     # Neither alone is evidence. Require all visible properties, not a bag of
     # unrelated numbers, and consume each OCR line at most once.
-    properties = Counter(_tokens(_ANNOTATION.sub("", line)) for line in item["properties"]
-                         if not _SOCKETS.fullmatch(line))
+    properties = _visible_properties(item["properties"])
     required = item["requirements"].copy()
     if not required and not any(
         any(t.isalpha() for t in line) and any(t[0].isdecimal() for t in line)
@@ -183,6 +212,15 @@ def tooltip_matches(pixels: Any, item: dict[str, Any]) -> bool:
             return False
         russian = bool(re.search("[а-яё]", item["rarity"], re.IGNORECASE))
         text = _read_crop(pixels, russian)
-        return bool(text) and _matches(text, item)
+        if not text or _matches(text, item):
+            return bool(text)
+        # Suppress bleed-through on translucent panels. Do not relax the
+        # matcher or guess missing digits when recognition is uncertain.
+        gray = pixels.max(axis=2)
+        np.clip(gray, 70, 155, out=gray)
+        gray -= 70
+        gray *= 3
+        enhanced = _read_crop(gray[:, :, None], russian)
+        return bool(enhanced) and _matches(enhanced, item)
     except (ImportError, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return False

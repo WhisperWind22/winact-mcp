@@ -516,7 +516,7 @@ def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(mon
         hotkey(*keys)
 
     def recognize(pixels, russian):
-        assert pixels.shape == (11, 12, 3) and not russian
+        assert pixels.shape[:2] == (11, 12) and not russian
         armour = 81 if change == "ocr" else 80
         return f"Quiet Pace\nLaced Boots\nRequires: Level 32\nArmour: {armour}"
 

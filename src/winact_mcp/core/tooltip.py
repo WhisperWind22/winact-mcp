@@ -101,6 +101,10 @@ def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
                 continue
             if unstable[top, left:right].mean() > 0.01:
                 continue
+            # A revealed grid border above the card can share its footer.
+            # Exclude bright scenery between that border and the title.
+            if (image[top + 6:top + 25, left:right].max(axis=2) > 95).mean() > 0.35:
+                continue
             if top and (image[top - 1, left:right].max(axis=1) > 80).mean() > 0.85:
                 continue
             header = new[top:top + 64, left:right]
@@ -187,6 +191,10 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
             continue
         if result and (result.left <= left and result.top <= top
                        and right <= result.left + result.width and bottom <= result.top + result.height):
+            continue
+        # Rounded corners shorten the top stroke relative to the panel body.
+        if (result and result.top == top and result.height == h
+                and abs(left - result.left) <= 8 and abs(right - result.left - result.width) <= 8):
             continue
         if new[t:b, x1:r].mean() < 0.7 or unstable[t:b, x1:r].mean() > 0.01:
             continue

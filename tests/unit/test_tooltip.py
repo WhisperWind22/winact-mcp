@@ -50,6 +50,19 @@ def test_overlapping_translucent_cards_with_decorated_header_and_dark_footer():
     assert find_tooltip(after, before, before, point) is None
 
 
+def test_grid_stroke_above_rounded_panel_is_not_a_second_header():
+    before = np.full((360, 480, 3), 60, dtype=np.uint8)
+    after = before.copy()
+    after[30:48, 30:270] = 145
+    after[50:220, 48:296] = 5
+    after[50, 52:292] = 210
+    after[60:68, 100:210:2] = 185
+    after[130:200:4, 80:260:3] = 200
+    assert find_tooltip(before, after, after, (160, 245)) == Rectangle(
+        left=52, top=50, width=240, height=170,
+    )
+
+
 def test_successive_items_share_card_position_but_not_title_and_stats():
     before = np.full((300, 460, 3), 60, dtype=np.uint8)
     box = Rectangle(left=150, top=30, width=260, height=160)
