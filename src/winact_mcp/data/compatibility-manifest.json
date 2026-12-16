@@ -7168,7 +7168,7 @@
         }
       },
       {
-        "description": "Hover and send Ctrl+C once, replacing the clipboard. A matching PID yields item. Missing ownership defaults to a tooltip image. Explicit allow_ownerless may yield an unverified candidate_item, never proof of identity.",
+        "description": "Hover and send Ctrl+C once, replacing the clipboard. Read item and check owner_verified. A fresh copy with no owner is untrusted. Strict mode requires a matching PID or returns visual evidence only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7207,8 +7207,8 @@
           },
           "properties": {
             "allow_ownerless": {
-              "default": false,
-              "description": "Direct PoE 2 calls only. Opt in to parsing a new copy with a NULL owner within one second. candidate_item is untrusted; another app could have written it. Never accepts a foreign PID.",
+              "default": true,
+              "description": "Direct PoE 2 calls accept a fresh NULL-owner copy within one second by default. Treat item as untrusted when owner_verified=false. Set false to require a matching PID. Cannot override strict server policy.",
               "title": "Allow Ownerless",
               "type": "boolean"
             },
@@ -9551,7 +9551,7 @@
         }
       },
       {
-        "description": "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Only PID-verified copies yield text_ref. Explicit allow_ownerless may yield candidate_item. Check status, image_status and next_index. Direct calls only.",
+        "description": "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Check item, owner_verified, status, image_status and next_index. Only PID-verified copies yield text_ref. Direct calls only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -9617,8 +9617,8 @@
           },
           "properties": {
             "allow_ownerless": {
-              "default": false,
-              "description": "Direct PoE 2 calls only. Opt in to parsing a new copy with a NULL owner within one second. candidate_item is untrusted; another app could have written it. Never accepts a foreign PID.",
+              "default": true,
+              "description": "Direct PoE 2 calls accept a fresh NULL-owner copy within one second by default. Treat item as untrusted when owner_verified=false. Set false to require a matching PID. Cannot override strict server policy.",
               "title": "Allow Ownerless",
               "type": "boolean"
             },

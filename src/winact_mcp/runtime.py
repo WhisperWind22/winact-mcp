@@ -277,6 +277,7 @@ class RuntimeConfig:
     native: Mapping[str, Any] = field(default_factory=dict)
     external_providers: tuple[ExternalProviderSettings, ...] = ()
     platform_name: str | None = None
+    poe2_require_clipboard_owner: bool = False
 
     @classmethod
     def from_sources(
@@ -303,6 +304,9 @@ class RuntimeConfig:
         files = _section(file_values, "files")
         observe = _section(file_values, "observe")
         providers = _section(file_values, "providers")
+        poe2 = file_values.get("poe2", {})
+        if not isinstance(poe2, Mapping) or not isinstance(poe2.get("require_clipboard_owner", False), bool):
+            raise ValueError("poe2_require_clipboard_owner_invalid")
         launch = file_values.get("launch_app", {})
         if not isinstance(launch, Mapping):
             raise ValueError("launch_allowed_targets_invalid")
@@ -387,6 +391,7 @@ class RuntimeConfig:
                 else None
             ),
             native=dict(_section(file_values, "native")),
+            poe2_require_clipboard_owner=poe2.get("require_clipboard_owner", False),
             external_providers=parse_external_provider_allowlist(
                 providers.get("allowlist")
             ),
@@ -426,6 +431,8 @@ class RuntimeConfig:
             "destructive_policy": self.destructive_policy,
             "enable_uac_broker": self.uac_broker_enabled,
         }
+        if self.poe2_require_clipboard_owner:
+            config["poe2_require_clipboard_owner"] = True
         if self.allowed_file_roots:
             config["allowed_file_roots"] = list(self.allowed_file_roots)
         if self.launch_allowed_targets:

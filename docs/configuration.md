@@ -199,6 +199,9 @@ allowed_roots = []
 [observe]
 output_roots = []
 
+[poe2]
+require_clipboard_owner = false
+
 [native]
 enabled = false
 executable = ""
@@ -212,6 +215,7 @@ Notes:
 - `[launch_app].allowed_targets` is a list of exact absolute paths to existing executable files. The default empty list denies launching; the destructive-action policy still applies (`force=true` is required under `require_force`). Shell targets remain denied. An allowed executable's arguments are not restricted to a particular browser profile; authorize the executable accordingly. Omit `cwd`: an exact target alone does not authorize a working directory, and runtime configuration does not currently expose launch roots.
 - `[observe].output_roots` and `[runtime].output_roots` are accepted. File-backed capture/template outputs must stay under these roots.
 - `[native]` is stored in `RuntimeConfig.native`; sidecar helpers accept `enabled`, `executable`, `probe_timeout`, and `startup_timeout`.
+- `[poe2].require_clipboard_owner = true` requires a matching clipboard owner PID for item text, even if a client requests `allow_ownerless=true`. The default `false` permits [fresh ownerless item copies](usage.md#checked-operations) on direct calls only.
 - Extension tool exposure is controlled by CLI `--extension`, not by TOML in the current runtime.
 - `auth_enabled` and `tls_enabled` are validation placeholders only; remote HTTP mode is still unsupported in `0.1.1`.
 

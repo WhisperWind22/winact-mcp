@@ -161,25 +161,21 @@ returning a summary. `no_update` does **not** prove an empty slot. Set
 separately. The scan timeout applies per observation; the original frame and
 lease still expire. Use smaller groups on a slow interface.
 
-By default, when Windows cannot identify the clipboard owner, `inspect_item` and
-`inspect_many` try to capture the tooltip without repeating Ctrl+C. No
-clipboard text is read without a matching owner PID. A successful image-only
-`inspect_item` returns `fresh=false`, `text_status=clipboard_owner_unavailable`
-and `image_status=ok`, not `item`. In a scan, check each row's
-`status=clipboard_owner_unavailable` and independent `image_status`. Only a
-detected crop has an `image_ref`. A known foreign owner stops the operation.
+Direct PoE 2 `inspect_item` and `inspect_many` calls return parsed English or
+Russian items in `item`. Check `owner_verified` before trusting the source.
+A fresh copy with a stable NULL owner is accepted within one second of Ctrl+C
+if the game, cursor, guard and revision stay consistent. It has
+`owner_verified=false`, `effect_verified=false` and `owner_unverified` in
+`text_status` (single) or `status` (scan). It never yields a raw `text_ref`.
+Another application could have supplied the text. Do not use an unverified
+item as authorization to move or exchange items.
 
-For games that copy without a window handle, direct `inspect_item` and
-`inspect_many` calls accept `allow_ownerless=true` (off by default, not in
-`batch`). This permits reading a new clipboard revision with a confirmed
-NULL owner within one second of Ctrl+C. The game, cursor, guard, revision
-and ownership must stay consistent. A failed owner lookup or a different
-PID never qualifies. Only a recognized English or Russian item yields
-`candidate_item` with `owner_verified=false`, `effect_verified=false`
-and `owner_unverified` in `text_status` (single) or `status` (scan).
-No raw `text_ref` is issued for these candidates. Another application could
-have supplied a matching copy. Treat candidates as untrusted observations,
-never as authorization to move or exchange items.
+Require a matching PID with `allow_ownerless=false` for one call or
+`require_clipboard_owner=true` in `[poe2]` for the server. A client cannot
+relax server policy. `batch` always requires a matching PID. In strict mode,
+or when owner lookup fails, the tools can return a tooltip instead of text
+without repeating Ctrl+C. Check `clipboard_owner_unavailable` and
+`image_status` separately. A known foreign owner stops the operation.
 
 Use a small, stationary `guard` inside the observed window, not the whole
 screen. A change in the guard or the target patch stops input with
@@ -210,7 +206,7 @@ To use both games, pass `--extension poe2 --extension wow`.
 
 | Tool | Additional arguments and evidence |
 | --- | --- |
-| `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Hover and send Ctrl+C once. The clipboard is overwritten, not saved or restored. Parsed fields require a new sequence number, matching owner PID and recognized English/Russian item format. Identical copies are valid. Missing ownership can yield a tooltip image instead. |
+| `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Hover and send Ctrl+C once. The clipboard is overwritten, not saved or restored. Identical copies are valid with a new sequence number. Check `item` and `owner_verified`; strict mode requires a matching PID for text. |
 | `move_verified` | `source`, `destination`, `empty_reference` and `mode`. Mark complete, same-sized, disjoint footprints and an independent known-empty reference, all outside the guard. The destination must match the reference exactly. `drag` sends one drag. `pick` clicks once and verifies both slots look empty. Independently check the held item before requesting `place` with the returned `continuation_id` as `frame_id`, unchanged rectangles and the same lease. Never place if uncertain. |
 
 Use `grid_scan` on an unused `observe` frame to read a cell-aligned grid.

@@ -11,6 +11,12 @@ from winact_mcp.tools import input as input_tools
 from winact_mcp.tools.observe import screen_info, server_info
 
 
+@pytest.mark.parametrize("section", [True, {"require_clipboard_owner": "true"}, {"require_clipboard_owner": 0}])
+def test_invalid_poe2_owner_policy_is_not_silently_disabled(section):
+    with pytest.raises(ValueError, match="poe2_require_clipboard_owner_invalid"):
+        RuntimeConfig.from_sources(config_values={"poe2": section}, environ={})
+
+
 def available_spec(name: str) -> ModuleSpec:
     return ModuleSpec(name, loader=None)
 

@@ -108,7 +108,7 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                                fingerprint=sha256(update.text.encode()).hexdigest(),
                                item={k: v for k, v in item.items() if k != "properties"})
                 else:
-                    row.update(status="owner_unverified", owner_verified=False, candidate_item=item)
+                    row.update(status="owner_unverified", owner_verified=False, item=item)
     image = None
     if images:
         image = sample_tooltip(op, p.point, guard, baseline, delay)

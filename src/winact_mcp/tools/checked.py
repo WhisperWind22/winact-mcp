@@ -56,6 +56,7 @@ def _image(tool: str, data: dict[str, Any], pixels: Any = None,
 class _Checked:
     def __init__(self, context: ToolContext) -> None:
         self.context = context
+        self._poe2_allow_ownerless = not context.config.get("poe2_require_clipboard_owner", False)
         self.lease = inputs.lease(context)
         self.frames = FrameStore(self.lease)
         self.history = OperationHistory()
@@ -230,9 +231,10 @@ class _Checked:
     async def inspect_many(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                            control_lease_token: str, timeout_ms: StrictInt = 800,
                            capture_tooltips: StrictBool = False, delay_ms: StrictInt = 250,
-                           columns: StrictInt = 3, allow_ownerless: StrictBool = False) -> ImageToolResultEnvelope:
+                           columns: StrictInt = 3, allow_ownerless: StrictBool = True) -> ImageToolResultEnvelope:
         return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
-                                timeout_ms, delay_ms, columns, capture_tooltips, allow_ownerless)
+                                timeout_ms, delay_ms, columns, capture_tooltips,
+                                self._poe2_allow_ownerless and allow_ownerless)
 
     async def hover_scan(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                          control_lease_token: str, timeout_ms: StrictInt = 1500,
@@ -307,11 +309,11 @@ class _Checked:
 
     def inspect_item(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                      control_lease_token: str, timeout_ms: StrictInt = 800,
-                     allow_ownerless: StrictBool = False) -> ImageToolResultEnvelope:
+                     allow_ownerless: StrictBool = True) -> ImageToolResultEnvelope:
         def inspect(op: CheckedAction) -> None:
             from winact_mcp.extensions.poe2 import inspect_at
 
-            inspect_at(op, (x, y), guard, allow_ownerless=allow_ownerless)
+            inspect_at(op, (x, y), guard, allow_ownerless=self._poe2_allow_ownerless and allow_ownerless)
 
         return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect, fresh=False)
 

@@ -44,6 +44,10 @@ executable = ""
 probe_timeout = 1.0
 startup_timeout = 2.0
 
+[poe2]
+# Set true to require a matching game PID for item text.
+require_clipboard_owner = false
+
 [wow]
 # Read by WoW handlers only when a ToolContext supplies this config.
 # Use placeholders here; keep real values in external private config.

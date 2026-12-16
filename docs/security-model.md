@@ -56,9 +56,10 @@ configured; enabling `wow`, `ufo` and `native` gives 54. `checked` adds nine
 general tools. `inventory` adds grid analysis, a verified move and offline planning and includes
 `checked`. `poe2` includes `inventory` and adds clipboard-based item inspection
 and offline comparisons. Neither enables `wow`. Frame-bound input always requires
-a control lease. The optional PoE 2 `allow_ownerless` mode can read fresh,
-unattributed clipboard text. Only parsed item candidates are exposed, marked
-unverified; use the default strict mode when clipboard privacy matters.
+a control lease. Direct PoE 2 inspection can read fresh clipboard text with
+no owner by default. Another application could supply a matching item.
+Treat `item` with `owner_verified=false` as untrusted. Set
+`require_clipboard_owner=true` in `[poe2]` to require a matching process.
 Semantic reads are exposed separately in the 12-tool stdio
 observe profile. Stable tools use object-shaped `structuredContent` with declared
 `outputSchema`; contract tests check conformance for every declared schema.

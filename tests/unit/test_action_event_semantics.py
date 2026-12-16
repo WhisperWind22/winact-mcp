@@ -30,7 +30,7 @@ def test_checked_guard_refusal_is_diagnosable_without_item_or_clipboard_text(tmp
     result = ToolResultEnvelope(
         tool="inspect_many", status="error", error="guard_changed", text="private",
         data={"action_receipt": {"status": "TARGET_MISMATCH"},
-              "results": [{"candidate_item": {"name": "private"}}]},
+              "results": [{"item": {"name": "private"}, "owner_verified": False}]},
     )
     ActionEventLog(tmp_path).wrap("inspect_many", lambda: result)()
     record = _records(tmp_path)[0]

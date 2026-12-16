@@ -146,10 +146,10 @@ _BUILTINS = (
     BuiltinExtension(
         "poe2", includes=("inventory",), policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("inspect_item", "Hover and send Ctrl+C once, replacing the clipboard. A matching PID yields item. Missing ownership defaults to a tooltip image. Explicit allow_ownerless may yield an unverified candidate_item, never proof of identity.", 100007, image=True),
+            ExtensionTool("inspect_item", "Hover and send Ctrl+C once, replacing the clipboard. Read item and check owner_verified. A fresh copy with no owner is untrusted. Strict mode requires a matching PID or returns visual evidence only.", 100007, image=True),
             ExtensionTool("compare_items", "Compare supplied PoE 2 item copies offline. Separate supported charge changes from stable differences. Equal properties alone cannot identify an instance.", 100013, "analysis", read_only=True, policy=_COMPARE_POLICY),
             ExtensionTool("compare_loadouts", "Compare supplied equipment, backpack, cursor and character observations offline. Inspect missing evidence and trade-offs; this never moves items.", 100014, "analysis", read_only=True, policy=_COMPARE_POLICY),
-            ExtensionTool("inspect_many", "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Only PID-verified copies yield text_ref. Explicit allow_ownerless may yield candidate_item. Check status, image_status and next_index. Direct calls only.", 100019, image=True),
+            ExtensionTool("inspect_many", "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Check item, owner_verified, status, image_status and next_index. Only PID-verified copies yield text_ref. Direct calls only.", 100019, image=True),
         ),
     ),
 )

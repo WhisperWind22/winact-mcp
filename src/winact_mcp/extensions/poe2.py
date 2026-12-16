@@ -235,10 +235,11 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_owner
         item = parse_item(update.text)
     except ValueError:
         raise FrameRefusal("invalid_item_format") from None
-    if not update.owner_verified:
-        op.data.update(candidate_item=item, fresh=True, owner_verified=False, text_status="owner_unverified")
-        return
-    op.data.update(item=item, fresh=True, owner_verified=True, effect_verified=True, last_confirmed_step="verified")
+    op.data.update(item=item, fresh=True, owner_verified=update.owner_verified)
+    if update.owner_verified:
+        op.data.update(effect_verified=True, last_confirmed_step="verified")
+    else:
+        op.data["text_status"] = "owner_unverified"
 
 
 __all__ = ["inspect_at", "matches_process", "parse_item"]
