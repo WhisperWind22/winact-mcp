@@ -41,6 +41,10 @@ class _ItemDesktop(_TransferDesktop):
             self.pending -= 1
             if not self.pending:
                 self.pixels[8:12, 4:8] = 0
+                self.pixels[8:12, 20:24] = 0
+            else:
+                # A lingering panel still covers the reference at pickup.
+                self.pixels[8:12, 20:24] = 62
         return super().capture(**kwargs)
 
     def hotkey(self, *keys):

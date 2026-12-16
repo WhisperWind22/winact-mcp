@@ -87,6 +87,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         cover = Rectangle(left=max(0, x - slot.width), top=max(0, y - slot.height),
                           width=2 * slot.width, height=2 * slot.height)
         deadline = time.monotonic() + op.timeout / 1000
+        reason = "pickup_unverified" if carried is None else "held_item_changed"
         # A guild tab can acknowledge a pickup several frames after the
         # pointer reaches the probe. Poll observations, never the click.
         for attempt in range(1 + op.timeout // 50):
@@ -104,30 +105,38 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
             frame.check_age()
             if not same_pixels(guard.crop(current), guard.crop(frame.pixels)):
                 raise FrameRefusal("guard_changed")
-            if not same_pixels(empty.crop(current), slots.empty):
-                raise FrameRefusal("empty_reference_changed")
-            if not all(_visible_match(box, cover, frame.pixels, current) for box in controls):
-                raise FrameRefusal("guard_changed")
+            # A stale capture can still show the sprite or tooltip at the
+            # previous position, over a tab or slot. Do not authorize any
+            # further input until the sprite has actually arrived.
             if carried is None:
-                if not same_pixels(dest.crop(current), slots.empty):
-                    raise FrameRefusal("destination_occupied")
-                if not same_pixels(source.crop(current), slots.empty):
-                    continue
                 scale = _held_scale(current, probe, slots.item)
                 if not scale:
+                    continue
+            elif not same_pixels(dest.crop(current), carried):
+                # Compare the core: transparent margins on a quad tab now
+                # show different neighbours.
+                continue
+            if not same_pixels(empty.crop(current), slots.empty):
+                reason = "empty_reference_changed"
+                continue
+            if not all(_visible_match(box, cover, frame.pixels, current) for box in controls):
+                reason = "guard_changed"
+                continue
+            if carried is None:
+                if not same_pixels(dest.crop(current), slots.empty):
+                    reason = "destination_occupied"
+                    continue
+                if not same_pixels(source.crop(current), slots.empty):
                     continue
                 op.data.update(last_confirmed_step="picked", cursor_state="item", held_scale=scale)
             else:
                 if not same_pixels(source.crop(current), slots.empty):
                     raise FrameRefusal("source_refilled")
-                # On a quad tab the enlarged sprite's transparent margins
-                # now show different neighbours. Require the entire original
-                # footprint at its centre to have followed the cursor exactly.
-                if not same_pixels(probe.crop(current), slots.empty) or not same_pixels(dest.crop(current), carried):
+                if not same_pixels(probe.crop(current), slots.empty):
                     continue
             op.frame = replace(frame, cursor=cursor, pixels=current)
             return current
-        raise FrameRefusal("pickup_unverified" if carried is None else "held_item_changed")
+        raise FrameRefusal(reason)
 
     picked = approach(probe, (guard, empty, probe))
     if not all(same_pixels(box.crop(picked), box.crop(frame.pixels)) for box in controls):
