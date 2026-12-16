@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from decimal import Decimal
 import importlib
 from pathlib import Path
 import re
@@ -142,7 +143,8 @@ def _requirements(tokens: tuple[str, ...], remaining: dict[str, int]) -> bool:
     return True
 
 
-_ROLL = re.compile(r"(?<![\d.])(\d+)\((\d+)[-–](\d+)\)")
+_ROLL = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\((\d+(?:\.\d+)?)[-–](\d+(?:\.\d+)?)\)")
+_IMPLICIT = re.compile(r"\{\s*(?:собственное свойство|implicit modifier)(?:\s+—\s+[^{}]+)?\s*\}", re.I)
 _AFFIX = re.compile(r'\{\s*(?:префикс|суффикс|prefix modifier|suffix modifier)\s+"[^"]+"\s+\((?:уровень|tier):\s*\d+\).*?\}', re.I)
 
 
@@ -151,18 +153,30 @@ def _visible_properties(lines: list[str]) -> Counter[tuple[str, ...]]:
     # single integer rolls with exactly the same signed, unit-bearing wording.
     properties: Counter[tuple[str, ...]] = Counter()
     totals: Counter[tuple[str, str]] = Counter()
+    implicit = False
     for raw in lines:
-        if _AFFIX.fullmatch(raw) or _SOCKETS.fullmatch(raw):
+        if _IMPLICIT.fullmatch(raw):
+            implicit = True
+            continue
+        if _AFFIX.fullmatch(raw):
+            implicit = False
+            continue
+        if _SOCKETS.fullmatch(raw):
             continue
         line = _ANNOTATION.sub("", raw)
         roll = _ROLL.search(line)
         if roll:
             prefix, suffix = line[:roll.start()], line[roll.end():]
-            value, low, high = map(int, roll.groups())
-            if not low <= value <= high:
+            value, low, high = roll.groups()
+            if not Decimal(low) <= Decimal(value) <= Decimal(high):
                 raise ValueError("invalid_roll")
             if not any(c.isdecimal() for c in prefix + suffix):
-                totals[prefix, suffix] += value
+                # Implicit stats have their own section, even when their
+                # wording also occurs among the explicit affixes.
+                if implicit or not value.isdecimal():
+                    properties[_tokens(prefix + value + suffix)] += 1
+                else:
+                    totals[prefix, suffix] += int(value)
                 continue
         properties[_tokens(line)] += 1
     for (prefix, suffix), total in totals.items():
@@ -218,7 +232,7 @@ def _matches(text: str, item: dict[str, Any]) -> bool:
     return not required and not any(properties.values())
 
 
-def _spaced_card(gray: Any) -> Any:
+def _spaced_card(gray: Any, *, alternate: bool = False) -> Any:
     """Separate tightly spaced glyph rows from rules on decorated item cards."""
     import numpy as np
     from PIL import Image
@@ -232,24 +246,36 @@ def _spaced_card(gray: Any) -> Any:
     header[:, :trim] = header[:, -trim:] = 0
     value[:8] = 0
     value[(value > 90).sum(axis=1) > width * 0.6] = 0
+    # Remove long continuous underlines, which otherwise join descenders.
+    for row in value[76:]:
+        lit = row > 80
+        if lit.sum() >= 32:
+            for x, right in _runs(lit, 32):
+                row[x:right] = 0
     ink = (value > 95).sum(axis=1) >= 3
     ink[1:-1] |= ink[2:] & ink[:-2]
     spans = [(start - 1, min(height, end + 1)) for start, end in _runs(ink, 6)]
     if len(spans) < 2:
         return None
     rows = sum(end - start + 24 for start, end in spans)
-    if rows * 3 // 2 > 4096:
+    scale = 1.25 if alternate else 1.5
+    if rows * scale > 4096:
         return None
     separated = np.zeros((rows, width + 20), dtype=np.uint8)
-    contrast = np.clip((np.arange(256, dtype=np.float32) - 70) * (255 / 150), 0, 255).astype(np.uint8)
+    low, high = (60, 230) if alternate else (85, 220)
+    contrast = np.clip((np.arange(256, dtype=np.float32) - low) * (255 / (high - low)), 0, 255).astype(np.uint8)
     y = 12
     for start, end in spans:
         line = value[start:end]
         line[(line > 90).sum(axis=1) > width * 0.48] = 0
-        separated[y:y + len(line), 10:-10] = contrast[line]
+        glyphs = contrast[line]
+        occupied = np.flatnonzero((glyphs > 40).any(axis=0))
+        if occupied.size:
+            left = int(occupied[0])
+            separated[y:y + len(line), 10:10 + width - left] = glyphs[:, left:]
         y += len(line) + 24
     image = Image.fromarray(separated)
-    return np.asarray(image.resize((image.width * 3 // 2, rows * 3 // 2),
+    return np.asarray(image.resize((int(image.width * scale), int(rows * scale)),
                                    Image.Resampling.BILINEAR))[:, :, None]
 
 
@@ -268,7 +294,12 @@ def tooltip_matches(pixels: Any, item: dict[str, Any]) -> bool:
         text = _read_crop(pixels if spaced is None else spaced, russian)
         if text and _matches(text, item):
             return True
-        if not text and spaced is None:
+        if spaced is not None:
+            alternate = _spaced_card(gray, alternate=True)
+            if alternate is not None:
+                text = _read_crop(alternate, russian)
+                return bool(text) and _matches(text, item)
+        if not text:
             return False
         # Suppress bleed-through on translucent panels. Do not relax the
         # matcher or guess missing digits when recognition is uncertain.

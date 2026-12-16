@@ -53,6 +53,27 @@ def test_advanced_rolls_require_the_exact_visible_sum_and_stat_label():
         assert not evidence._matches(wrong, item)
 
 
+def test_decimal_roll_and_implicit_property_are_not_merged_into_explicit_bonus():
+    item = parse_item("""Класс: Пояса
+Редкость: Редкий
+Лунный пояс
+--------
+Требуется: Уровень 36
+{ Собственное свойство — Оберег }
+20(15-20)% увеличение длительности
+{ Префикс "Долгий" (Уровень: 3) — Оберег }
+19(16-21)% увеличение длительности
+Регенерация 3.9(3.1-4) здоровья в секунду""")
+    text = """Лунный пояс
+Требуется: Уровень 36
+20% увеличение длительности
+19% увеличение длительности
+Регенерация 3.9 здоровья в секунду"""
+    assert evidence._matches(text, item)
+    assert not evidence._matches(text.replace("3.9", "39"), item)
+    assert not evidence._matches(text.replace("20% увеличение длительности\n19%", "39%"), item)
+
+
 def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
     monkeypatch.setattr(evidence, "_read_crop", lambda *_: _VISIBLE)
     assert evidence.tooltip_matches(_CROP, parse_item(_BOOTS))
@@ -141,7 +162,8 @@ def test_spaced_card_separates_ink_without_including_decorations_or_changing_ori
     lines = list(evidence._runs(spaced[:, :, 0].max(axis=1) > 50, 6))
     assert len(lines) == 3
     assert all(b[0] - a[1] >= 32 for a, b in zip(lines, lines[1:]))
-    assert not spaced[:, :40].any()
+    assert not spaced[:, :12].any()
+    assert all(spaced[a:b, 14:24].any() for a, b in lines)
     assert np.array_equal(before, gray)
 
 

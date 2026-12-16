@@ -77,7 +77,7 @@ def _changed_lettering(value: Any, changed: Any) -> bool:
     return bool(np.count_nonzero(lit.sum(axis=1) >= max(4, value.shape[1] // 100)) >= 4)
 
 
-def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
+def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tuple[int, int],
                    origin: tuple[int, int], max_area: float) -> Iterator[Rectangle]:
     """Find a bright continuous header above a dark, text-bearing translucent panel.
 
@@ -110,9 +110,10 @@ def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
             header = new[top:top + 64, left:right]
             # A second item often reuses the entire title bar. Its name and
             # stats must both change before reusing the same panel geometry.
-            changed_title = _changed_lettering(
-                image[top + 8:top + 64, left:right].max(axis=2), header[8:],
-            )
+            title = image[top + 8:top + 64, left:right].max(axis=2)
+            if not (title >= 90).any():
+                continue
+            changed_title = _changed_lettering(title, header[8:])
             if header.mean() < 0.15 and not changed_title:
                 continue
             # A header separator is not a footer. Require a dark run, then a
@@ -125,9 +126,25 @@ def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
             stripe = dark > 0.85
             edges = np.flatnonzero(stripe[:-3] & stripe[1:-2] & stripe[2:-1] & (dark[3:] < 0.44)) + 3
             heights = edges[edges >= min_height]
-            if not heights.size:
+            h = int(heights[0]) if heights.size else 0
+            if not left <= point[0] - x0 < right:
+                # A card beside the pointer may end on almost-black empty
+                # cells. Look for the original background returning across
+                # the panel, not just a bright row (which may be grid trim).
+                limit = min(h or len(value), len(value) - 4)
+                transitions = np.flatnonzero((dark[1:limit] < dark[:limit - 1] - 0.015)
+                                              & (dark[:limit - 1] > 0.8)) + 1
+                for edge in transitions[transitions >= min_height]:
+                    if dark[edge - 3:edge].mean() < 0.8:
+                        continue
+                    if (value[edge:edge + 5] > value[edge - 3:edge].mean(axis=0) + 3).mean() < 0.6:
+                        continue
+                    strip = np.s_[top + edge:top + edge + 5, left:right]
+                    if _changed(baseline[strip], image[strip], 3).mean() < 0.35:
+                        h = int(edge)
+                        break
+            if not h:
                 continue
-            h = int(heights[0])
             # An unchanged tab underline can borrow a new panel's footer.
             # A new full-width stroke through the title is the actual rim.
             if header[0].mean() < 0.1 and (
@@ -178,7 +195,8 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
     unstable = _changed(first[area], second[area], 6)
     new &= ~unstable
     result = None
-    for card in _framed_panels(second[area], new, unstable, point, (x0, y0), 0.4 * width * height):
+    for card in _framed_panels(baseline[area], second[area], new, unstable, point,
+                               (x0, y0), 0.4 * width * height):
         if result is not None:
             # Headers are visited from top to bottom. Inner trim and stat
             # separators can themselves satisfy the contrast and footer tests.
@@ -187,6 +205,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
                 continue
             return None
         result = card
+    decorated = result is not None
     for x1, t, r, b in _panels(new):
         w, h = r - x1, b - t
         if w > _MAX_WIDTH or h > _MAX_HEIGHT or w * h > 0.4 * width * height:
@@ -201,6 +220,9 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
         # Rounded corners shorten the top stroke relative to the panel body.
         if (result and result.top == top and result.height == h
                 and abs(left - result.left) <= 8 and abs(right - result.left - result.width) <= 8):
+            continue
+        # Small hotkey badges beside the pointer are not competing cards.
+        if decorated and w < 128 and h < 48:
             continue
         if new[t:b, x1:r].mean() < 0.7 or unstable[t:b, x1:r].mean() > 0.01:
             continue
