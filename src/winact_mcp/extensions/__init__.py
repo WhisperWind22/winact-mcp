@@ -146,10 +146,10 @@ _BUILTINS = (
     BuiltinExtension(
         "poe2", includes=("inventory",), policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("inspect_item", "Hover then send Ctrl+C once in the observed window. Read only a fresh clipboard update from its process and parse an English or Russian PoE 2 item. Replaces clipboard contents; never returns previous text.", 100007),
+            ExtensionTool("inspect_item", "Hover and send Ctrl+C once, replacing the clipboard. Read only a fresh English or Russian PoE 2 copy from the target PID. If ownership is unavailable, a stable tooltip image may be returned instead (fresh=false, no item).", 100007, image=True),
             ExtensionTool("compare_items", "Compare supplied PoE 2 item copies offline. Separate supported charge changes from stable differences. Equal properties alone cannot identify an instance.", 100013, "analysis", read_only=True, policy=_COMPARE_POLICY),
             ExtensionTool("compare_loadouts", "Compare supplied equipment, backpack, cursor and character observations offline. Inspect missing evidence and trade-offs; this never moves items.", 100014, "analysis", read_only=True, policy=_COMPARE_POLICY),
-            ExtensionTool("inspect_many", "Inspect 1–20 PoE 2 points sequentially. Each sends Ctrl+C and replaces the clipboard. Only verified fresh item copies are returned. Inspect per-point status and next_index. Direct calls only.", 100019, image=True),
+            ExtensionTool("inspect_many", "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Only verified copies yield text. Missing ownership triggers a visual attempt; check status, image_status and next_index. Direct calls only.", 100019, image=True),
         ),
     ),
 )

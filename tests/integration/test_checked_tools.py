@@ -333,6 +333,39 @@ def test_scan_stops_at_untrusted_copy_and_preserves_confirmed_rows(change):
     run(desktop, scenario, "poe2")
 
 
+def test_missing_clipboard_owner_returns_visual_evidence_without_replaying_copy():
+    desktop = Desktop()
+    desktop.response = "normal"
+
+    def missing_owner(previous, expected_pid):
+        raise RuntimeError("clipboard_owner_unavailable")
+
+    def move(x, y, duration):
+        desktop.cursor = (x, y)
+        desktop.pixels[5:16, 14:26] = 255 if x == -34 else 0
+
+    desktop.move_to = move
+    desktop.read_updated_text = missing_owner
+
+    async def scenario(observe, call):
+        result, blocks = await call("inspect_item", frame_id=(await observe())["frame_id"], x=6, y=10)
+        data = result["data"]
+        assert blocks[0].type == "image" and data["image_status"] == "ok"
+        assert data["text_status"] == "clipboard_owner_unavailable"
+        assert not data["fresh"] and not data["effect_verified"] and "item" not in data
+        points = [{"id": str(x), "x": x, "y": 10} for x in (9, 6)]
+        result, blocks = await call("inspect_many", frame_id=(await observe())["frame_id"],
+                                    points=points, delay_ms=0)
+        rows = result["data"]["results"]
+        assert [r["image_status"] for r in rows] == ["unverified", "ok"]
+        assert all(r["status"] == "clipboard_owner_unavailable" and "text_ref" not in r for r in rows)
+        assert "image_ref" not in rows[0] and rows[1]["image_ref"] == "image:6"
+        assert blocks[0].type == "image" and not result["data"]["effect_verified"]
+        assert desktop.events == [("ctrl", "c")] * 3
+
+    run(desktop, scenario, "poe2")
+
+
 def test_hover_sheet_preserves_empty_point_and_right_edge_without_input_keys():
     desktop = Desktop()
     desktop.response = "normal"

@@ -49,6 +49,9 @@ def copy_at(op: CheckedAction, point: Point, guard: Rectangle) -> str:
             text = clipboard.read_updated_text(previous, frame.window.pid)
         except RuntimeError as exc:
             code = str(exc)
+            if code == "clipboard_owner_unavailable":
+                # A visual fallback is possible only while the original hover is valid.
+                check_hover()
             raise FrameRefusal(code if code in _CLIPBOARD_ERRORS else "clipboard_read_failed") from None
         check_hover()
         if text is not None:

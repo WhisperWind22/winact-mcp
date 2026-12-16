@@ -219,7 +219,7 @@ class _Checked:
                     data.update(scan.progress(), results=scan.rows)
                     self.scans.finish(scan)
                     self.history.record(frame_id, token, tool, data, error)
-        if images and scan and scan.rows:
+        if scan and scan.rows and (images or scan.images):
             from winact_mcp.core.tooltip import contact_sheet
 
             sheet = contact_sheet([(p.id, scan.images.get(f"image:{p.id}")) for p in points], columns)
@@ -258,14 +258,14 @@ class _Checked:
                     timeout_ms: StrictInt = 1000) -> ImageToolResultEnvelope:
         from winact_mcp.core.pan import pan
 
-        return cast(ImageToolResultEnvelope, self._run(
+        return self._run(
             "pan_checked", frame_id, control_lease_token, timeout_ms,
             lambda op: pan(op, self.frames, start, end, guard, landmarks),
-        ))
+        )
 
     def _run(self, tool: str, frame_id: str, token: str, timeout: int,
              action: Callable[[CheckedAction], None], *, place: bool = False,
-             image: bool = True, **initial: Any) -> ToolResultEnvelope:
+             **initial: Any) -> ImageToolResultEnvelope:
         data = {"operation_id": secrets.token_hex(16), "input_sent": False,
                 "effect_verified": False, "last_confirmed_step": "none", **initial}
         error = None
@@ -292,29 +292,25 @@ class _Checked:
             # A stale replay or wrong owner must never overwrite the original receipt.
             if consumed:
                 self.history.record(frame_id, token, tool, data, error)
-        if image:
-            return _image(tool, data, op.last if op else None, error)
-        return ToolResultEnvelope(tool=tool, status="error" if error else "ok",
-                                  data=data, text=_json(data), error=error)
+        return _image(tool, data, op.last if op else None, error)
 
     def act_checked(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                     effect: Rectangle, control_lease_token: str,
                     rgb: tuple[StrictInt, StrictInt, StrictInt] | None = None,
                     timeout_ms: StrictInt = 1000) -> ImageToolResultEnvelope:
-        return cast(ImageToolResultEnvelope, self._run(
+        return self._run(
             "act_checked", frame_id, control_lease_token, timeout_ms,
             lambda op: op.click(x, y, guard, effect, rgb),
-        ))
+        )
 
     def inspect_item(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
-                     control_lease_token: str, timeout_ms: StrictInt = 800) -> ToolResultEnvelope:
+                     control_lease_token: str, timeout_ms: StrictInt = 800) -> ImageToolResultEnvelope:
         def inspect(op: CheckedAction) -> None:
             from winact_mcp.extensions.poe2 import inspect_at
 
             inspect_at(op, (x, y), guard)
 
-        return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect,
-                         image=False, fresh=False)
+        return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect, fresh=False)
 
     def move_verified(self, frame_id: str, mode: Literal["drag", "pick", "place"],
                       source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
@@ -325,10 +321,10 @@ class _Checked:
 
             transfer(op, self.frames, mode, source, destination, empty_reference, guard)
 
-        return cast(ImageToolResultEnvelope, self._run(
+        return self._run(
             "move_verified", frame_id, control_lease_token, timeout_ms, move,
             place=mode == "place", cursor_state="unknown",
-        ))
+        )
 
 
 def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:

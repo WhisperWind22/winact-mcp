@@ -21,6 +21,35 @@ def test_edge_panel_uses_both_samples_not_the_animated_background(left, point):
     assert find_tooltip(before, first, second, point) == panel
 
 
+@pytest.mark.parametrize("y", [9, 90])
+def test_panel_directly_above_or_below_cursor(y):
+    before = np.zeros((100, 160, 3), dtype=np.uint8)
+    after = before.copy()
+    after[20:70, 30:100] = 240
+    assert find_tooltip(before, after, after, (65, y)) == Rectangle(
+        left=30, top=20, width=70, height=50,
+    )
+
+
+def test_overlapping_translucent_cards_with_decorated_header_and_dark_footer():
+    before = np.full((360, 480, 3), 60, dtype=np.uint8)
+    before[40:210, 100:340] = 10
+    before[40, 100:340] = (200, 160, 90)
+    after = np.full_like(before, 60)
+    after[40:210, 180:420] //= 5
+    after[40, 180:420] = (200, 160, 90)
+    after[41:70, 180:420:2] = (90, 60, 30)
+    after[84, 202:398] = (180, 120, 50)
+    after[110:190:4, 220:380:3] = 185
+    point = (306, 322)
+    assert find_tooltip(before, after, after, point) == Rectangle(
+        left=180, top=40, width=240, height=170,
+    )
+    assert find_tooltip(after, after, after, point) is None
+    assert find_tooltip(before, before, after, point) is None
+    assert find_tooltip(after, before, before, point) is None
+
+
 def test_result_is_in_observe_space_even_when_search_is_local():
     before = np.zeros((60, 2400, 3), dtype=np.uint8)
     after = before.copy()

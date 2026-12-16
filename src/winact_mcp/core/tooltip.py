@@ -62,14 +62,73 @@ def _edges(image: Any, left: int, top: int, right: int, bottom: int) -> Iterator
         yield visible(image[bottom - 1, left:right], image[bottom, left:right])
 
 
+def _near(bounds: Rectangle, point: tuple[int, int], gap: int) -> bool:
+    x, y = point
+    distance = max(bounds.left - x, x - bounds.left - bounds.width + 1,
+                   bounds.top - y, y - bounds.top - bounds.height + 1)
+    return 0 < distance <= gap
+
+
+def _framed_panels(image: Any, new: Any, unstable: Any, point: tuple[int, int],
+                   origin: tuple[int, int], max_area: float) -> Iterator[Rectangle]:
+    """Find a bright continuous header above a dark, text-bearing translucent panel.
+
+    Use the footer transition rather than the changed-pixel bounding box: two
+    successive cards can overlap and share most of their background and trim.
+    """
+    import numpy as np
+
+    x0, y0 = origin
+    min_width, min_height = 128, 96
+    # Sample columns first. A full-width stroke must cross every eighth column.
+    bright = image[:, ::8].max(axis=2) > 80
+    for step in (1, 2, 4, 8):
+        bright = bright[:, :-step] & bright[:, step:]
+    for top in np.flatnonzero(bright.any(axis=1)).tolist():
+        if top + min_height >= len(image):
+            break
+        for left, right in _runs(image[top].max(axis=1) > 80, min_width):
+            width = right - left
+            if width > _MAX_WIDTH or max(left + x0 - point[0], point[0] - right - x0 + 1) > _MAX_GAP:
+                continue
+            if unstable[top, left:right].any():
+                continue
+            if top and (image[top - 1, left:right].max(axis=1) > 80).mean() > 0.85:
+                continue
+            if new[top:top + 64, left:right].mean() < 0.15:
+                continue
+            # A header separator is not a footer. Require a dark run, then a
+            # sharp edge across most of the width below the text.
+            stop = min(len(image), top + _MAX_HEIGHT + 1, top + int(max_area / width) + 1)
+            if stop <= top + min_height:
+                continue
+            value = image[top:stop, left:right].max(axis=2)
+            dark = (value <= 18).mean(axis=1)
+            stripe = dark > 0.85
+            edges = np.flatnonzero(stripe[:-3] & stripe[1:-2] & stripe[2:-1] & (dark[3:] < 0.44)) + 3
+            heights = edges[edges >= min_height]
+            if not heights.size:
+                continue
+            h = int(heights[0])
+            box = Rectangle(left=left + x0, top=top + y0, width=width, height=h)
+            if not _near(box, point, 160):
+                continue
+            body = value[64:h]
+            if (body <= 32).mean() < 0.65 or ((body > 90).mean(axis=1) > 0.03).sum() < 8:
+                continue
+            area = np.s_[top:top + h, left:right]
+            if unstable[area].mean() > 0.01 or new[area].mean() < 0.12:
+                continue
+            yield box
+
+
 def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int]) -> Rectangle | None:
-    """Find one new, stable, filled panel beside the pointer in observe pixels.
+    """Find one new, stable panel around the pointer in observe pixels.
 
     Inputs are aligned HxWx3 uint8 frames. Only 8x6 through 1024x1536 panels
-    within 96 px and covering at most 40% of the observation qualify. Require
-    two new edges and visible boundaries in both samples wherever not clipped.
-    This is not OCR: sparse, translucent, touching or animating panels can be
-    missed, and a visually identical new popup cannot be distinguished by role.
+    within 96 px (160 vertically for decorated cards) and covering at most
+    40% of the observation qualify. This is not OCR: a visually identical
+    new popup cannot be distinguished by role.
     """
     import numpy as np
 
@@ -82,7 +141,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
         return None
 
     # One extra pixel on each side prevents a larger change from being cut to fit.
-    dx, dy = _MAX_WIDTH + _MAX_GAP + 1, _MAX_HEIGHT + _MAX_GAP + 1
+    dx, dy = _MAX_WIDTH + _MAX_GAP + 1, _MAX_HEIGHT + 160 + 1
     x0, y0 = max(0, x - dx), max(0, y - dy)
     area = np.s_[y0:y + dy + 1, x0:x + dx + 1]
     new = _changed(baseline[area], second[area], 16)
@@ -91,12 +150,25 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
     unstable = _changed(first[area], second[area], 6)
     new &= ~unstable
     result = None
+    for card in _framed_panels(second[area], new, unstable, point, (x0, y0), 0.4 * width * height):
+        if result is not None:
+            # Headers are visited from top to bottom. Inner trim and stat
+            # separators can themselves satisfy the contrast and footer tests.
+            if (result.left <= card.left and result.left + result.width >= card.left + card.width
+                    and result.top + result.height >= card.top + card.height):
+                continue
+            return None
+        result = card
     for x1, t, r, b in _panels(new):
         w, h = r - x1, b - t
         if w > _MAX_WIDTH or h > _MAX_HEIGHT or w * h > 0.4 * width * height:
             continue
         left, top, right, bottom = x1 + x0, t + y0, r + x0, b + y0
-        if not 0 < max(left - x, x - right + 1) <= _MAX_GAP or max(top - y, y - bottom + 1) > _MAX_GAP:
+        candidate = Rectangle(left=left, top=top, width=w, height=h)
+        if not _near(candidate, point, _MAX_GAP):
+            continue
+        if result and (result.left <= left and result.top <= top
+                       and right <= result.left + result.width and bottom <= result.top + result.height):
             continue
         if new[t:b, x1:r].mean() < 0.7 or unstable[t:b, x1:r].mean() > 0.01:
             continue
@@ -107,7 +179,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
             continue
         if result is not None:
             return None
-        result = Rectangle(left=left, top=top, width=w, height=h)
+        result = candidate
     return result
 
 

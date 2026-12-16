@@ -150,7 +150,9 @@ pointer but does not click, scroll, press keys or access the clipboard.
 Choose `delay_ms` for initial settling, a longer `timeout_ms` for two stable
 samples and `columns` (1–5) for the contact sheet. Uncertain detections keep
 their labelled place. A tooltip covering the guard or next point can stop the
-scan. Choose a crop that includes both sides of the pointer.
+scan. Include space above, below and on both sides of the pointer. A stable
+dark card with a bright header and a distinct lower edge can be detected
+even when translucent. This is visual evidence, not OCR.
 
 For text, use `inspect_many` with `poe2` instead. Each point overwrites the
 clipboard via Ctrl+C. The server checks revision, owner and format before
@@ -158,6 +160,14 @@ returning a summary. `no_update` does **not** prove an empty slot. Set
 `capture_tooltips=true` for both observations; read `status` and `image_status`
 separately. The scan timeout applies per observation; the original frame and
 lease still expire. Use smaller groups on a slow interface.
+
+When Windows cannot identify the clipboard owner, `inspect_item` and
+`inspect_many` try to capture the tooltip without repeating Ctrl+C. No
+clipboard text is read without a matching owner PID. A successful image-only
+`inspect_item` returns `fresh=false`, `text_status=clipboard_owner_unavailable`
+and `image_status=ok`, not `item`. In a scan, check each row's
+`status=clipboard_owner_unavailable` and independent `image_status`. Only a
+detected crop has an `image_ref`. A known foreign owner stops the operation.
 
 Save the initial `frame_id`. Call `operation_cancel` with that ID and the same
 active lease to stop before the next point. Check `results` and zero-based
@@ -184,7 +194,7 @@ To use both games, pass `--extension poe2 --extension wow`.
 
 | Tool | Additional arguments and evidence |
 | --- | --- |
-| `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Hover and send Ctrl+C once. The clipboard is overwritten, not saved or restored. A new sequence number, matching owner PID and recognized English/Russian item format are required. Identical copies are valid. Only parsed item fields are returned; they are visible to the client. |
+| `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Hover and send Ctrl+C once. The clipboard is overwritten, not saved or restored. Parsed fields require a new sequence number, matching owner PID and recognized English/Russian item format. Identical copies are valid. Missing ownership can yield a tooltip image instead. |
 | `move_verified` | `source`, `destination`, `empty_reference` and `mode`. Mark complete, same-sized, disjoint footprints and an independent known-empty reference, all outside the guard. The destination must match the reference exactly. `drag` sends one drag. `pick` clicks once and verifies both slots look empty. Independently check the held item before requesting `place` with the returned `continuation_id` as `frame_id`, unchanged rectangles and the same lease. Never place if uncertain. |
 
 Use `grid_scan` on an unused `observe` frame to read a cell-aligned grid.

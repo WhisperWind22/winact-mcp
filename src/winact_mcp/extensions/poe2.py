@@ -217,7 +217,20 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle) -> None:
 
     if not matches_process(op.frame.window.process):
         raise FrameRefusal("unsupported_process")
-    text = copy_at(op, point, guard)
+    try:
+        text = copy_at(op, point, guard)
+    except FrameRefusal as exc:
+        if str(exc) != "clipboard_owner_unavailable" or not op.context.check_policy("screenshot", {}):
+            raise
+        from winact_mcp.core.scan import sample_tooltip
+
+        op.data.update(text_status=str(exc), image_status="unverified")
+        image = sample_tooltip(op, point, guard, op.frame.pixels, 0)
+        if image is None:
+            raise
+        bounds, op.last = image
+        op.data.update(image_status="ok", bounds=bounds.model_dump(), last_confirmed_step="tooltip_captured")
+        return
     try:
         item = parse_item(text)
     except ValueError:

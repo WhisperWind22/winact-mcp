@@ -7168,7 +7168,7 @@
         }
       },
       {
-        "description": "Hover then send Ctrl+C once in the observed window. Read only a fresh clipboard update from its process and parse an English or Russian PoE 2 item. Replaces clipboard contents; never returns previous text.",
+        "description": "Hover and send Ctrl+C once, replacing the clipboard. Read only a fresh English or Russian PoE 2 copy from the target PID. If ownership is unavailable, a stable tooltip image may be returned instead (fresh=false, no item).",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7249,8 +7249,62 @@
         },
         "name": "inspect_item",
         "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
           "additionalProperties": false,
-          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
           "properties": {
             "compatibility": {
               "additionalProperties": true,
@@ -7273,6 +7327,17 @@
               ],
               "default": null,
               "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "status": {
               "enum": [
@@ -7299,7 +7364,7 @@
             "tool",
             "text"
           ],
-          "title": "ToolResultEnvelope",
+          "title": "ImageToolResultEnvelope",
           "type": "object"
         }
       },
@@ -9480,7 +9545,7 @@
         }
       },
       {
-        "description": "Inspect 1–20 PoE 2 points sequentially. Each sends Ctrl+C and replaces the clipboard. Only verified fresh item copies are returned. Inspect per-point status and next_index. Direct calls only.",
+        "description": "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Only verified copies yield text. Missing ownership triggers a visual attempt; check status, image_status and next_index. Direct calls only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -46568,7 +46633,7 @@
       "extension_gate": "poe2",
       "name": "inspect_item",
       "order": 100007,
-      "output_schema_status": "structured_content_v1",
+      "output_schema_status": "mcp_image_explicit",
       "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
     },
     {

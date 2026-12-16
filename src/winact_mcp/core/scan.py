@@ -54,19 +54,20 @@ def _sample(op: CheckedAction, point: Point, guard: Rectangle) -> Any:
     return pixels
 
 
-def _tooltip(op: CheckedAction, p: ScanPoint, guard: Rectangle, baseline: Any, delay: int) -> tuple[Rectangle, Any] | None:
+def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle, baseline: Any,
+                   delay: int) -> tuple[Rectangle, Any] | None:
     from winact_mcp.core.tooltip import find_tooltip
 
     deadline = time.monotonic() + op.timeout / 1000
     inputs.sleep(op.context, delay / 1000)
-    first = _sample(op, p.point, guard)
+    first = _sample(op, point, guard)
     for _ in range(1 + op.timeout // 60):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         inputs.sleep(op.context, min(remaining, 0.06))
-        second = _sample(op, p.point, guard)
-        bounds = find_tooltip(baseline, first, second, p.point)
+        second = _sample(op, point, guard)
+        bounds = find_tooltip(baseline, first, second, point)
         if bounds is not None:
             return bounds, bounds.crop(second)
         first = second
@@ -77,7 +78,9 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                parse: Callable[[str], dict[str, Any]] | None, images: bool, delay: int) -> None:
     row: dict[str, Any] = p.model_dump()
     frame = op.frame
-    baseline = op.target.capture(frame.region) if images else None
+    # After point one the previous tooltip may still be visible. Never compare
+    # its replacement to the initial frame and mistake a stale card for a new one.
+    baseline = op.target.capture(frame.region) if scan.rows else frame.pixels
     text = None
     if parse is None:
         op.execute(p.point, (guard, frame.patch(*p.point)), hover=True)
@@ -85,9 +88,13 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
         try:
             text = copy_at(op, p.point, guard)
         except FrameRefusal as exc:
-            if str(exc) != "clipboard_not_updated":
+            if str(exc) == "clipboard_owner_unavailable":
+                row["status"] = "clipboard_owner_unavailable"
+                images = True
+            elif str(exc) == "clipboard_not_updated":
+                row["status"] = "no_update"
+            else:
                 raise
-            row["status"] = "no_update"
         if text is not None:
             try:
                 item = parse(text)
@@ -98,7 +105,7 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                            item={k: v for k, v in item.items() if k != "properties"})
     image = None
     if images:
-        image = _tooltip(op, p, guard, baseline, delay)
+        image = sample_tooltip(op, p.point, guard, baseline, delay)
         row["image_status"] = "unverified"
     # Commit only a fully validated point. Never keep a full capture or invalid text.
     if image is not None:
