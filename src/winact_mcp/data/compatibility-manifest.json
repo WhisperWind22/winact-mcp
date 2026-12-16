@@ -9959,7 +9959,7 @@
         }
       },
       {
-        "description": "Read a 12x12 or 24x24 grid in an existing frame without consuming it. Only complete cell-aligned outlines yield scan points. Check unknown_cells.",
+        "description": "Auto-calibrate a visible 12x12 or 24x24 grid from frame_id. Cell centers are geometry, not item evidence. Supply both reference and outline for footprint detection. No input.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -9998,8 +9998,16 @@
           },
           "properties": {
             "empty_reference": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "One confirmed empty full cell in the same frame. Only identical pixels match."
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For footprint detection only: one confirmed empty full cell in this frame. Requires outline_rgb."
             },
             "frame_id": {
               "description": "Current unused observation ID; this analysis does not consume it or send input.",
@@ -10007,39 +10015,59 @@
               "type": "string"
             },
             "outline_rgb": {
-              "description": "Observed RGB triplet of a complete item border on the inner edges of its cells.",
-              "maxItems": 3,
-              "minItems": 3,
-              "prefixItems": [
+              "anyOf": [
                 {
-                  "type": "integer"
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "prefixItems": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
                 },
                 {
-                  "type": "integer"
-                },
-                {
-                  "type": "integer"
+                  "type": "null"
                 }
               ],
-              "title": "Outline Rgb",
-              "type": "array"
+              "default": null,
+              "description": "For footprint detection only: complete inner border RGB. Requires empty_reference.",
+              "title": "Outline Rgb"
             },
             "region": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Exact frame-relative outer bounds of the cell grid, excluding labels."
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Omit for automatic visual calibration. Manual outer grid bounds require size."
             },
             "size": {
-              "description": "Cells per side, either 12 or 24.",
-              "title": "Size",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "12 or 24. Omit to detect; when supplied without region, require this size.",
+              "title": "Size"
             }
           },
           "required": [
-            "frame_id",
-            "region",
-            "size",
-            "empty_reference",
-            "outline_rgb"
+            "frame_id"
           ],
           "title": "grid_scanArguments",
           "type": "object"
@@ -29278,7 +29306,7 @@
         }
       },
       {
-        "description": "Read a 12x12 or 24x24 grid in an existing frame without consuming it. Only complete cell-aligned outlines yield scan points. Check unknown_cells.",
+        "description": "Auto-calibrate a visible 12x12 or 24x24 grid from frame_id. Cell centers are geometry, not item evidence. Supply both reference and outline for footprint detection. No input.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -29313,45 +29341,73 @@
           "additionalProperties": false,
           "properties": {
             "empty_reference": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "One confirmed empty full cell in the same frame. Only identical pixels match."
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For footprint detection only: one confirmed empty full cell in this frame. Requires outline_rgb."
             },
             "frame_id": {
               "description": "Current unused observation ID; this analysis does not consume it or send input.",
               "type": "string"
             },
             "outline_rgb": {
-              "description": "Observed RGB triplet of a complete item border on the inner edges of its cells.",
-              "maxItems": 3,
-              "minItems": 3,
-              "prefixItems": [
+              "anyOf": [
                 {
-                  "type": "integer"
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "prefixItems": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ],
+                  "type": "array"
                 },
                 {
-                  "type": "integer"
-                },
-                {
-                  "type": "integer"
+                  "type": "null"
                 }
               ],
-              "type": "array"
+              "default": null,
+              "description": "For footprint detection only: complete inner border RGB. Requires empty_reference."
             },
             "region": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Exact frame-relative outer bounds of the cell grid, excluding labels."
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Omit for automatic visual calibration. Manual outer grid bounds require size."
             },
             "size": {
-              "description": "Cells per side, either 12 or 24.",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "12 or 24. Omit to detect; when supplied without region, require this size."
             }
           },
           "required": [
-            "frame_id",
-            "region",
-            "size",
-            "empty_reference",
-            "outline_rgb"
+            "frame_id"
           ],
           "type": "object"
         },

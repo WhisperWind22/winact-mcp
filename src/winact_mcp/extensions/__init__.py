@@ -141,7 +141,7 @@ _BUILTINS = (
         tools=(
             ExtensionTool("move_verified", "One drag or pick/place. Direct poe2 mode needs cursor_probe, copies both descriptions with Ctrl+C and verifies slots and cursor. Never retry an uncertain move.", 100008, image=True),
             ExtensionTool("plan_inventory", "Dry run on one grid. Sort known footprints by class and required level (missing first). Check temporary moves and conservation. No input.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
-            ExtensionTool("grid_scan", "Read a 12x12 or 24x24 grid in an existing frame without consuming it. Only complete cell-aligned outlines yield scan points. Check unknown_cells.", 100020, "analysis", read_only=True),
+            ExtensionTool("grid_scan", "Auto-calibrate a visible 12x12 or 24x24 grid from frame_id. Cell centers are geometry, not item evidence. Supply both reference and outline for footprint detection. No input.", 100020, "analysis", read_only=True),
         ),
     ),
     BuiltinExtension(

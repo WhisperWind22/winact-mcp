@@ -309,9 +309,11 @@ class _Checked:
         return await self._scan("hover_scan", frame_id, control_lease_token, points, guard,
                                 timeout_ms, delay_ms, columns, True)
 
-    def grid_scan(self, frame_id: str, region: Rectangle, size: StrictInt,
-                  empty_reference: Rectangle, outline_rgb: tuple[StrictInt, StrictInt, StrictInt]) -> ToolResultEnvelope:
-        from winact_mcp.extensions.grid_vision import scan_grid
+    def grid_scan(self, frame_id: str, region: Rectangle | None = None, size: StrictInt | None = None,
+                  empty_reference: Rectangle | None = None,
+                  outline_rgb: tuple[StrictInt, StrictInt, StrictInt] | None = None) -> ToolResultEnvelope:
+        from winact_mcp.extensions.grid_calibration import calibrate
+        from winact_mcp.extensions.grid_vision import geometry, scan_grid
 
         tool = "grid_scan"
         with self.lease.operation():
@@ -319,7 +321,18 @@ class _Checked:
                 if not self.context.check_policy(tool, {}):
                     raise FrameRefusal("policy_denied")
                 frame = self.frames.observation(frame_id)
-                data = scan_grid(frame.pixels, region, size, empty_reference, outline_rgb)
+                if region is None:
+                    region, size = calibrate(frame.pixels, size)
+                elif size not in (12, 24) or min(region.width, region.height) < size * 5:
+                    raise FrameRefusal("invalid_grid_size")
+                region.crop(frame.pixels)
+                if empty_reference is None and outline_rgb is None:
+                    data = geometry(region, size)
+                elif empty_reference is not None and outline_rgb is not None:
+                    data = scan_grid(frame.pixels, region, size, empty_reference, outline_rgb)
+                else:
+                    raise FrameRefusal("incomplete_grid_evidence")
+                frame.check_age()
                 return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
             except FrameRefusal as exc:
                 return ToolResultEnvelope(tool=tool, status="error", error=str(exc), text="{}")

@@ -1,8 +1,21 @@
 import pytest
 
 from winact_mcp.extensions.grid import Cell, Footprint, Grid, Request, SortItem, plan_inventory
+from winact_mcp.extensions.grid_calibration import calibrate
 from winact_mcp.extensions.grid_vision import scan_grid
-from winact_mcp.state.frames import Rectangle
+from winact_mcp.state.frames import FrameRefusal, Rectangle
+
+
+def test_equally_supported_grids_do_not_select_a_tab_by_accident():
+    import numpy as np
+
+    pixels = np.zeros((300, 660, 3), dtype=np.uint8)
+    for x in (20, 380):
+        for step in range(0, 241, 20):
+            pixels[30:271, x+step] = 134
+            pixels[30+step, x:x+241] = 134
+    with pytest.raises(FrameRefusal, match="grid_ambiguous"):
+        calibrate(pixels)
 
 
 @pytest.mark.parametrize("size", [12, 24])

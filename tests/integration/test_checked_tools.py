@@ -158,6 +158,47 @@ def run(desktop, scenario, extension="checked"):
         desktop.lease.close()
 
 
+def test_auto_grid_remeasures_on_resize_and_ui_scale_change():
+    desktop = Desktop()
+
+    async def scenario(observe, call):
+        for w, h, left, top, side, size in [(1280, 720, 11, 84, 420, 24),
+                                            (1920, 1080, 17, 126, 630, 12),
+                                            (1920, 1080, 38, 200, 714, 12),
+                                            (3440, 1440, 82, 106, 927, 24),
+                                            (1600, 1200, 41, 115, 701, 24),
+                                            (3840, 2160, 33, 252, 1260, 12)]:
+            desktop.window["rect"] = rect(-40, 0, w, h)
+            pixels = desktop.pixels = np.zeros((h, w, 3), dtype=np.uint8)
+            for offset in range(size + 1):
+                i = round(offset * side / size)
+                pixels[top:top+side, left+i] = 42
+                pixels[top+i, left:left+side] = 42
+            # A large opaque item hides some internal rulings.
+            pixels[top+2:top+side//3, left+3:left+side//3] = 130
+            key = (await observe())["frame_id"]
+            result, _ = await call("grid_scan", frame_id=key)
+            assert result["status"] == "ok", result
+            data = result["data"]
+            assert data["grid"]["size"] == size
+            assert "empty_cells" not in data and "points" not in data
+            assert len(data["cell_centers"]) == size ** 2
+            for j, point in enumerate(data["cell_centers"]):
+                y, x = divmod(j, size)
+                assert abs(point["x"] - (left + (x + .5) * side / size)) <= 2
+                assert abs(point["y"] - (top + (y + .5) * side / size)) <= 2
+        wrong, _ = await call("grid_scan", frame_id=key, size=24)
+        assert wrong["error"] == "grid_size_mismatch"
+        missing, _ = await call("grid_scan", frame_id=key, outline_rgb=[0, 0, 0])
+        assert missing["error"] == "incomplete_grid_evidence"
+        desktop.pixels.fill(0)
+        blank, _ = await call("grid_scan", frame_id=(await observe())["frame_id"])
+        assert blank["error"] == "grid_not_found"
+        assert desktop.events == []
+
+    run(desktop, scenario, "poe2")
+
+
 def test_grid_points_reuse_the_observation_and_refuse_consumed_frames():
     desktop = Desktop()
     desktop.response = "normal"

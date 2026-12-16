@@ -8,6 +8,21 @@ from winact_mcp.extensions.grid import Cell, Footprint, Grid, plan_inventory
 from winact_mcp.state.frames import FrameRefusal, Rectangle
 
 
+def geometry(region: Rectangle, size: int) -> dict[str, Any]:
+    """Partition exactly as plan_inventory does, including fractional pitches."""
+    xs = [region.left + i * region.width // size for i in range(size + 1)]
+    ys = [region.top + i * region.height // size for i in range(size + 1)]
+    return {
+        "grid": {"size": size, **region.model_dump()},
+        "cell_width": region.width / size, "cell_height": region.height / size,
+        "x_edges": xs, "y_edges": ys,
+        "cell_centers": [
+            {"id": f"c{x+1}r{y+1}", "x": (xs[x] + xs[x+1]) // 2, "y": (ys[y] + ys[y+1]) // 2}
+            for y in range(size) for x in range(size)
+        ],
+    }
+
+
 def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectangle,
               outline_rgb: tuple[int, int, int]) -> dict[str, Any]:
     """Require complete borders, not identical icons or a failed clipboard read."""

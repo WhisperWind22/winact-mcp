@@ -44,14 +44,33 @@ def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle]]:
     structure in the observation and revalidate each selected region at delivery.
     """
     window, region = frame.window.bounds, frame.region
+    from winact_mcp.extensions.grid_calibration import calibrate
+
     scale = window.height / 1440
+    # Locate stash chrome relative to the actual grid even when the UI
+    # scale differs from the window scale. Never infer a stash from a grid
+    # on the inventory side. Frames without a lattice still need guards.
+    stash = None
+    try:
+        grid, _ = calibrate(frame.pixels)
+    except FrameRefusal:
+        pass
+    else:
+        if grid.center[0] + region.left < window.left + window.width // 2:
+            stash = grid
     anchors: list[Rectangle] = []
     parking: list[Rectangle] = []
 
     def feature(x: int, y: int, w: int, h: int) -> Rectangle | None:
-        left = window.left - region.left + round(x * scale) + (window.width if x < 0 else 0)
-        top = window.top - region.top + round(y * scale)
-        width, height = round(w * scale), round(h * scale)
+        if stash is not None and x >= 0:
+            factor = stash.width / 840
+            left = stash.left + round((x - 22) * factor)
+            top = stash.top + round((y - 168) * stash.height / 840)
+        else:
+            factor = scale
+            left = window.left - region.left + round(x * scale) + (window.width if x < 0 else 0)
+            top = window.top - region.top + round(y * scale)
+        width, height = round(w * factor), round(h * factor)
         if (min(width, height) < 2 or min(left, top) < 0
                 or left + width > region.width or top + height > region.height):
             return None

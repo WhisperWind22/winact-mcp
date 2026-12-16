@@ -225,10 +225,10 @@ _OVERRIDES: dict[str, dict[str, str]] = {
     } for name in ("operation_cancel", "operation_results")},
     "grid_scan": {
         "frame_id": "Current unused observation ID; this analysis does not consume it or send input.",
-        "region": "Exact frame-relative outer bounds of the cell grid, excluding labels.",
-        "size": "Cells per side, either 12 or 24.",
-        "empty_reference": "One confirmed empty full cell in the same frame. Only identical pixels match.",
-        "outline_rgb": "Observed RGB triplet of a complete item border on the inner edges of its cells.",
+        "region": "Omit for automatic visual calibration. Manual outer grid bounds require size.",
+        "size": "12 or 24. Omit to detect; when supplied without region, require this size.",
+        "empty_reference": "For footprint detection only: one confirmed empty full cell in this frame. Requires outline_rgb.",
+        "outline_rgb": "For footprint detection only: complete inner border RGB. Requires empty_reference.",
     },
     "operation_status": {
         "frame_id": "ID submitted with the checked action, including the continuation ID for place. Not the operation ID.",
