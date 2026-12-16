@@ -15,23 +15,30 @@ from winact_mcp.state.frames import FrameRefusal
 
 @dataclass(slots=True, repr=False)
 class Checkpoint:
-    """No item data or authorization: just a layout digest and pending indices."""
+    """One expiring series. Only confirmed descriptions may cross a lease boundary."""
 
     layout: bytes
     next_index: int
-    retry: set[int] = field(default_factory=set)
+    retry: dict[int, None] = field(default_factory=dict)
+    confirmed: dict[int, str] = field(default_factory=dict)
+    texts: dict[str, str] = field(default_factory=dict)
     key: str = field(default_factory=lambda: secrets.token_hex(16))
 
     def page(self, total: int, retry_only: bool) -> list[int]:
         if retry_only:
-            return sorted(self.retry)[:20]
+            # Failed retries go to the back so a stubborn first page cannot
+            # starve later misses.
+            from itertools import islice
+
+            return list(islice(self.retry, 20))
         return list(range(self.next_index, min(total, self.next_index + 20)))
 
-    def advance(self, index: int, usable: bool) -> None:
-        if usable:
-            self.retry.discard(index)
+    def advance(self, index: int, row: dict[str, Any]) -> None:
+        self.retry.pop(index, None)
+        if row["usable"]:
+            self.confirmed[index] = row["text_ref"]
         else:
-            self.retry.add(index)
+            self.retry[index] = None
         self.next_index = max(self.next_index, index + 1)
 
 
@@ -62,9 +69,18 @@ class Scan:
             confirmed = sum(row["usable"] for row in self.rows)
             preview = sum(row["status"] == "unconfirmed" for row in self.rows)
             result.update(confirmed=confirmed, unconfirmed=preview, failed=len(self.rows) - confirmed - preview,
-                          retry_indices=sorted(state.retry), resume_id=state.key,
+                          retry_indices=list(state.retry),
                           next_index=state.next_index if state.next_index < self.total else None)
         return result
+
+    def series(self) -> dict[str, Any]:
+        """Never put the continuation capability in status, cancel or history."""
+        state = self.checkpoint
+        if state is None:
+            return {}
+        indices = sorted(state.confirmed)
+        return {"resume_id": state.key, "confirmed_indices": indices,
+                "confirmed_refs": [state.confirmed[index] for index in indices]}
 
     def keep_image(self, key: str, crop: Any) -> bool:
         if self.image_bytes + crop.nbytes > 16 * 1024 * 1024:
@@ -99,6 +115,15 @@ class ScanResults:
         if not scan or scan.frame_id != frame_id or scan.owner != sha256(token.encode()).digest():
             return None
         return scan if scan.running or time.monotonic() < scan.expires else None
+
+    def resume(self, key: str, layout: bytes) -> Checkpoint:
+        """No access to old receipts, images, previews or credentials."""
+        scan = self.current
+        if (scan is None or scan.running or scan.checkpoint is None or time.monotonic() >= scan.expires
+                or len(key) != 32 or not key.isascii() or not secrets.compare_digest(scan.checkpoint.key, key)
+                or scan.checkpoint.layout != layout):
+            raise FrameRefusal("scan_context_changed")
+        return scan.checkpoint
 
     def finish(self, scan: Scan) -> None:
         scan.running = False

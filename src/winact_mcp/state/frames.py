@@ -58,6 +58,7 @@ class Continuation:
     owner: str = field(repr=False)
     operation_id: str
     regions: tuple[Rectangle, ...]
+    fingerprint: str | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -121,6 +122,16 @@ class FrameStore:
         frame = self._frame
         if frame is None or key != self._key or frame.pending:
             raise FrameRefusal("stale_frame")
+        frame.check_age()
+        return frame
+
+    def inspect(self, key: str, token: str) -> Frame:
+        """Peek at evidence without spending a pickup continuation."""
+        frame = self._frame
+        if frame is None or key != self._key:
+            raise FrameRefusal("stale_frame")
+        if frame.pending and frame.pending.owner != token:
+            raise FrameRefusal("invalid_continuation")
         frame.check_age()
         return frame
 

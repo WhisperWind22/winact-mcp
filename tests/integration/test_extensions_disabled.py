@@ -163,7 +163,8 @@ def test_checked_is_game_free_in_discovery_direct_calls_and_batch() -> None:
     async def scenario() -> None:
         checked = AppConfig(enabled_extensions=frozenset({"checked"}))
         inventory_tools = {"move_verified", "plan_inventory", "grid_scan"}
-        poe2_tools = {"inspect_item", "compare_items", "compare_loadouts", "inspect_many"}
+        poe2_tools = {"inspect_item", "compare_items", "compare_loadouts", "inspect_many",
+                      "cursor_state", "execute_inventory_plan", "inventory_move_journal"}
         games = {"wow_drag_drop", "play_script"} | inventory_tools | poe2_tools
         checked_names = await _listed_names(checked)
         general = set(checked_names)
@@ -177,6 +178,7 @@ def test_checked_is_game_free_in_discovery_direct_calls_and_batch() -> None:
         assert [name for name in poe2_names if name in general] == checked_names
         assert [name for name in poe2_names if name not in general] == [
             "inspect_item", "move_verified", "plan_inventory", "compare_items", "compare_loadouts", "inspect_many", "grid_scan",
+            "cursor_state", "execute_inventory_plan", "inventory_move_journal",
         ]
         combined = frozenset({"poe2", "inventory", "wow", "checked"})
         names = await _listed_names(AppConfig(enabled_extensions=combined))

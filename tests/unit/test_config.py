@@ -115,6 +115,11 @@ def test_destructive_policy_and_recursive_redaction() -> None:
     }
 
 
+def test_scan_and_transfer_capabilities_are_private():
+    values = dict(resume_id="scan", continuation_id="held", renew_token="lease")
+    assert redact_sensitive(values) == dict.fromkeys(values, "[REDACTED]")
+
+
 def test_generic_profiles_validate_and_merge_without_product_defaults() -> None:
     assert list_profiles() == ["balanced", "fast", "safe"]
     assert all("wow" not in name and "game" not in name for name in PROFILES)

@@ -577,19 +577,20 @@ def test_ownerless_confirmation_uses_stable_card_or_two_fresh_copies(monkeypatch
         assert data["effect_verified"] is (change == "none")
         if not single and change == "none":
             assert desktop.cursor == (-38, 2)
-        if change in {"foreign", "focus"}:
-            assert result["error"] == ("target_mismatch" if change == "focus" else "clipboard_owner_mismatch")
+        if change in {"foreign", "focus", "position"}:
+            assert result["error"] == {"focus": "target_mismatch", "foreign": "clipboard_owner_mismatch",
+                                       "position": "guard_changed"}[change]
             assert "Quiet Pace" not in str(result)
             return
         row = data if single else data["results"][0]
         assert not row["owner_verified"] and row["owner_status"] == "null_owner"
         assert row["usable"] is (change == "none")
         assert ("text_ref" in row) == ("text" in row) == row["usable"]
-        if change in {"copy", "ocr", "position"}:
+        if change in {"copy", "ocr"}:
             assert "item" not in row
         assert row["confirmation"] == {
             "none": "tooltip_confirmed", "ocr": "tooltip_mismatch", "copy": "copy_mismatch",
-            "revision": "clipboard_not_updated", "position": "item_position_changed",
+            "revision": "clipboard_not_updated",
         }[change]
 
     run(desktop, scenario, "poe2")
@@ -619,7 +620,7 @@ def test_scan_clears_overlay_but_never_copies_from_a_changed_patch(persistent):
         if persistent:
             assert result["error"] == "guard_changed" and result["data"]["next_index"] == 1
         else:
-            assert result["data"]["effect_verified"] and positions[-1] == (-20, 10)
+            assert result["data"]["effect_verified"] and positions[-2:] == [(-20, 10), (-38, 2)]
 
     run(desktop, scenario, "poe2")
 

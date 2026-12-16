@@ -89,6 +89,7 @@ class CompactResult(BaseModel):
     tool: str
     status: ResultStatus
     data: dict[str, Any]
+    lease_remaining_ms: int = Field(default=0, ge=0)
     error: str | None = None
     image: dict[str, Any] | None = None
 
@@ -108,6 +109,7 @@ class ToolResultEnvelope(BaseModel):
     tool: str
     text: str
     data: dict[str, Any] = Field(default_factory=dict)
+    lease_remaining_ms: int = Field(default=0, ge=0)
     error: str | None = None
     compatibility: dict[str, Any] = Field(default_factory=dict)
 

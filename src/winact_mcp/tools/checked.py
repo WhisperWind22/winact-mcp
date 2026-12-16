@@ -16,11 +16,12 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
-from winact_mcp.core.scan import ScanPoint, layout_digest, scan_point, validate_scan
+from winact_mcp.core.scan import ScanPoint, layout_digest, revalidate_series, scan_point, validate_scan
 from winact_mcp.core.scan_guard import ScanGuard
 from winact_mcp.schemas import ImagePayload, ImageToolResultEnvelope, ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FRAME_TTL, FrameRefusal, FrameStore, Rectangle
+from winact_mcp.state.move_journal import MoveJournal
 from winact_mcp.state.operation_history import OperationHistory
 from winact_mcp.state.scan_results import Checkpoint, Scan, ScanResults
 from winact_mcp.tools.context import ToolContext
@@ -54,11 +55,14 @@ def _image(tool: str, data: dict[str, Any], pixels: Any = None,
     ))
 
 
-def _summary(row: dict[str, Any]) -> dict[str, Any]:
+def _summary(row: dict[str, Any], *, omit_text: bool) -> dict[str, Any]:
     if "item" not in row:
         return row
     item = {k: v for k, v in row["item"].items() if k not in {"properties", "requirements"} and v is not None}
-    return {**row, "item": item}
+    summary = {**row, "item": item}
+    if omit_text:
+        summary.pop("text", None)
+    return summary
 
 
 def _save_details(scan: Scan, data: dict[str, Any], error: str | None) -> None:
@@ -75,13 +79,13 @@ def _save_details(scan: Scan, data: dict[str, Any], error: str | None) -> None:
 class _Checked:
     def __init__(self, context: ToolContext, *, compact: bool, poe2: bool = False) -> None:
         self.poe2 = poe2
-        self.checkpoint: Checkpoint | None = None
         self.compact = compact
         self.context = context
         self._poe2_allow_ownerless = not context.config.get("poe2_require_clipboard_owner", False)
         self.lease = inputs.lease(context)
         self.frames = FrameStore(self.lease)
         self.history = OperationHistory()
+        self.move_journal = MoveJournal()
         self.scans = ScanResults(self.lease)
         self.target = FrameTarget(context.backends, lambda region: _capture_frame(context, region=region.as_monitor()))
 
@@ -160,7 +164,7 @@ class _Checked:
                 return ToolResultEnvelope(tool=tool, status="error", error=str(exc), text="{}")
 
     def operation_results(self, frame_id: str, control_lease_token: str, offset: StrictInt = 0,
-                          ref: str | None = None) -> ImageToolResultEnvelope:
+                          ref: str | None = None, refs: list[str] | None = None) -> ImageToolResultEnvelope:
         tool = "operation_results"
         with self.lease.operation():
             try:
@@ -168,6 +172,13 @@ class _Checked:
                 scan = self.scans.find(frame_id, control_lease_token)
                 if not scan:
                     raise FrameRefusal("scan_not_available")
+                if refs is not None:
+                    if ref is not None or offset or not 1 <= len(refs) <= 20 or len(set(refs)) != len(refs):
+                        raise FrameRefusal("invalid_references")
+                    self._authorize("get_clipboard", control_lease_token)
+                    if any(key not in scan.texts for key in refs):
+                        raise FrameRefusal("unknown_reference")
+                    return _image(tool, {"results": [{"text_ref": key, "text": scan.texts[key]} for key in refs]})
                 if ref is not None:
                     if ref in scan.images:
                         self._authorize("screenshot", control_lease_token)
@@ -178,12 +189,13 @@ class _Checked:
                     raise FrameRefusal("unknown_reference")
                 if not 0 <= offset <= len(scan.rows):
                     raise FrameRefusal("invalid_offset")
-                if scan.texts:
+                if scan.tool in {"inspect_item", "inspect_many"}:
                     self._authorize("get_clipboard", control_lease_token)
                 if scan.details is not None and scan.tool == "inspect_item":
                     return _image(tool, scan.details)
                 end = min(len(scan.rows), offset + 5)
-                return _image(tool, {**(scan.details or scan.progress()), "running": scan.running,
+                details = scan.details or {**scan.progress(), **scan.series()}
+                return _image(tool, {**details, "running": scan.running,
                                     "results": scan.rows[offset:end],
                                     "next_offset": end if end < len(scan.rows) else None})
             except FrameRefusal as exc:
@@ -192,7 +204,8 @@ class _Checked:
     async def _scan(self, tool: str, frame_id: str, token: str, points: list[ScanPoint],
                     guard: Rectangle, timeout: int, delay: int, columns: int, images: bool,
                     allow_ownerless: bool = False, start_index: int = 0, guards: list[Rectangle] | None = None,
-                    resume_id: str | None = None, retry_only: bool = False) -> ImageToolResultEnvelope:
+                    resume_id: str | None = None, retry_only: bool = False,
+                    compact: bool = False) -> ImageToolResultEnvelope:
         scan: Scan | None = None
         error = None
         sheet = None
@@ -217,28 +230,32 @@ class _Checked:
 
                     if not poe2.matches_process(frame.window.process):
                         raise FrameRefusal("unsupported_process")
+                    self._authorize("screenshot", token)
+                    self._authorize("get_clipboard", token)
                     active_guard = ScanGuard(op, guard, guards)
-                    layout = layout_digest(frame, points, active_guard.controls)
+                    layout = layout_digest(frame, points, active_guard, allow_ownerless)
                     if resume_id is not None:
-                        state = self.checkpoint
-                        if state is None or state.key != resume_id or state.layout != layout:
-                            raise FrameRefusal("scan_context_changed")
+                        state = self.scans.resume(resume_id, layout)
                         if start_index not in (0, state.next_index):
                             raise FrameRefusal("invalid_scan_points")
+                        revalidate_series(op, points, active_guard, allow_ownerless, layout)
                     elif retry_only:
                         raise FrameRefusal("resume_required")
                     else:
                         state = Checkpoint(layout, start_index)
                     indices = state.page(len(points), retry_only)
-                    if not indices:
+                    if not indices and (retry_only or not state.confirmed):
                         raise FrameRefusal("no_pending_points")
-                    start_index = indices[0]
+                    # A completed series can be rebound to a replacement lease
+                    # without hovering or replaying any confirmed point.
+                    start_index = indices[0] if indices else state.next_index
                     page = [points[i] for i in indices]
-                    self.checkpoint = state
                 data["operation_id"] = frame_id
                 scan = self.scans.begin(frame_id, token, tool, len(points))
                 scan.start_index = start_index
                 scan.checkpoint = state
+                if state is not None:
+                    scan.texts = state.texts
 
             for index, point in enumerate(page):
                 # No thread-affine capture backend or held input crosses a worker boundary.
@@ -253,17 +270,14 @@ class _Checked:
                         raise FrameRefusal("held_input")
                     op.frame.check_age()
                     scan_point(op, scan, point, active_guard, images=images, delay=delay,
-                               allow_ownerless=allow_ownerless)
-                    if state is not None and isinstance(active_guard, ScanGuard):
+                               allow_ownerless=allow_ownerless, compact=compact)
+                    if state is not None:
                         row = scan.rows[-1]
                         row["index"] = indices[index]
-                        state.advance(indices[index], row["usable"])
-                        if (not row.get("owner_verified", False) or
-                                (index + 1 == len(page) and state.next_index < len(points))):
-                            active_guard.park()
+                        state.advance(indices[index], row)
             more = state is not None and state.next_index < len(points)
-            data["effect_verified"] = all(row["status"] == "ok" for row in scan.rows)
-            data["last_confirmed_step"] = "page_completed" if more else "scan_completed"
+            data["effect_verified"] = bool(scan.rows) and all(row["status"] == "ok" for row in scan.rows)
+            data["last_confirmed_step"] = ("page_completed" if more else "scan_completed") if page else "layout_verified"
         except asyncio.CancelledError:
             error = "cancelled"
             raise
@@ -277,10 +291,11 @@ class _Checked:
             if scan:
                 with self.lease.operation():
                     data.update(scan.progress())
-                    if self.compact:
+                    data.update(scan.series())
+                    if self.compact or compact:
                         _save_details(scan, data, error)
-                    data["results"] = ([_summary(row) for row in scan.rows]
-                                       if self.compact and tool == "inspect_many" else scan.rows)
+                    data["results"] = ([_summary(row, omit_text=compact) for row in scan.rows]
+                                       if (self.compact or compact) and tool == "inspect_many" else scan.rows)
                     self.scans.finish(scan)
                     self.history.record(frame_id, token, tool, data, error)
         if scan and scan.rows and (images or scan.images):
@@ -294,14 +309,15 @@ class _Checked:
                            capture_tooltips: StrictBool = False, delay_ms: StrictInt = 250,
                            columns: StrictInt = 3, allow_ownerless: StrictBool = True,
                            start_index: StrictInt = 0, guards: list[Rectangle] | None = None,
-                           resume_id: str | None = None, retry_only: StrictBool = False) -> ImageToolResultEnvelope:
+                           resume_id: str | None = None, retry_only: StrictBool = False,
+                           compact: StrictBool = False) -> ImageToolResultEnvelope:
         from winact_mcp.core.item_evidence import ocr_session
 
         with ocr_session():
             return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
-                                    timeout_ms, delay_ms, columns, capture_tooltips,
+                                    timeout_ms, delay_ms, columns, capture_tooltips and not compact,
                                     self._poe2_allow_ownerless and allow_ownerless, start_index,
-                                    guards, resume_id, retry_only)
+                                    guards, resume_id, retry_only, compact)
 
     async def hover_scan(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                          control_lease_token: str, timeout_ms: StrictInt = 1500,
@@ -376,6 +392,8 @@ class _Checked:
             # A stale replay or wrong owner must never overwrite the original receipt.
             if consumed:
                 self.history.record(frame_id, token, tool, data, error)
+                if tool == "move_verified" and not error and data.get("mode") in ("poe2", "recover"):
+                    self.move_journal.record(token, frame_id, data)
                 if tool == "inspect_item":
                     scan = self.scans.begin(frame_id, token, tool, 1)
                     if "text_ref" in data:
@@ -406,7 +424,25 @@ class _Checked:
 
         return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect, fresh=False)
 
-    def move_verified(self, frame_id: str, mode: Literal["drag", "pick", "place", "poe2"],
+    def cursor_state(self, frame_id: str, control_lease_token: str, source: Rectangle | None = None,
+                     empty_reference: Rectangle | None = None) -> ToolResultEnvelope:
+        from winact_mcp.extensions.cursor import cursor_evidence
+
+        tool = "cursor_state"
+        with self.lease.operation():
+            try:
+                self._authorize(tool, control_lease_token)
+                if not self.context.check_policy("screenshot", {}):
+                    raise FrameRefusal("policy_denied")
+                frame = self.frames.inspect(frame_id, control_lease_token)
+                data = cursor_evidence(self.target, frame, source, empty_reference)
+                self.lease.check_expiry()
+                return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
+            except (FrameRefusal, ControlLeaseExpiredError) as exc:
+                reason = str(exc) if isinstance(exc, FrameRefusal) else "control_lease_expired"
+                return ToolResultEnvelope(tool=tool, status="error", error=reason, text="{}")
+
+    def move_verified(self, frame_id: str, mode: Literal["drag", "pick", "place", "poe2", "recover"],
                       source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
                       guard: Rectangle, control_lease_token: str,
                       timeout_ms: StrictInt = 1000, cursor_probe: Rectangle | None = None,
@@ -414,21 +450,28 @@ class _Checked:
         def move(op: CheckedAction) -> None:
             from winact_mcp.extensions.inventory import transfer
 
-            if mode == "poe2" and not self.poe2:
+            if mode in ("poe2", "recover") and not self.poe2:
                 raise FrameRefusal("poe2_extension_required")
             transfer(op, self.frames, mode, source, destination, empty_reference, guard, cursor_probe,
                      expected_fingerprint)
 
         return self._run(
             "move_verified", frame_id, control_lease_token, timeout_ms, move,
-            place=mode == "place", cursor_state="unknown",
+            place=mode in ("place", "recover"), cursor_state="unknown",
         )
 
 
 def tool_handlers(context: ToolContext, *, compact: bool = False, poe2: bool = False) -> dict[str, ToolHandler]:
     app = _Checked(context, compact=compact, poe2=poe2)
-    return {fn.__name__: fn for fn in (
-        app.observe, app.act_checked, app.inspect_item, app.move_verified,
+    handlers: dict[str, ToolHandler] = {fn.__name__: fn for fn in (
+        app.observe, app.act_checked, app.inspect_item, app.move_verified, app.cursor_state,
         app.observe_regions, app.operation_status, app.operation_history,
         app.inspect_many, app.hover_scan, app.operation_cancel, app.operation_results, app.pan_checked, app.grid_scan,
     )}
+    if poe2:
+        from winact_mcp.extensions.plan_execution import PlanExecutor
+
+        executor = PlanExecutor(app)
+        handlers.update(execute_inventory_plan=executor.execute_inventory_plan,
+                        inventory_move_journal=executor.inventory_move_journal)
+    return handlers

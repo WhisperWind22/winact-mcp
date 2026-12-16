@@ -20,6 +20,8 @@ CONFIG_FILENAME = "config.local.toml"
 POLICY_MODES = frozenset({"require_force", "allow", "deny"})
 SENSITIVE_KEYWORDS = (
     "token",
+    "resume_id",
+    "continuation_id",
     "secret",
     "password",
     "passwd",
@@ -35,6 +37,8 @@ SENSITIVE_KEYWORDS = (
 _REDACTED_TEXT_MARKERS = (
     "bearer ",
     "token=",
+    "resume_id=",
+    "continuation_id=",
     "password=",
     "passwd=",
     "secret=",
@@ -46,7 +50,7 @@ _REDACTED_TEXT_MARKERS = (
 
 _BEARER_RE = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
 _KEY_VALUE_RE = re.compile(
-    r"(?i)\b(token|secret|password|passwd|api[_-]?key|apikey|authorization|credential|cookie|auth)"
+    r"(?i)\b(token|renew_token|resume_id|continuation_id|secret|password|passwd|api[_-]?key|apikey|authorization|credential|cookie|auth)"
     r"(\s*[:=]\s*)([^\s,;]+)"
 )
 _PRIVATE_PATH_RES = (

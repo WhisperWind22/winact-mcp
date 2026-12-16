@@ -73,6 +73,7 @@ def test_replayed_frame_never_replaces_original_receipt():
         guard = Rectangle(left=0, top=0, width=1, height=1)
         original = checked.inspect_item(frame_id, 0, 0, guard, token)
         assert original.error == "unsupported_process"
+        assert lease.acquire(owner="other", ttl_ms=60_000, renew_token=token)["renewed"]
         replay = checked.inspect_item(frame_id, 0, 0, guard, token)
         assert replay.error == "stale_frame"
         saved = checked.operation_status(frame_id, token).data

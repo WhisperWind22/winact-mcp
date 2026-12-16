@@ -43,7 +43,7 @@ _ACTION_STATUSES = frozenset({
 _OPERATION_STATUSES = _STATUSES | _ACTION_STATUSES | frozenset({
     "clicked", "dragged", "typed", "hotkey", "scrolled", "key_down", "key_up",
     "tap", "moved_relative", "dry_run", "release_attempted", "released",
-    "released_with_errors", "not_released", "acquired", "busy", "launched",
+    "released_with_errors", "not_released", "acquired", "renewed", "busy", "launched",
 })
 _ERROR_CODES = _ACTION_STATUSES | frozenset(value.lower() for value in _ACTION_STATUSES) | frozenset({
     "action_delivery_failed", "control_lease_required", "text_too_large", "empty_keys",
@@ -60,7 +60,7 @@ _ENUM_FIELDS = {
     "operation_status": _OPERATION_STATUSES,
     "action_status": _ACTION_STATUSES,
     "error_code": _ERROR_CODES,
-    "reason_code": frozenset({"cleanup_incomplete", "busy", "closed", "missing", "expired", "not_owner", "no_active_lease"}),
+    "reason_code": frozenset({"cleanup_incomplete", "busy", "closed", "missing", "expired", "not_owner", "no_active_lease", "renew_force_conflict"}),
     "action_stage": frozenset({"preflight", "input", "verification", "cleanup", "completed"}),
     "delivery_stage": frozenset({"input", "mouse", "key", "wheel", "unicode", "drag", "cleanup_release", "script_key_down", "script_mouse_down"}),
     "verification_kind": frozenset({"changed", "unchanged", "color", "template_present", "template_absent", "window_state", "disabled", "launch"}),

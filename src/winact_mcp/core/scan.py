@@ -13,7 +13,7 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.core.scan_guard import ScanGuard
+from winact_mcp.core.scan_guard import ScanGuard, _delivery_match, guard_diagnostics
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.scan_results import Scan
 
@@ -40,16 +40,37 @@ def validate_scan(frame: Frame, points: list[ScanPoint], guard: Rectangle, delay
         frame.screen(p.point)
 
 
-def layout_digest(frame: Frame, points: list[ScanPoint], controls: tuple[Rectangle, ...]) -> bytes:
-    """Bind a continuation to the same window, guard pixels and every requested cell."""
-    digest = sha256(repr((frame.window, frame.region)).encode())
-    for region in controls:
+def layout_digest(frame: Frame, points: list[ScanPoint], guard: ScanGuard, allow_ownerless: bool) -> bytes:
+    """Bind a series to the policy, controls, calibrated lattice and ordered points."""
+    import numpy as np
+
+    digest = sha256(repr((frame.window, frame.region, allow_ownerless, guard.grid)).encode())
+    for region in guard.controls:
         digest.update(region.model_dump_json().encode())
-        digest.update(region.crop(frame.pixels).tobytes())
+        digest.update(np.ascontiguousarray(region.crop(frame.pixels)))
+    if guard.grid is not None:
+        digest.update(np.ascontiguousarray(guard.grid.crop(frame.pixels)))
     for point in points:
         digest.update(point.model_dump_json().encode())
-        digest.update(frame.patch(*point.point).crop(frame.pixels).tobytes())
+        digest.update(np.ascontiguousarray(frame.patch(*point.point).crop(frame.pixels)))
     return digest.digest()
+
+
+def revalidate_series(op: CheckedAction, points: list[ScanPoint], guard: ScanGuard,
+                      allow_ownerless: bool, layout: bytes) -> None:
+    """A fresh observation is necessary but not sufficient to release prior text."""
+    frame = op.frame
+    target = op.target
+    point = frame.screen(points[0].point)
+    target.check(frame, point)
+    current = target.capture(frame.region)
+    target.check(frame, point)
+    if target.cursor() != frame.cursor:
+        raise FrameRefusal("cursor_moved")
+    if layout_digest(replace(frame, pixels=current), points, guard, allow_ownerless) != layout:
+        raise FrameRefusal("scan_context_changed")
+    inputs.lease(op.context).check_expiry()
+    frame.check_age()
 
 
 def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard) -> Any:
@@ -61,6 +82,7 @@ def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard) -> An
     pixels = target.capture(frame.region)
     target.check(frame, cursor)
     if not same_pixels(guard.crop(pixels), guard.crop(frame.pixels)):
+        op.data.update(guard_diagnostics((guard,), frame.pixels, pixels))
         raise FrameRefusal("guard_changed")
     if target.cursor() != cursor:
         raise FrameRefusal("cursor_moved")
@@ -96,6 +118,8 @@ _LOCAL_FAILURES = {
     "clipboard_busy": "clipboard_busy",
     "clipboard_text_unavailable": "clipboard_text_unavailable",
     "clipboard_sequence_changed": "clipboard_sequence_changed",
+    "clipboard_sequence_unavailable": "clipboard_sequence_unavailable",
+    "clipboard_read_failed": "clipboard_read_failed",
 }
 
 
@@ -147,7 +171,8 @@ def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
 
 
 def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ownerless: bool,
-                  images: bool, delay: int, ref: str) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
+                  images: bool, delay: int, ref: str,
+                  capture_fallback: bool = True) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
     from winact_mcp.extensions.poe2 import parse_item
 
     baseline = guard.begin(point)
@@ -191,9 +216,9 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
                 row["status"] = confirmation
             else:
                 row.update(status="unconfirmed", item=item)
-    if row["status"] == "clipboard_owner_unavailable" and op.context.check_policy("screenshot", {}):
+    if capture_fallback and row["status"] == "clipboard_owner_unavailable" and op.context.check_policy("screenshot", {}):
         image = sample_tooltip(op, point, guard, baseline, delay)
-    guard.finish(point)
+    guard.finish(point, image)
     return row, image
 
 
@@ -205,14 +230,13 @@ def read_confirmed(op: CheckedAction, point: Point, guard: Rectangle) -> str:
                            ref="text:item")
     if not row["usable"]:
         raise FrameRefusal(row["status"])
-    tracker.park()
     return str(row["text"])
 
 
 def park_cursor(op: CheckedAction, guard: Rectangle) -> None:
     # The guard is itself a validated target. No key or click is sent while
     # the next item's patch is occluded. Never adopt the overlay as baseline.
-    op.execute(guard.center, (guard,), hover=True)
+    op.execute(guard.center, (guard,), hover=True, pixel_match=_delivery_match(op, (guard,), (guard,), exact=True))
     op.frame = replace(op.frame, cursor=op.frame.screen(guard.center))
     inputs.sleep(op.context, 0.12)
 
@@ -244,20 +268,21 @@ def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
                 inputs.sleep(op.context, 0.05)
                 baseline = op.target.capture(frame.region)
             # execute() still validates both regions immediately before input.
-    op.execute(p.point, (guard, frame.patch(*p.point)), hover=True)
+    regions = (guard, frame.patch(*p.point))
+    op.execute(p.point, regions, hover=True, pixel_match=_delivery_match(op, regions, (guard,), exact=True))
     image = sample_tooltip(op, p.point, guard, baseline, delay)
     op.frame = replace(frame, cursor=frame.screen(p.point))
     return image
 
 
 def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | ScanGuard, *,
-               images: bool, delay: int, allow_ownerless: bool = False) -> None:
+               images: bool, delay: int, allow_ownerless: bool = False, compact: bool = False) -> None:
     row = p.model_dump()
     if isinstance(guard, ScanGuard):
         evidence, image = inspect_point(op, p.point, guard, allow_ownerless=allow_ownerless,
-                                        images=images, delay=delay, ref=f"text:{p.id}")
+                                        images=images, delay=delay, ref=f"text:{p.id}", capture_fallback=not compact)
         row.update(evidence)
-        images |= row["status"] == "clipboard_owner_unavailable"
+        images |= not compact and row["status"] == "clipboard_owner_unavailable"
     else:
         image = _hover(op, scan, p, guard, delay)
     if images:

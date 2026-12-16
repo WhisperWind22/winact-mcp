@@ -8,10 +8,11 @@ from contextvars import ContextVar
 from functools import partial, wraps
 import inspect
 from threading import Event
-from typing import Any, cast
+from typing import Annotated, Any, cast
 import uuid
 
 from anyio import CancelScope
+from pydantic import BeforeValidator, Field
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import (
@@ -849,12 +850,49 @@ def stop_all_input(context: ToolContext, profile: str | None = None, input_backe
     return input_result("stop_all_input", payload)
 
 
-def control_lease_acquire(context: ToolContext, owner: str = "agent", ttl_ms: int = _DEFAULT_LEASE_TTL_MS, force: bool = False) -> ToolResultEnvelope:
-    if not context.check_policy("control_lease_acquire", {"owner": owner, "ttl_ms": ttl_ms, "force": force}):
-        return policy_refusal("control_lease_acquire", "policy_denied")
-    result = inputs.lease(context).acquire(owner=owner, ttl_ms=max(1, int(ttl_ms)), force=force)
-    lease = result.get("lease") if result.get("acquired") else ControlLeaseManager.public_lease(result.get("lease"))
-    return input_result("control_lease_acquire", {"status": "acquired" if result.get("acquired") else "busy", "owner": owner, "force": bool(force), "lease": lease, "reason": result.get("reason")})
+def _renewal_value(value: Any) -> Any:
+    # FastMCP pre-parses the literal string "null" for optional arguments.
+    # An explicit bad token must never become an acquire or force replacement.
+    if value is None:
+        raise ValueError("renew_token_required")
+    return value
+
+
+def _omit_renewal_default(schema: dict[str, Any]) -> None:
+    # Omission is valid; null is not a value clients should fill in.
+    schema.pop("default", None)
+
+
+_RenewToken = Annotated[
+    str | None, BeforeValidator(_renewal_value, json_schema_input_type=str),
+    Field(json_schema_extra=_omit_renewal_default),
+]
+
+
+def control_lease_acquire(
+    context: ToolContext, owner: str = "agent", ttl_ms: int = _DEFAULT_LEASE_TTL_MS,
+    force: bool = False, renew_token: _RenewToken = None,
+) -> ToolResultEnvelope:
+    tool = "control_lease_acquire"
+    manager = inputs.lease(context)
+    with manager.operation():
+        arguments: dict[str, Any] = {"owner": owner, "ttl_ms": ttl_ms, "force": force}
+        if renew_token is not None:
+            # Policy sees the lease being extended, never a caller's substitute label or token.
+            arguments.update(owner=manager.current_owner(), renew=True)
+        if not context.check_policy(tool, arguments):
+            return policy_refusal(tool, "policy_denied")
+        result = manager.acquire(owner=owner, ttl_ms=ttl_ms, force=force, renew_token=renew_token)
+    lease = result.get("lease")
+    if result.get("renewed"):
+        status = "renewed"
+    elif result.get("acquired"):
+        status = "acquired"
+    else:
+        status = "busy"
+        lease = ControlLeaseManager.public_lease(lease)
+    return input_result(tool, {"status": status, "owner": arguments["owner"], "force": bool(force),
+                               "lease": lease, "reason": result.get("reason")})
 
 
 def control_lease_release(context: ToolContext, token: str | None = None, owner: str | None = None, force: bool = False) -> ToolResultEnvelope:

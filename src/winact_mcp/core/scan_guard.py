@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from itertools import combinations
-from typing import Any
+from typing import Any, NoReturn
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
@@ -28,6 +28,47 @@ def _matches(current: Any, original: Any) -> bool:
     )
 
 
+def _metrics(index: int, original: Any, current: Any, reason: str) -> dict[str, Any]:
+    changed = _changed(original, current, 0)
+    count = int(changed.sum())
+    return {"guard_index": index, "changed_pixels": count, "total_pixels": changed.size,
+            "changed_ratio": count / changed.size, "suspected_reason": reason,
+            "recoverable": reason in {"tooltip_overlap", "hover_highlight", "minor_pixel_drift"}}
+
+
+def guard_diagnostics(controls: tuple[Rectangle, ...], original: Any, current: Any) -> dict[str, Any]:
+    """Describe the first failing control, without retaining pixels or coordinates."""
+    drift = None
+    for index, box in enumerate(controls):
+        old, new = box.crop(original), box.crop(current)
+        if not _matches(new, old):
+            return _metrics(index, old, new, "control_changed")
+        if drift is None and not same_pixels(old, new):
+            drift = _metrics(index, old, new, "minor_pixel_drift")
+    return drift or {}
+
+
+def _delivery_match(op: CheckedAction, regions: tuple[Rectangle, ...], controls: tuple[Rectangle, ...],
+                    tabs: tuple[Rectangle, ...] = (), *, exact: bool = False) -> Callable[[Any, Any], bool]:
+    """Use the actual failing crop from FrameTarget.validate, not a later recapture."""
+    index = 0
+
+    def match(new: Any, old: Any) -> bool:
+        nonlocal index
+        box = regions[index]
+        index += 1
+        if (same_pixels if exact else _matches)(new, old):
+            return True
+        reason = "active_tab_changed" if box in tabs else "control_changed"
+        if box not in controls:
+            reason = "item_patch_changed"
+        number = controls.index(box) if box in controls else len(controls)
+        op.data.update(_metrics(number, old, new, reason))
+        return False
+
+    return match
+
+
 def _textured(crop: Any) -> bool:
     import numpy as np
 
@@ -36,7 +77,7 @@ def _textured(crop: Any) -> bool:
                for axis, length in enumerate((crop.shape[1], crop.shape[0])))
 
 
-def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle]]:
+def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle], tuple[Rectangle, ...], Rectangle | None]:
     """Sample fixed chrome, not the world, item art, cell highlights or key badges.
 
     PoE panels are pinned to the two window edges and scale with window height.
@@ -51,17 +92,18 @@ def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle]]:
     # scale differs from the window scale. Never infer a stash from a grid
     # on the inventory side. Frames without a lattice still need guards.
     stash = None
+    grid: Rectangle | None
     try:
         grid, _ = calibrate(frame.pixels)
     except FrameRefusal:
-        pass
+        grid = None
     else:
         if grid.center[0] + region.left < window.left + window.width // 2:
             stash = grid
     anchors: list[Rectangle] = []
     parking: list[Rectangle] = []
 
-    def feature(x: int, y: int, w: int, h: int) -> Rectangle | None:
+    def feature(x: int, y: int, w: int, h: int, *, strip: bool = False) -> Rectangle | None:
         if stash is not None and x >= 0:
             factor = stash.width / 840
             left = stash.left + round((x - 22) * factor)
@@ -71,11 +113,15 @@ def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle]]:
             left = window.left - region.left + round(x * scale) + (window.width if x < 0 else 0)
             top = window.top - region.top + round(y * scale)
         width, height = round(w * factor), round(h * factor)
+        if strip:
+            # A cropped observation can still contain the active tab.
+            width = min(region.width, left + width) - max(0, left)
+            left = max(0, left)
         if (min(width, height) < 2 or min(left, top) < 0
                 or left + width > region.width or top + height > region.height):
             return None
         box = Rectangle(left=left, top=top, width=width, height=height)
-        return box if _textured(box.crop(frame.pixels)) else None
+        return box if (strip and stash is not None) or _textured(box.crop(frame.pixels)) else None
 
     # The inventory and stash title plates are non-interactive even with a
     # full tab. Never park on the grid or use the hovered item as a witness.
@@ -90,37 +136,77 @@ def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle]]:
     # The coloured strip includes the selected tab. The bevels immediately
     # outside the grid stay put across 12x12 and 24x24 item highlights.
     rim = feature(120, 1008, 640, 10)
-    if rim is not None or any(box.center[0] + region.left < window.left + window.width // 2 for box in parking):
+    tabs: tuple[Rectangle, ...] = ()
+    if stash is not None or rim is not None or any(
+        box.center[0] + region.left < window.left + window.width // 2 for box in parking
+    ):
         crest = feature(384, 18, 120, 32)
         if crest is not None:
             parking.append(crest)
             anchors.append(crest)
         if rim is not None:
             anchors.append(rim)
-        for x in range(40, 820, 130):
-            tab = feature(x, 130, 130, 34)
-            if tab is not None:
-                anchors.append(tab)
+        # One contiguous strip: no sampling gaps at fractional scale, and two
+        # fragments of the same tab must not count as independent witnesses.
+        strip = feature(22, 130, 840, 36, strip=True)
+        if strip is not None:
+            tabs = (strip,)
+            anchors.append(strip)
         for x in (14, 863):
             for y in (174, 914):
                 edge = feature(x, y, 9, 86)
                 if edge is not None:
                     anchors.append(edge)
-    return anchors, parking
+    return anchors, parking, tabs, grid
+
+
+def _outside(box: Rectangle, cover: Rectangle) -> tuple[Rectangle, ...]:
+    if not box.overlaps(cover):
+        return (box,)
+    x, y = box.left, box.top
+    end, bottom = x + box.width, y + box.height
+    top = max(y, cover.top)
+    stop = min(bottom, cover.top + cover.height)
+    right = cover.left + cover.width
+    parts = ((x, y, box.width, top - y), (x, stop, box.width, bottom - stop),
+             (x, top, cover.left - x, stop - top), (right, top, end - right, stop - top))
+    return tuple(Rectangle(left=lft, top=t, width=w, height=h) for lft, t, w, h in parts if w > 0 and h > 0)
 
 
 def _visible_match(box: Rectangle, card: Rectangle, original: Any, current: Any) -> bool:
     """Don't let a one-pixel overlap exempt the rest of a control."""
-    if not box.overlaps(card):
-        return _matches(box.crop(current), box.crop(original))
-    left = max(0, card.left - box.left)
-    top = max(0, card.top - box.top)
-    right = card.left + card.width - box.left
-    bottom = card.top + card.height - box.top
-    new, old = box.crop(current), box.crop(original)
-    return (_matches(new[:top], old[:top]) and _matches(new[bottom:], old[bottom:])
-            and _matches(new[top:bottom, :left], old[top:bottom, :left])
-            and _matches(new[top:bottom, right:], old[top:bottom, right:]))
+    return all(_matches(part.crop(current), part.crop(original)) for part in _outside(box, card))
+
+
+def _highlight(frame: Frame, first: Any, second: Any, point: Point, grid: Rectangle | None) -> Rectangle | None:
+    """Only a new, stable rectangular tint surrounding the pointer can hide a control."""
+    import numpy as np
+    from winact_mcp.core.tooltip import _runs
+
+    x, y = point
+    pitch = max(7, round(frame.window.bounds.height * 70 / 1440))
+    left, top = max(0, x - 2 * pitch), max(0, y - 4 * pitch)
+    area = np.s_[top:y + 4 * pitch + 1, left:x + 2 * pitch + 1]
+    delta = np.subtract(second[area], frame.pixels[area], dtype=np.int16)
+    tint = (np.ptp(delta, axis=2) >= 12) & ~_changed(first[area], second[area], 3)
+    minimum = max(4, pitch // 4)
+    # Require coherent rows and columns. Isolated strokes and replacement
+    # art are not hover evidence. Never expand past the observed tint.
+    for x0, x1 in _runs(tint.sum(axis=0) >= minimum, minimum):
+        if not x0 <= x - left < x1 or x1 - x0 > 2 * pitch + 2:
+            continue
+        for y0, y1 in _runs(tint[:, x0:x1].mean(axis=1) >= .5, minimum):
+            if not y0 <= y - top < y1 or y1 - y0 > 4 * pitch + 2:
+                continue
+            if tint[y0:y1, x0:x1].mean() < .7:
+                continue
+            colors = delta[y0:y1, x0:x1]
+            if np.bincount(colors.argmax(axis=2).ravel()).max() < .7 * (x1 - x0) * (y1 - y0):
+                continue
+            box = Rectangle(left=left + x0, top=top + y0, width=x1 - x0, height=y1 - y0)
+            if grid is None or not _outside(box, grid):
+                return box
+    return None
 
 
 def _item_panel(before: Any, after: Any) -> bool:
@@ -136,6 +222,14 @@ def _item_panel(before: Any, after: Any) -> bool:
             and _changed_lettering(value[split:], changed[split:]))
 
 
+def _card_present(original: Any, card: Any, current: Any) -> bool:
+    """Track newly lit lettering through a fade even after the dark panel is gone."""
+    if same_pixels(original, current):
+        return False
+    glyphs = (card.max(axis=2) > 90) & _changed(original, card, 16)
+    return bool((glyphs & _changed(original, current, 6)).sum() > glyphs.sum() // 3)
+
+
 class ScanGuard:
     def __init__(self, op: CheckedAction, primary: Rectangle, extra: list[Rectangle] | None = None) -> None:
         self.op = op
@@ -144,13 +238,18 @@ class ScanGuard:
             raise FrameRefusal("invalid_guards")
         for box in explicit:
             box.crop(op.frame.pixels)
-        anchors, parking = _anchors(op.frame)
-        self.controls: tuple[Rectangle, ...] = (*explicit, *anchors)
+        anchors, parking, self._tabs, self.grid = _anchors(op.frame)
+        self.controls: tuple[Rectangle, ...] = tuple(dict.fromkeys((*explicit, *anchors)))
         self._parking = (*parking, *explicit)
+        self._reset()
+
+    def _reset(self) -> None:
         self._visible = self.controls
+        self._parts = tuple((box, box) for box in self.controls)
         self._point: Point | None = None
         self._card: tuple[Rectangle, Any] | None = None
-        self._baseline = op.frame.pixels
+        self._highlight: Rectangle | None = None
+        self._previous: Any = None
 
     @property
     def card(self) -> tuple[Rectangle, Any] | None:
@@ -167,107 +266,169 @@ class ScanGuard:
         op.frame.check_age()
         return current
 
-    def _original(self, current: Any, regions: tuple[Rectangle, ...]) -> bool:
-        return all(_matches(box.crop(current), box.crop(self.op.frame.pixels)) for box in regions)
+    def _refuse(self, box: Rectangle, current: Any, reason: str = "control_changed") -> NoReturn:
+        index = self.controls.index(box) if box in self.controls else len(self.controls)
+        if box in self._tabs and reason == "control_changed":
+            reason = "active_tab_changed"
+        self.op.data.update(_metrics(index, box.crop(self.op.frame.pixels), box.crop(current), reason))
+        raise FrameRefusal("guard_changed")
+
+    def _changed_control(self, current: Any) -> Rectangle | None:
+        original = self.op.frame.pixels
+        return next((box for box, part in self._parts
+                     if not _matches(part.crop(current), part.crop(original))), None)
 
     def begin(self, point: Point) -> Any:
         frame = self.op.frame
         self.op.target.check(frame, frame.screen(point))
-        if self._point is not None:
-            current = self.sample(self._point)
-            patch = frame.patch(*point)
-            if self._card is not None or not self._original(current, (patch,)):
-                self.park()
-                current = self._restored((patch,))
-            self._baseline = current
-        else:
-            self._baseline = frame.pixels
         self._point = point
-        return self._baseline
+        return frame.pixels
 
     def copy(self, point: Point, before_copy: Callable[[], None], *, repeat: bool) -> None:
-        # At the first movement check every original control and the item patch
-        # together. During a repeat the patch is highlighted; before_copy checks
-        # that highlight and the proved card again before sending any keys.
+        # A repeat must also recheck the highlight in before_copy.
         regions = self._visible if repeat else (*self.controls, self.op.frame.patch(*point))
-        self.op.execute(point, regions, before_copy=before_copy, pixel_match=_matches)
+        self.op.execute(point, regions, before_copy=before_copy,
+                        pixel_match=_delivery_match(self.op, regions, self.controls, self._tabs))
+
+    def _mask(self, box: Rectangle, first: Any, second: Any, point: Point) -> None:
+        frame = self.op.frame
+        covers = []
+        if self._card is None:
+            bounds = find_tooltip(frame.pixels, first, second, point)
+            if bounds is not None and _item_panel(bounds.crop(frame.pixels), bounds.crop(second)):
+                self._card = bounds, bounds.crop(second)
+        if self._card is not None:
+            bounds, _ = self._card
+            # The title stroke stops just inside the rounded side trim.
+            margin = round(5 * frame.window.bounds.height / 1440)
+            left = max(0, bounds.left - margin)
+            right = min(frame.region.width, bounds.left + bounds.width + margin)
+            covers.append(bounds.model_copy(update={"left": left, "width": right - left}))
+        if self._highlight is None:
+            tint = _highlight(frame, first, second, point, self.grid)
+            if tint is not None and not any(tint.overlaps(tab) for tab in self._tabs):
+                self._highlight = tint
+        if self._highlight is not None:
+            covers.append(self._highlight)
+        if not covers:
+            self._refuse(box, first)
+        parts = tuple((control, control) for control in self.controls)
+        for cover in covers:
+            parts = tuple((control, part) for control, region in parts for part in _outside(region, cover))
+        self._parts = parts
+        self._visible = tuple(control for control, part in parts if part == control)
+        patch = frame.patch(*point)
+        witnesses = [control for control, part in parts if not part.overlaps(patch)
+                     and _textured(part.crop(frame.pixels))]
+        if not self._visible or not any(not a.overlaps(b) for a, b in combinations(witnesses, 2)):
+            self._refuse(box, first, "insufficient_witnesses")
+        for pixels in (first, second):
+            changed = self._changed_control(pixels)
+            if changed is not None:
+                self._refuse(changed, pixels)
 
     def sample(self, point: Point) -> Any:
         from winact_mcp.core.scan import _same_card
 
-        frame = self.op.frame
-        cursor = frame.screen(point)
+        cursor = self.op.frame.screen(point)
         current = self._capture(cursor)
-        if self._card is None:
-            if self._original(current, self.controls):
-                return current
+        changed = self._changed_control(current)
+        if changed is not None:
+            # Tint and tooltip can settle at different times. Never replace
+            # previously proved evidence while adding a second exclusion.
+            if self._card is not None:
+                bounds, image = self._card
+                if self._highlight is not None or not _same_card(image, bounds.crop(current)):
+                    self._refuse(changed, current)
             inputs.sleep(self.op.context, 0.06)
             second = self._capture(cursor)
-            bounds = find_tooltip(self._baseline, current, second, point)
-            if bounds is None or not _item_panel(bounds.crop(self._baseline), bounds.crop(second)):
-                raise FrameRefusal("guard_changed")
-            # The continuous title stroke stops just inside the rounded
-            # corners. Mask the narrow side trim only for occlusion checks;
-            # keep OCR and stability on the detected crop, and require the
-            # original unmasked controls again after moving away.
-            margin = round(5 * frame.window.bounds.height / 1440)
-            left = max(0, bounds.left - margin)
-            right = min(frame.region.width, bounds.left + bounds.width + margin)
-            self._cover = bounds.model_copy(update={"left": left, "width": right - left})
-            visible = tuple(box for box in self.controls if not box.overlaps(self._cover))
-            patch = frame.patch(*point)
-            witnesses = [box for box in visible if not box.overlaps(patch) and _textured(box.crop(frame.pixels))]
-            if not any(not a.overlaps(b) for a, b in combinations(witnesses, 2)):
-                raise FrameRefusal("guard_changed")
-            if not all(_visible_match(box, self._cover, frame.pixels, current) for box in self.controls):
-                raise FrameRefusal("guard_changed")
-            self._visible = visible
-            self._card = bounds, bounds.crop(second)
+            self._mask(changed, current, second, point)
             current = second
-        bounds, image = self._card
-        if (not _same_card(image, bounds.crop(current))
-                or not all(_visible_match(box, self._cover, frame.pixels, current) for box in self.controls)):
-            raise FrameRefusal("guard_changed")
+        if self._card is not None:
+            bounds, image = self._card
+            if not _same_card(image, bounds.crop(current)):
+                self._refuse(bounds, current, "tooltip_changed")
+        self._previous = current
         return current
 
-    def _restored(self, regions: tuple[Rectangle, ...]) -> Any:
-        # Allow the old overlay to fade, but do not wait out a change elsewhere.
-        attempts = min(self.op.timeout // 50, 8)
+    def _restored(self, patch: Rectangle) -> None:
+        # Wait only for known occlusions. An unrelated change, including the
+        # exposed part of a partially covered tab, is never waited out.
+        frame = self.op.frame
+        attempts = min(self.op.timeout // 50, 12)
         for attempt in range(attempts + 1):
-            current = self._capture(self.op.frame.cursor)
-            if not self._original(current, self._visible):
-                raise FrameRefusal("guard_changed")
-            if self._original(current, regions):
-                return current
-            if attempt < attempts:
-                inputs.sleep(self.op.context, 0.05)
-        raise FrameRefusal("guard_changed")
+            current = self._capture(frame.cursor)
+            changed = self._changed_control(current)
+            if changed is not None:
+                self._refuse(changed, current)
+            pending = None
+            if self._card is not None:
+                bounds, card = self._card
+                if _card_present(bounds.crop(frame.pixels), card, bounds.crop(current)):
+                    pending = bounds, "tooltip_overlap"
+            if pending is None and self._highlight is not None:
+                tint = self._highlight
+                if not _matches(tint.crop(current), tint.crop(frame.pixels)):
+                    pending = tint, "hover_highlight"
+            if pending is None:
+                for box in self.controls:
+                    if box not in self._visible and not _matches(box.crop(current), box.crop(frame.pixels)):
+                        self._refuse(box, current)
+                if _matches(patch.crop(current), patch.crop(frame.pixels)):
+                    if self.grid is not None and not _matches(self.grid.crop(current), self.grid.crop(frame.pixels)):
+                        self._refuse(self.grid, current, "grid_changed")
+                    return
+                if _matches(patch.crop(self._previous), patch.crop(frame.pixels)):
+                    self._refuse(patch, current, "item_patch_changed")
+                pending = patch, "item_patch_changed"
+            if attempt == attempts:
+                region, reason = pending
+                affected = next((box for box in self.controls if box.overlaps(region)
+                                 and not _matches(box.crop(current), box.crop(frame.pixels))), region)
+                self._refuse(affected, current, reason)
+            inputs.sleep(self.op.context, 0.05)
 
     def park(self) -> None:
         if self._point is None:
             return
         op = self.op
         patch = op.frame.patch(*self._point)
-        safe = next((box for box in self._parking
-                     if box in self._visible and not box.overlaps(patch)), None)
-        if safe is None and self._card is None:
-            # Tiny observations can have a single caller-designated control at
-            # the cursor already. There's no obscured evidence to recover.
+        safe = next((box for box in self._parking if box in self._visible and not box.overlaps(patch)), None)
+        if safe is None and self._card is None and self._highlight is None:
+            # On a tiny observation the designated parking control can be
+            # adjacent to the point, within its 9x9 verification patch.
             safe = self._parking[0]
         if safe is None:
-            raise FrameRefusal("guard_changed")
+            self._refuse(self._parking[0], self._previous, "tooltip_overlap")
         if safe.center != self._point:
-            op.execute(safe.center, self._visible, hover=True, pixel_match=_matches)
+            op.execute(safe.center, self._visible, hover=True,
+                       pixel_match=_delivery_match(op, self._visible, self.controls, self._tabs))
             op.frame = replace(op.frame, cursor=op.frame.screen(safe.center))
             inputs.sleep(op.context, 0.12)
-        if self._card is not None:
-            self._restored((*self.controls, patch))
-        self._point = None
-        self._card = None
-        self._visible = self.controls
-        self._baseline = op.frame.pixels
+        self._restored(patch)
+        self._reset()
 
-    def finish(self, point: Point) -> None:
-        self.sample(point)
-        if self._card is not None:
-            self.park()
+    def finish(self, point: Point, image: tuple[Rectangle, Any] | None = None) -> None:
+        previous = self._previous
+        if previous is None:
+            # The very first clipboard sequence lookup can fail before any
+            # movement. Check the untouched context; don't move to the item.
+            op, frame = self.op, self.op.frame
+            regions = (*self.controls, frame.patch(*point))
+            op.target.validate(frame, regions, (frame.screen(point),), frame.cursor, {},
+                               pixel_match=_delivery_match(op, regions, self.controls, self._tabs))
+            inputs.lease(op.context).check_expiry()
+            self._reset()
+            return
+        current = self.sample(point)
+        # A tooltip need not overlap any control. Still wait for it to vanish
+        # before accepting this item or starting the next one.
+        if self._card is None:
+            original = self.op.frame.pixels
+            bounds = image[0] if image else find_tooltip(original, previous, current, point)
+            if bounds is not None and _item_panel(bounds.crop(original), bounds.crop(current)):
+                self._card = bounds, bounds.crop(current)
+        if self.grid is not None and self._highlight is None:
+            # A tinted border can outlive the card and miss the center patch.
+            self._highlight = _highlight(self.op.frame, previous, current, point, self.grid)
+        self.park()

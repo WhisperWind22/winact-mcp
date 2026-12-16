@@ -80,6 +80,28 @@ def test_idle_expiry_releases_without_status_or_new_request():
             lease.close()
 
 
+def test_renewal_keeps_held_inputs_until_the_new_deadline():
+    now = 10.0
+    ctx, backend, registry, lease, handlers = context(clock=lambda: now)
+    try:
+        token = handlers["control_lease_acquire"](owner="first", ttl_ms=1000).data["lease"]["token"]
+        assert handlers["key_down"]("shift", control_lease_token=token).status == "ok"
+        held = registry.snapshot()
+        now = 10.5
+        renewed = handlers["control_lease_acquire"](renew_token=token, ttl_ms=2000)
+        assert renewed.data["status"] == "renewed"
+        now = 11.5
+        lease.check_expiry()
+        assert registry.snapshot() == held and not backend.up
+        now = 12.5
+        assert handlers["control_lease_acquire"](renew_token=token).data["reason"] == "expired"
+        assert handlers["control_lease_acquire"](owner="next").data["status"] == "acquired"
+        assert backend.up == ["shift"]
+        assert registry.snapshot()["counts"]["keys"] == 0
+    finally:
+        lease.close()
+
+
 def test_release_and_force_replacement_clean_previous_owner():
     for replace in (False, True):
         ctx, backend, registry, lease, handlers = context()

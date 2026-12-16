@@ -28,6 +28,8 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
     """Require complete borders, not identical icons or a failed clipboard read."""
     import numpy as np
 
+    from winact_mcp.extensions.slot_vision import slot_match
+
     if size not in (12, 24) or min(region.width, region.height) < size * 5:
         raise FrameRefusal("invalid_grid_size")
     if len(outline_rgb) != 3 or any(not 0 <= c <= 255 for c in outline_rgb):
@@ -47,18 +49,18 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
     # Each segment belongs to the inside edge of its cell. Do not join two
     # adjacent items when both have the same outline color and artwork.
     edges = {}
-    free = []
+    unmarked = []
     for y in range(size):
         for x in range(size):
-            cell = view[ys[y]:ys[y+1], xs[x]:xs[x+1]]
             stroke = mask[ys[y]:ys[y+1], xs[x]:xs[x+1]]
-            if np.array_equal(cell, empty):
-                free.append(Cell(column=x+1, row=y+1))
-                continue
-            edges[x, y] = (bool(stroke[:, 0].all()), bool(stroke[0].all()),
-                           bool(stroke[:, -1].all()), bool(stroke[-1].all()))
+            sides = (stroke[:, 0], stroke[0], stroke[:, -1], stroke[-1])
+            edges[x, y] = tuple(bool(side.all()) for side in sides)
+            # A partial outline is neither a confirmed item nor empty space.
+            if not any(side.any() for side in sides):
+                unmarked.append((x, y))
 
     found = []
+    occupied: set[tuple[int, int]] = set()
     for (x, y), (left, top, _, _) in edges.items():
         if not left or not top:
             continue
@@ -74,6 +76,12 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
             continue
         found.append(Footprint(id=f"c{x+1}r{y+1}", column=x+1, row=y+1,
                                width=right-x+1, height=bottom-y+1))
+        occupied.update((i, j) for i in range(x, right+1) for j in range(y, bottom+1))
+
+    # The centre of a large outline can be indistinguishable from the empty
+    # reference. Give the complete footprint priority over its individual cells.
+    free = [Cell(column=x+1, row=y+1) for x, y in unmarked
+            if (x, y) not in occupied and slot_match(view[ys[y]:ys[y+1], xs[x]:xs[x+1]], empty)]
     result = plan_inventory(grid, footprints=found, empty_cells=free)
     if result.error:
         raise FrameRefusal(result.error)

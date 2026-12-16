@@ -15,7 +15,7 @@ _FINGERPRINT = sha256(ITEM.encode()).hexdigest()
 
 
 def test_quad_cursor_requires_the_same_icon_not_just_a_filled_probe():
-    from winact_mcp.extensions.inventory import _held_scale
+    from winact_mcp.extensions.slot_vision import held_evidence
     from winact_mcp.state.frames import Rectangle
 
     slot = Rectangle(left=25, top=25, width=30, height=30)
@@ -24,9 +24,9 @@ def test_quad_cursor_requires_the_same_icon_not_just_a_filled_probe():
     item[14:25, 5:11] = (200, 210, 210)
     pixels = np.zeros((80, 80, 3), dtype=np.uint8)
     pixels[10:70, 10:70] = item.repeat(2, axis=0).repeat(2, axis=1)
-    assert _held_scale(pixels, slot, item) == 2
-    assert _held_scale(pixels, slot, item[::-1]) == 0
-    assert _held_scale(pixels, slot, item[:, :, ::-1]) == 0
+    assert held_evidence(pixels, slot, item)[0] == 2
+    assert held_evidence(pixels, slot, item[::-1])[0] == 0
+    assert held_evidence(pixels, slot, item[:, :, ::-1])[0] == 0
 
 
 class _ItemDesktop(_TransferDesktop):

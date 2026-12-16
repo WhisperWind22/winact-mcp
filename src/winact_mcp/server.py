@@ -268,10 +268,9 @@ def register_tool_specs(
     claim full implementation. Tests and future modules may opt into explicit
     contract stubs with ``register_missing=True``.
     """
-    from .compact import CompactMCP, compact_handler
+    from .compact import CompactMCP, LeaseMCP
 
     available_handlers = handlers or {}
-    compact = isinstance(app, CompactMCP)
     registered: list[str] = []
     for spec in specs:
         handler = available_handlers.get(spec.name)
@@ -286,8 +285,8 @@ def register_tool_specs(
         if event_log is not None:
             handler = event_log.wrap(spec.name, handler)
         handler = document_handler(spec.name, handler)
-        if compact:
-            handler = compact_handler(handler)
+        if isinstance(app, LeaseMCP):
+            handler = app.reply_handler(handler)
         meta = {
             "winact_mcp": {
                 "category": spec.category,
@@ -322,7 +321,8 @@ def create_app(
     """Create a FastMCP app without initializing GUI backends."""
     # SDK stdio helpers load Win32 modules on Windows. Pure project imports
     # must not load that platform dependency before an app is requested.
-    from mcp.server.fastmcp import FastMCP
+    from .compact import CompactMCP, LeaseMCP
+    from .core.input_service import lease
 
     cfg = config or AppConfig()
     enabled_extensions = normalize_extension_names(cfg.enabled_extensions, tool_profile=cfg.tool_profile)
@@ -347,6 +347,7 @@ def create_app(
         }
     app_options: dict[str, Any] = dict(
         name="winact-mcp",
+        lease=lease(tool_context),
         instructions=(
             "Public WinAct server. Tool annotations are advisory only; "
             "policy metadata and runtime hooks enforce authorization."
@@ -357,12 +358,10 @@ def create_app(
     app: FastMCP
     prepare = None
     if compact:
-        from .compact import CompactMCP
-
         app = CompactMCP(config=tool_context.config, **app_options)
         prepare = app.arguments
     else:
-        app = FastMCP(**app_options)
+        app = LeaseMCP(**app_options)
     if "batch" in available_handlers:
         from .tools.automation import batch, bind_batch_dispatch
 
@@ -374,7 +373,8 @@ def create_app(
             child_handlers = {
                 name: event_log.wrap(name, handler) if event_log is not None else handler
                 for name, handler in available_handlers.items()
-                if name not in {"batch", "hover_scan", "inspect_many", "operation_results", "operation_cancel"}
+                if name not in {"batch", "hover_scan", "inspect_many", "operation_results",
+                                "operation_cancel", "execute_inventory_plan"}
             }
             available_handlers["batch"] = bind_batch_dispatch(tool_context, child_handlers, prepare=prepare)
     input_registry_candidate = tool_context.backends.get(

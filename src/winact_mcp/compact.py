@@ -7,9 +7,12 @@ import inspect
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
-from mcp.types import CallToolResult, Tool, ToolAnnotations
+from mcp.server.fastmcp.exceptions import ToolError
+from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
+from pydantic import ValidationError
 
 from .schemas import CompactResult, ToolResultEnvelope
+from .state.control_state import ControlLeaseManager
 from .tools.contracts import ToolHandler
 
 # Only move optional fields. Keep authorization, targets, expected effects and
@@ -37,7 +40,9 @@ def _schema(value: Any, *, brief: bool = False) -> Any:
         return [_schema(item, brief=brief) for item in value]
     if not isinstance(value, dict):
         return value
-    return {key: _schema(item, brief=brief) for key, item in value.items()
+    # Keep safety guidance and the route to full help even on large frame schemas.
+    return {key: _schema(item, brief=brief and key not in {"guard", "guards", "options"})
+            for key, item in value.items()
             if not (isinstance(item, str) and (key == "title" or brief and key == "description"))}
 
 
@@ -51,23 +56,76 @@ def _reply(result: ToolResultEnvelope | CallToolResult) -> CallToolResult:
     return CallToolResult(content=[], structuredContent=payload)
 
 
-def compact_handler(handler: ToolHandler) -> ToolHandler:
-    # Returning an explicit CallToolResult prevents FastMCP from encoding the
-    # whole envelope again as a TextContent block. Preserve real image blocks.
-    @wraps(handler)
-    async def invoke(**kwargs: Any) -> CallToolResult:
-        result = handler(**kwargs)
-        if inspect.isawaitable(result):
-            result = await result
-        return _reply(result)
+class LeaseMCP(FastMCP):
+    """Project the app's shared lease at reply time, before SDK serialization."""
 
-    signature = inspect.signature(handler, eval_str=True).replace(return_annotation=CompactResult)
-    setattr(invoke, "__signature__", signature)
-    return invoke
+    _compact = False
+
+    def __init__(self, *, lease: ControlLeaseManager, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._lease = lease
+
+    def reply_handler(self, handler: ToolHandler) -> ToolHandler:
+        signature = inspect.signature(handler, eval_str=True)
+        annotation = signature.return_annotation
+        if not self._compact and not (isinstance(annotation, type) and issubclass(annotation, ToolResultEnvelope)):
+            # A custom handler may have an unrelated structured schema.
+            return handler
+
+        @wraps(handler)
+        async def invoke(**kwargs: Any) -> Any:
+            result = handler(**kwargs)
+            if inspect.isawaitable(result):
+                result = await result
+            remaining = self._lease.remaining_ms()
+            if self._compact:
+                # Preserve image blocks without duplicating structured data as text.
+                reply = _reply(result)
+                if reply.structuredContent is not None:
+                    reply.structuredContent["lease_remaining_ms"] = remaining
+                return reply
+            if isinstance(result, ToolResultEnvelope) and result.lease_remaining_ms != remaining:
+                return result.model_copy(update={"lease_remaining_ms": remaining})
+            if isinstance(result, CallToolResult):
+                payload = result.structuredContent
+                if payload is not None and payload.get("lease_remaining_ms") != remaining:
+                    return result.model_copy(update={"structuredContent": {**payload, "lease_remaining_ms": remaining}})
+            return result
+
+        if self._compact:
+            setattr(invoke, "__signature__", signature.replace(return_annotation=CompactResult))
+        return invoke
+
+    def _tool_error(self, name: str, reason: str) -> CallToolResult:
+        # The SDK's raw validation message can include the entire argument map.
+        payload = {"tool": name, "status": "error", "error": reason, "data": {},
+                   "lease_remaining_ms": self._lease.remaining_ms()}
+        if not self._compact:
+            payload["text"] = reason
+        return CallToolResult(isError=True, content=[TextContent(type="text", text=reason)],
+                              structuredContent=payload)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        try:
+            return await super().call_tool(name, arguments)
+        except ToolError as exc:
+            if isinstance(exc.__cause__, ValidationError):
+                return self._tool_error(name, "validation_failed")
+            if exc.__cause__ is None:
+                return self._tool_error(name, "unknown_tool")
+            # Keep direct Python exception semantics; never expose SDK exception
+            # details or imply a failed handler is safe to replay over MCP.
+            try:
+                self.get_context().request_context
+            except ValueError:
+                raise exc from None
+            return self._tool_error(name, "tool_execution_failed")
 
 
-class CompactMCP(FastMCP):
+class CompactMCP(LeaseMCP):
     """One app-local projection. No global registry edits or second dispatcher."""
+
+    _compact = True
 
     def __init__(self, *, config: dict[str, Any], **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -83,7 +141,7 @@ class CompactMCP(FastMCP):
                 return ToolResultEnvelope(tool="tool_help", status="error", error="unknown_tool", text="")
             return ToolResultEnvelope(tool="tool_help", status="ok", text="", data=details)
 
-        self.add_tool(compact_handler(tool_help), name="tool_help",
+        self.add_tool(self.reply_handler(tool_help), name="tool_help",
                       description="Show full parameter help, defaults and advanced options for one listed tool. No execution.",
                       annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
                       structured_output=True)
@@ -93,8 +151,8 @@ class CompactMCP(FastMCP):
             for tool in await super().list_tools():
                 if tool.name == "operation_results":
                     tool = tool.model_copy(update={"description": (
-                        "Get full parsed items and receipt for the last inspection or scan. Use original frame_id "
-                        "and same active lease within 60s. Five rows per page, or one text_ref/image_ref. No replay."
+                        "Last inspection/scan: use original frame_id and same active lease within 60s. "
+                        "Five rows per page, one text_ref/image_ref, or refs=[...] for 1–20 text refs. No replay."
                     )})
                 schema = tool.inputSchema
                 properties = schema["properties"]
@@ -118,7 +176,8 @@ class CompactMCP(FastMCP):
                         details["example"] = {"options": example}
                     visible["options"] = {"type": "object", "description": "See tool_help(name)."}
                 self._help[tool.name] = details
-                projected = _schema({**documented, "properties": visible}, brief=tool.name == "plan_inventory")
+                projected = _schema({**documented, "properties": visible},
+                                    brief=tool.name == "plan_inventory" or "frame_id" in visible)
                 self._visible[tool.name] = tool.model_copy(update={
                     "inputSchema": projected, "outputSchema": _schema(tool.outputSchema),
                 })
@@ -142,5 +201,8 @@ class CompactMCP(FastMCP):
         if not self._visible:
             await self.list_tools()
         if name in self._visible:
-            arguments = self.arguments(name, arguments)
+            try:
+                arguments = self.arguments(name, arguments)
+            except ValueError as exc:
+                return self._tool_error(name, str(exc))
         return await super().call_tool(name, arguments)

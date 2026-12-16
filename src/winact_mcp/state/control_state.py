@@ -10,6 +10,8 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from typing import Any
 
+_MAX_LEASE_TTL_MS = 300_000
+
 
 class ControlLeaseExpiredError(RuntimeError):
     """Input operation crossed its lease lifetime; releases remain permitted."""
@@ -116,12 +118,37 @@ class ControlLeaseManager:
     def _active(lease: dict[str, Any] | None, now: float) -> bool:
         return lease is not None and float(lease["expires_at"]) > now
 
+    @staticmethod
+    def _token_matches(lease: dict[str, Any], token: str | None) -> bool:
+        return isinstance(token, str) and token.isascii() and secrets.compare_digest(token, lease["token"])
+
+    def _token_error(self, token: str | None, current: float) -> str | None:
+        """Check the current lease while holding the operation lock."""
+        if self._lease is None:
+            return "missing"
+        if not self._active(self._lease, current):
+            return "expired"
+        return None if self._token_matches(self._lease, token) else "not_owner"
+
+    def current_owner(self) -> str | None:
+        """Provide the stored label to policy without copying credentials."""
+        with self._lock:
+            return self._lease["owner"] if self._lease is not None else None
+
+    def remaining_ms(self) -> int:
+        """Advisory only: never block a reply behind another thread's input operation."""
+        lease = self._lease
+        if lease is None or self._closed:
+            return 0
+        remaining = lease["expires_at"] - self._clock()
+        return max(1, round(remaining * 1000)) if remaining > 0 else 0
+
     def status(self, *, now: float | None = None) -> dict[str, Any]:
         """Return private lease status for trusted internal policy code."""
-        current = self._now(now)
         with self._lock:
+            current = self._now(now)
             lease = dict(self._lease) if self._lease else None
-        active = self._active(lease, current)
+            active = not self._closed and self._active(lease, current)
         return {
             "active": active,
             "expired": bool(lease) and not active,
@@ -151,15 +178,29 @@ class ControlLeaseManager:
         owner: str,
         ttl_ms: int,
         force: bool = False,
+        renew_token: str | None = None,
         now: float | None = None,
     ) -> dict[str, Any]:
-        """Acquire or force-replace the current lease."""
-        current = self._now(now)
-        ttl = max(1, int(ttl_ms))
-        owner_name = str(owner or "agent").strip() or "agent"
+        """Acquire, explicitly replace, or renew without transferring ownership."""
+        ttl = min(_MAX_LEASE_TTL_MS, max(1, int(ttl_ms)))
         with self._lock:
+            current = self._now(now)
             if self._closed:
                 return {"acquired": False, "reason": "closed", "now": current}
+            if renew_token is not None:
+                if force:
+                    return {"acquired": False, "reason": "renew_force_conflict", "now": current}
+                reason = self._token_error(renew_token, current)
+                if reason is not None:
+                    return {"acquired": False, "reason": reason, "now": current}
+                # The idle monitor rechecks this deadline under the same lock.
+                # Keep the token, held inputs, cleanup state and original creation time.
+                assert self._lease is not None
+                deadline = current + ttl / 1000.0
+                if deadline > self._lease["expires_at"]:
+                    self._lease.update(ttl_ms=ttl, expires_at=deadline)
+                return {"acquired": False, "renewed": True, "reason": None,
+                        "lease": self.public_lease(self._lease), "now": current}
             if self._active(self._lease, current) and not force:
                 return {
                     "acquired": False,
@@ -171,7 +212,7 @@ class ControlLeaseManager:
                 return {"acquired": False, "reason": "cleanup_incomplete",
                         "lease": dict(self._lease or {}), "now": current}
             self._lease = {
-                "owner": owner_name,
+                "owner": str(owner or "agent").strip() or "agent",
                 "input_owner": secrets.token_hex(16),
                 "token": self._token_factory(),
                 "ttl_ms": ttl,
@@ -203,10 +244,7 @@ class ControlLeaseManager:
             if self._lease is None:
                 return {"released": False, "reason": "no_active_lease", "now": current}
             lease = dict(self._lease)
-            token_ok = token is not None and secrets.compare_digest(
-                str(token), str(lease.get("token") or "")
-            )
-            if not force and not token_ok:
+            if not force and not self._token_matches(lease, token):
                 return {
                     "released": False,
                     "reason": "not_owner",
@@ -231,19 +269,13 @@ class ControlLeaseManager:
     ) -> dict[str, Any]:
         """Validate token ownership and expiry without mutating lease state."""
         del owner
-        current = self._now(now)
         with self._lock:
+            current = self._now(now)
+            if self._closed:
+                return {"ok": False, "reason": "closed", "lease": None, "now": current}
+            reason = self._token_error(token, current)
             lease = dict(self._lease) if self._lease else None
-        if lease is None:
-            return {"ok": False, "reason": "missing", "lease": None, "now": current}
-        if not self._active(lease, current):
-            return {"ok": False, "reason": "expired", "lease": lease, "now": current}
-        token_ok = token is not None and secrets.compare_digest(
-            str(token), str(lease.get("token") or "")
-        )
-        if not token_ok:
-            return {"ok": False, "reason": "not_owner", "lease": lease, "now": current}
-        return {"ok": True, "reason": None, "lease": lease, "now": current}
+            return {"ok": reason is None, "reason": reason, "lease": lease, "now": current}
 
 
 __all__ = ["ControlLeaseManager"]

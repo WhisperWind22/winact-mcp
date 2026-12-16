@@ -611,8 +611,10 @@ def test_runtime_policy_allows_input_only_after_explicit_enable() -> None:
     assert RuntimePolicy(input_enabled=False).allow_tool("click", {}) is False
     assert RuntimePolicy(input_enabled=False).allow_tool("wow_drag_drop", {}) is False
     assert RuntimePolicy(input_enabled=False).allow_tool("play_script", {}) is False
+    assert RuntimePolicy(input_enabled=False).allow_tool("execute_inventory_plan", {"force": True}) is False
     assert RuntimePolicy(input_enabled=True).allow_tool("click", {}) is True
     assert RuntimePolicy(input_enabled=True).allow_tool("play_script", {}) is True
+    assert RuntimePolicy(input_enabled=True).allow_tool("execute_inventory_plan", {}) is True
     assert RuntimePolicy(input_enabled=False).allow_tool("key_up", {}) is True
     assert RuntimePolicy(input_enabled=False).allow_tool("stop_all_input", {}) is True
 

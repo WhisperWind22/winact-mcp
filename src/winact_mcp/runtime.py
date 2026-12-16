@@ -47,6 +47,7 @@ INPUT_ACTION_TOOLS = frozenset(
         "pan_checked",
         "inspect_item",
         "move_verified",
+        "execute_inventory_plan",
         "type_text",
         "hotkey",
         "scroll",

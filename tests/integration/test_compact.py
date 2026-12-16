@@ -54,6 +54,7 @@ def test_compact_help_and_call_agree_without_disclosing_hidden_tools_or_duplicat
             first = await client.call_tool('inspect_many', {'points': [1]})
             assert not first.content
             assert first.structuredContent == {'status': 'error', 'tool': 'inspect_many', 'error': 'guard_changed',
+                                               'lease_remaining_ms': 0,
                                                'data': {'input_sent': False, 'effect_verified': False}}
             await client.call_tool('inspect_many', {'points': [2], **help_data['example']})
             assert calls == [([1], 310, 2, False), ([2], 350, 2, True)]
