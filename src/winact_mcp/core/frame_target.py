@@ -74,19 +74,20 @@ class FrameTarget:
                  cursor: Point, references: Mapping[Rectangle, Rectangle], *,
                  pixel_match: Callable[[Any, Any], bool] = same_pixels) -> None:
         self.check(frame, *points)
-        # Compare every region in one capture, without recapturing the whole
-        # monitor when the guard and item occupy only a small part of it.
-        left = min(r.left for r in regions)
-        top = min(r.top for r in regions)
-        right = max(r.left + r.width for r in regions)
-        bottom = max(r.top + r.height for r in regions)
-        current = self.capture(CaptureRegion(*frame.screen((left, top)), right - left, bottom - top))
-        for region in regions:
-            reference = references.get(region, region)
-            x, y = region.left - left, region.top - top
-            if not pixel_match(current[y:y + region.height, x:x + region.width], reference.crop(frame.pixels)):
-                raise FrameRefusal("guard_changed")
-        self.check(frame, *points)
+        if regions:
+            # Compare every region in one capture. A hover with pixel checks
+            # disabled still requires the same target, cursor and fresh frame.
+            left = min(r.left for r in regions)
+            top = min(r.top for r in regions)
+            right = max(r.left + r.width for r in regions)
+            bottom = max(r.top + r.height for r in regions)
+            current = self.capture(CaptureRegion(*frame.screen((left, top)), right - left, bottom - top))
+            for region in regions:
+                reference = references.get(region, region)
+                x, y = region.left - left, region.top - top
+                if not pixel_match(current[y:y + region.height, x:x + region.width], reference.crop(frame.pixels)):
+                    raise FrameRefusal("guard_changed")
+            self.check(frame, *points)
         if self.cursor() != cursor:
             raise FrameRefusal("cursor_moved")
         frame.check_age()

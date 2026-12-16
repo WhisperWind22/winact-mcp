@@ -10,7 +10,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.checked_action import CheckedAction
+from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.scan_guard import ScanGuard, _delivery_match, guard_diagnostics
@@ -73,7 +73,7 @@ def revalidate_series(op: CheckedAction, points: list[ScanPoint], guard: ScanGua
     frame.check_age()
 
 
-def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard) -> Any:
+def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard | None) -> Any:
     if isinstance(guard, ScanGuard):
         return guard.sample(point)
     target, frame = op.target, op.frame
@@ -81,8 +81,8 @@ def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard) -> An
     target.check(frame, cursor)
     pixels = target.capture(frame.region)
     target.check(frame, cursor)
-    if not same_pixels(guard.crop(pixels), guard.crop(frame.pixels)):
-        op.data.update(guard_diagnostics((guard,), frame.pixels, pixels))
+    if guard is not None and not same_pixels(guard.crop(pixels), guard.crop(frame.pixels)):
+        op.data.update(guard_diagnostics((guard,), frame.pixels, pixels), region=guard.model_dump())
         raise FrameRefusal("guard_changed")
     if target.cursor() != cursor:
         raise FrameRefusal("cursor_moved")
@@ -91,7 +91,7 @@ def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard) -> An
     return pixels
 
 
-def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard, baseline: Any,
+def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard | None, baseline: Any,
                    delay: int) -> tuple[Rectangle, Any] | None:
     from winact_mcp.core.tooltip import find_tooltip
 
@@ -246,14 +246,14 @@ def park_cursor(op: CheckedAction, guard: Rectangle) -> None:
 
 
 def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
-           delay: int) -> tuple[Rectangle, Any] | None:
+           delay: int, mode: GuardMode) -> tuple[Rectangle, Any] | None:
     frame = op.frame
     baseline = frame.pixels
     if scan.rows:
         patch = frame.patch(*p.point)
         baseline = op.target.capture(frame.region)
-        if (not same_pixels(patch.crop(baseline), patch.crop(frame.pixels))
-                or not same_pixels(guard.crop(baseline), guard.crop(frame.pixels))):
+        if mode == "strict" and (not same_pixels(patch.crop(baseline), patch.crop(frame.pixels))
+                                 or not same_pixels(guard.crop(baseline), guard.crop(frame.pixels))):
             if frame.cursor != frame.screen(guard.center):
                 park_cursor(op, guard)
                 frame = op.frame
@@ -271,16 +271,15 @@ def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
                 frame.check_age()
                 inputs.sleep(op.context, 0.05)
                 baseline = op.target.capture(frame.region)
-            # execute() still validates both regions immediately before input.
-    regions = (guard, frame.patch(*p.point))
-    op.execute(p.point, regions, hover=True, pixel_match=_delivery_match(op, regions, (guard,), exact=True))
-    image = sample_tooltip(op, p.point, guard, baseline, delay)
+    op.point_input(p.point, guard, mode, point_id=p.id)
+    image = sample_tooltip(op, p.point, None if mode == "off" else guard, baseline, delay)
     op.frame = replace(frame, cursor=frame.screen(p.point))
     return image
 
 
 def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | ScanGuard, *,
-               images: bool, delay: int, allow_ownerless: bool = False, compact: bool = False) -> None:
+               images: bool, delay: int, allow_ownerless: bool = False, compact: bool = False,
+               guard_mode: GuardMode = "strict") -> None:
     row = p.model_dump()
     if isinstance(guard, ScanGuard):
         evidence, image = inspect_point(op, p.point, guard, allow_ownerless=allow_ownerless,
@@ -288,7 +287,7 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | S
         row.update(evidence)
         images |= not compact and row["status"] == "clipboard_owner_unavailable"
     else:
-        image = _hover(op, scan, p, guard, delay)
+        image = _hover(op, scan, p, guard, delay, guard_mode)
     if images:
         row["image_status"] = "unverified"
     # Commit only a fully validated point. Never keep a full capture or invalid text.

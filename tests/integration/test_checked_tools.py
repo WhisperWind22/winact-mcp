@@ -281,6 +281,125 @@ def test_stale_or_untrusted_target_never_pressed(change):
     run(desktop, scenario)
 
 
+@pytest.mark.parametrize("tool", ["act_checked", "hover_scan"])
+@pytest.mark.parametrize("mode", ["strict", "relaxed", "off"])
+def test_animated_label_pixel_policy(tool, mode):
+    desktop = Desktop()
+    desktop.tool_profile = "poe2"
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        desktop.pixels[6:10, 10:19] = 190  # 36 of 81 pixels behind the label
+        args = (dict(x=14, y=10, effect=EFFECT) if tool == "act_checked" else
+                dict(points=[dict(id="stash", x=14, y=10)], options=dict(delay_ms=0, timeout_ms=0)))
+        result, _ = await call(tool, frame_id=key, guard_mode=mode, **args)
+        data = result["data"]
+        assert data["guard_mode"] == mode
+        if mode == "strict":
+            assert result["error"] == "guard_changed" and not data["input_sent"]
+            assert desktop.cursor == (-39, 2) and not desktop.events
+        else:
+            assert result["status"] == "ok" and data["input_sent"], result
+            assert desktop.cursor == (-26, 10)
+            if tool == "act_checked":
+                assert data["effect_verified"] and desktop.events == [("click", desktop.cursor)]
+            else:
+                assert data["processed"] == 1 and not desktop.events
+        if mode == "off":
+            assert not data.get("warnings")
+            return
+        if mode == "relaxed":
+            detail, = data["warnings"]
+        else:
+            detail = data
+        assert detail["suspected_reason"] == "item_patch_changed"
+        assert detail["region"] == rect(10, 6, 9, 9)
+        assert detail["changed_pixels"] == 36 and detail["total_pixels"] == 81
+        assert detail["changed_ratio"] == pytest.approx(36 / 81)
+        if tool == "hover_scan":
+            assert detail["point_id"] == "stash"
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("tool", ["act_checked", "hover_scan"])
+@pytest.mark.parametrize("mode", ["relaxed", "off"])
+def test_independent_guard_and_window_checks(tool, mode):
+    desktop = Desktop()
+
+    async def scenario(observe, call):
+        for change in ("process", "focus", "resize", "bounds", "cursor", "hit", "guard"):
+            frame = await observe()
+            x = 40 if change == "bounds" else 14
+            args = (dict(x=x, y=10, effect=EFFECT) if tool == "act_checked" else
+                    dict(points=[dict(id="a", x=x, y=10)], delay_ms=0, timeout_ms=0))
+            if change == "process":
+                desktop.window["process_id"] += 1
+            elif change == "focus":
+                desktop.window["hwnd"] += 1
+            elif change == "resize":
+                desktop.window["rect"]["height"] -= 1
+            elif change == "cursor":
+                desktop.cursor = (-38, 2)
+            elif change == "hit":
+                desktop.obstruction = (-26, 10)
+            elif change == "guard":
+                desktop.pixels[1, 1] = 123
+            cursor = desktop.cursor
+            result, _ = await call(tool, frame_id=frame["frame_id"], guard_mode=mode, **args)
+            if change == "guard" and mode == "off":
+                assert result["data"]["input_sent"] and desktop.cursor == (-26, 10)
+            else:
+                assert result["error"] and result["data"]["input_sent"] is False, (change, result)
+                assert not desktop.events and desktop.cursor == cursor
+                if change == "guard":
+                    assert result["data"]["suspected_reason"] == "control_changed"
+            desktop.window.update(hwnd=10, process_id=51, rect=rect(-40, 0, 40, 24))
+            desktop.cursor = (-39, 2)
+            desktop.obstruction = None
+
+    run(desktop, scenario)
+
+
+@pytest.mark.parametrize("mode", ["relaxed", "off"])
+def test_pre_click_animation_is_not_a_verified_effect(mode):
+    class Label(Desktop):
+        def move_to(self, x, y, duration):
+            super().move_to(x, y, duration)
+            self.pixels[6:15, 10:19] = 200
+
+    desktop = Label()
+    desktop.response = "none"
+
+    async def scenario(observe, call):
+        result, _ = await call("act_checked", frame_id=(await observe())["frame_id"], x=14, y=10,
+                               guard_mode=mode, effect=rect(10, 6, 9, 9), timeout_ms=0)
+        assert result["error"] == "verification_failed" and not result["data"]["effect_verified"]
+        assert desktop.events == [("click", (-26, 10))]
+        if mode == "relaxed":
+            assert result["data"]["warnings"][0]["changed_pixels"] == 81
+
+    run(desktop, scenario)
+
+
+@pytest.mark.parametrize("mode", ["relaxed", "off"])
+def test_hover_scan_checks_each_point_and_never_clicks(mode):
+    desktop = Desktop()
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        desktop.pixels[10, 6:24] = 221
+        points = [dict(id="a", x=6, y=10), dict(id="b", x=23, y=10)]
+        result, _ = await call("hover_scan", frame_id=key, points=points, guard_mode=mode,
+                               timeout_ms=0, delay_ms=0)
+        assert result["data"]["processed"] == 2 and desktop.cursor == (-17, 10)
+        assert not desktop.events
+        warnings = result["data"].get("warnings", [])
+        assert [w["point_id"] for w in warnings] == (["a", "b"] if mode == "relaxed" else [])
+
+    run(desktop, scenario)
+
+
 def test_timeout_preserves_last_crop_and_stops_batch_even_if_continue_requested():
     desktop = Desktop()
     desktop.response = "none"

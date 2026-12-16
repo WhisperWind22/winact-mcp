@@ -15,7 +15,7 @@ from pydantic import StrictBool, StrictInt
 
 from winact_mcp.backends.capture import CaptureFrame
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.checked_action import CheckedAction
+from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
 from winact_mcp.core.scan import ScanPoint, layout_digest, revalidate_series, scan_point, validate_scan
@@ -207,7 +207,7 @@ class _Checked:
                     guard: Rectangle, timeout: int, delay: int, columns: int, images: bool,
                     allow_ownerless: bool = False, start_index: int = 0, guards: list[Rectangle] | None = None,
                     resume_id: str | None = None, retry_only: bool = False,
-                    compact: bool = False) -> ImageToolResultEnvelope:
+                    compact: bool = False, guard_mode: GuardMode = "strict") -> ImageToolResultEnvelope:
         scan: Scan | None = None
         error = None
         sheet = None
@@ -225,6 +225,8 @@ class _Checked:
                     raise FrameRefusal("invalid_timeout")
                 op = CheckedAction(self.context, self.target, frame, token, timeout, data)
                 active_guard: Rectangle | ScanGuard = guard
+                if tool == "hover_scan":
+                    data["guard_mode"] = guard_mode
                 state = None
                 indices: list[int] = []
                 if tool == "inspect_many":
@@ -278,7 +280,7 @@ class _Checked:
                         revalidate_series(op, points, active_guard, allow_ownerless, state.layout)
                         op.frame = replace(op.frame, expires=time.monotonic() + FRAME_TTL)
                     scan_point(op, scan, point, active_guard, images=images, delay=delay,
-                               allow_ownerless=allow_ownerless, compact=compact)
+                               allow_ownerless=allow_ownerless, compact=compact, guard_mode=guard_mode)
                     if state is not None:
                         row = scan.rows[-1]
                         row["index"] = indices[index]
@@ -329,9 +331,10 @@ class _Checked:
 
     async def hover_scan(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                          control_lease_token: str, timeout_ms: StrictInt = 1500,
-                         delay_ms: StrictInt = 250, columns: StrictInt = 3) -> ImageToolResultEnvelope:
+                         delay_ms: StrictInt = 250, columns: StrictInt = 3,
+                         guard_mode: GuardMode = "strict") -> ImageToolResultEnvelope:
         return await self._scan("hover_scan", frame_id, control_lease_token, points, guard,
-                                timeout_ms, delay_ms, columns, True)
+                                timeout_ms, delay_ms, columns, True, guard_mode=guard_mode)
 
     def grid_scan(self, frame_id: str, region: Rectangle | None = None, size: StrictInt | None = None,
                   empty_reference: Rectangle | None = None,
@@ -414,10 +417,11 @@ class _Checked:
     def act_checked(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                     effect: Rectangle, control_lease_token: str,
                     rgb: tuple[StrictInt, StrictInt, StrictInt] | None = None,
-                    timeout_ms: StrictInt = 1000) -> ImageToolResultEnvelope:
+                    timeout_ms: StrictInt = 1000, guard_mode: GuardMode = "strict") -> ImageToolResultEnvelope:
         return self._run(
             "act_checked", frame_id, control_lease_token, timeout_ms,
-            lambda op: op.click(x, y, guard, effect, rgb),
+            lambda op: op.point_input((x, y), guard, guard_mode, effect=effect, rgb=rgb),
+            guard_mode=guard_mode,
         )
 
     def inspect_item(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,

@@ -126,11 +126,11 @@ _BUILTINS = (
         "checked", policy=_FRAME_POLICY, desktop_install=True,
         tools=(
             ExtensionTool("observe", "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.", 100005, "capture", read_only=True, image=True),
-            ExtensionTool("act_checked", "Click once only if the foreground window, geometry, hit, point and guard still match observe. Wait for a region change or target color. Check input_sent separately from effect_verified; never replay on timeout.", 100006, image=True),
+            ExtensionTool("act_checked", "Click once on the observed foreground window. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.", 100006, image=True),
             ExtensionTool("observe_regions", "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.", 100009, "capture", read_only=True, image=True),
             ExtensionTool("operation_status", "Look up a finished checked action by its original frame ID under the same active lease. Unknown is never permission to replay.", 100010, "control", read_only=True),
             ExtensionTool("operation_history", "Read recent checked-action receipts for the current lease in this server instance, newest first. No images or item text.", 100011, "control", read_only=True),
-            ExtensionTool("hover_scan", "Move without clicks, keys or clipboard access across 1–20 observed points. Inspect image_status per point and a labelled contact sheet. Direct calls only.", 100015, image=True),
+            ExtensionTool("hover_scan", "Hover 1–20 points without clicks, keys or clipboard access. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check image_status. Direct calls only.", 100015, image=True),
             ExtensionTool("operation_cancel", "Stop an active scan before the next point using its original frame ID. Does not undo input. Direct calls only.", 100016, "control"),
             ExtensionTool("operation_results", "Retrieve up to five rows or one validated text or image reference from the last scan under the same lease, for 60 seconds. Direct calls only.", 100017, "control", read_only=True, image=True),
             ExtensionTool("pan_checked", "Drag once and require two unique observed landmarks to agree on a nonzero displacement. Use the returned fresh frame only on success.", 100018, image=True),

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, Literal
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import ActionPlan, CaptureObservation, bounded_action_receipt
@@ -12,6 +12,9 @@ from winact_mcp.core.frame_target import FrameTarget, same_pixels
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.tools.context import ToolContext
+
+
+GuardMode = Literal["strict", "relaxed", "off"]
 
 
 class CheckedAction:
@@ -25,21 +28,69 @@ class CheckedAction:
         self.data = data
         self.last: Any = None
 
-    def click(self, x: int, y: int, guard: Rectangle, effect: Rectangle,
-              rgb: tuple[int, int, int] | None) -> None:
-        baseline = effect.crop(self.frame.pixels)
-        condition: dict[str, Any] = {"kind": "changed"}
-        if rgb is not None:
-            if any(not 0 <= channel <= 255 for channel in rgb):
-                raise FrameRefusal("invalid_rgb")
-            point = (effect.width // 2, effect.height // 2)
-            if same_pixels(baseline[point[1], point[0]], rgb):
-                raise FrameRefusal("already_matched")
-            condition = {"kind": "color", "point": point, "rgb": rgb, "tolerance": 0}
-        self.data["effect"] = effect.model_dump()
-        self.execute((x, y), (guard, self.frame.patch(x, y), effect),
-                     baseline=baseline, observe=lambda: self.target.crop(self.frame, effect),
-                     condition=condition)
+    def point_input(self, point: Point, guard: Rectangle, mode: GuardMode, *,
+                    effect: Rectangle | None = None, rgb: tuple[int, int, int] | None = None,
+                    point_id: str | None = None) -> None:
+        """Pixel policy for explicit clicks and hover scans only, never transfers."""
+        from winact_mcp.core.scan_guard import _metrics
+
+        guard.crop(self.frame.pixels)
+        patch = self.frame.patch(*point)
+        regions: tuple[Rectangle, ...] = () if mode == "off" else (guard, patch)
+        baseline: Any = None
+        condition: dict[str, Any] | None = None
+        if effect is not None:
+            regions += (effect,)
+            baseline = effect.crop(self.frame.pixels)
+            condition = {"kind": "changed"}
+            if rgb is not None:
+                if any(not 0 <= channel <= 255 for channel in rgb):
+                    raise FrameRefusal("invalid_rgb")
+                center = (effect.width // 2, effect.height // 2)
+                if same_pixels(baseline[center[1], center[0]], rgb):
+                    raise FrameRefusal("already_matched")
+                condition = {"kind": "color", "point": center, "rgb": rgb, "tolerance": 0}
+            self.data["effect"] = effect.model_dump()
+            if mode != "strict":
+                # The verifier keeps this buffer by reference. Refresh it at
+                # delivery so movement before the click cannot count as effect.
+                import numpy as np
+
+                baseline = np.empty_like(baseline)
+
+        index = 0
+
+        def match(new: Any, old: Any) -> bool:
+            nonlocal index
+            # Delivery validates again after moving. Use order, not rectangle
+            # equality: a caller may choose an effect overlapping the patch.
+            slot = index
+            index = (index + 1) % len(regions)
+            if effect is not None and slot == len(regions) - 1 and mode != "strict":
+                if rgb is not None and same_pixels(new[effect.height // 2, effect.width // 2], rgb):
+                    raise FrameRefusal("already_matched")
+                baseline[:] = new
+                return True
+            if same_pixels(new, old):
+                return True
+            reason = ("control_changed", "item_patch_changed", "effect_changed")[slot]
+            detail = _metrics(slot, old, new, reason)
+            detail["region"] = regions[slot].model_dump()
+            if point_id is not None:
+                detail["point_id"] = point_id
+            if mode == "relaxed" and slot == 1:
+                warnings = self.data.setdefault("warnings", [])
+                if not warnings or warnings[-1] != detail:
+                    warnings.append(detail)
+                return True
+            self.data.update(detail)
+            return False
+
+        if effect is None:
+            self.execute(point, regions, hover=True, pixel_match=match)
+        else:
+            self.execute(point, regions, pixel_match=match, baseline=baseline,
+                         observe=lambda: self.target.crop(self.frame, effect), condition=condition)
 
     def execute(self, point: Point, regions: tuple[Rectangle, ...], *,
                 endpoint: Point | None = None, baseline: Any = None,

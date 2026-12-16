@@ -3235,7 +3235,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -7271,7 +7271,7 @@
         }
       },
       {
-        "description": "Click once only if the foreground window, geometry, hit, point and guard still match observe. Wait for a region change or target color. Check input_sent separately from effect_verified; never replay on timeout.",
+        "description": "Click once on the observed foreground window. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7326,6 +7326,17 @@
             "guard": {
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks all pixels; relaxed warns on target patch changes but requires the guard; off skips pixel guards. Neither relocates the point. Window, hit and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
             },
             "rgb": {
               "anyOf": [
@@ -9352,7 +9363,7 @@
         }
       },
       {
-        "description": "Move without clicks, keys or clipboard access across 1–20 observed points. Inspect image_status per point and a labelled contact sheet. Direct calls only.",
+        "description": "Hover 1–20 points without clicks, keys or clipboard access. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check image_status. Direct calls only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -9442,6 +9453,17 @@
             "guard": {
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks all pixels; relaxed warns on target patch changes but requires the guard; off skips pixel guards. Neither relocates the point. Window, hit and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
             },
             "points": {
               "description": "1–20 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
@@ -14078,7 +14100,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -19097,7 +19119,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -23735,7 +23757,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -28481,7 +28503,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -29014,7 +29036,7 @@
         }
       },
       {
-        "description": "Click once only if the foreground window, geometry, hit, point and guard still match observe. Wait for a region change or target color. Check input_sent separately from effect_verified; never replay on timeout.",
+        "description": "Click once on the observed foreground window. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -29060,6 +29082,15 @@
             "guard": {
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "type": "string"
             },
             "options": {
               "description": "See tool_help(name).",
@@ -30648,7 +30679,7 @@
         }
       },
       {
-        "description": "Move without clicks, keys or clipboard access across 1–20 observed points. Inspect image_status per point and a labelled contact sheet. Direct calls only.",
+        "description": "Hover 1–20 points without clicks, keys or clipboard access. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check image_status. Direct calls only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -30714,6 +30745,15 @@
             "guard": {
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "type": "string"
             },
             "options": {
               "description": "See tool_help(name).",
@@ -36128,7 +36168,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -42652,7 +42692,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -48504,7 +48544,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -53602,7 +53642,7 @@
         }
       },
       {
-        "description": "Acquire exclusive token-authorized input control for a bounded lifetime. On acquired, keep data.lease.token and pass it as control_lease_token to input tools. busy means no lease was granted; force replacement still requires cleanup and policy permission.",
+        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
