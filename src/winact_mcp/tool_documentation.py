@@ -194,7 +194,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "effect": "Frame-relative rectangle to check after clicking. Choose a small area that identifies the expected result.",
         "rgb": "Optional expected RGB at the effect rectangle center. Otherwise require a visible change in that rectangle.",
         "mode": "drag sends one drag; pick stops before place. Direct poe2 requires a cursor probe and verifies both descriptions with Ctrl+C.",
-        "expected_fingerprint": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents dragging.",
+        "expected_fingerprint": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents pickup.",
         "guards": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid.",
         "resume_id": "Last inspect_many checkpoint. Requires the same point list, guard regions and grid pixels on a fresh frame. Does not authorize input.",
         "retry_only": "With resume_id, inspect only previously unsuccessful indices. Does not advance past unvisited points.",

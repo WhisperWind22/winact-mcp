@@ -7464,7 +7464,7 @@
                 }
               ],
               "default": null,
-              "description": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents dragging.",
+              "description": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents pickup.",
               "title": "Expected Fingerprint"
             },
             "frame_id": {
@@ -27391,7 +27391,7 @@
                 }
               ],
               "default": null,
-              "description": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents dragging."
+              "description": "For poe2 only: SHA-256 from the confirmed source row. A mismatch prevents pickup."
             },
             "frame_id": {
               "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",

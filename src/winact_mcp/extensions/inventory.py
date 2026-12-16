@@ -36,7 +36,7 @@ class SlotEvidence:
 def _description(op: CheckedAction, slot: Rectangle, guard: Rectangle) -> str:
     from winact_mcp.core.scan import read_confirmed
 
-    # Copy and park have their own receipts. They must never mark the drag as
+    # Copy and park have their own receipts. They must never mark the transfer as
     # sent or verified, nor overwrite its delivery receipt on a later refusal.
     reader = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
     try:
@@ -46,6 +46,87 @@ def _description(op: CheckedAction, slot: Rectangle, guard: Rectangle) -> str:
             op.data["pointer_moved"] = True
     op.frame = reader.frame
     return text
+
+
+def _held_scale(pixels: Any, slot: Rectangle, item: Any) -> int:
+    """A quad tab renders a carried icon at twice its stored size."""
+    if same_pixels(slot.crop(pixels), item):
+        return 1
+    from PIL import Image
+
+    x, y = slot.center
+    w, h = slot.width, slot.height
+    if x < w or y < h or x + w > pixels.shape[1] or y + h > pixels.shape[0]:
+        return 0
+    enlarged = pixels[y-h:y+h, x-w:x+w]
+    reduced = np.asarray(Image.fromarray(enlarged).resize((w, h), Image.Resampling.BILINEAR))
+    # Do not infer a held item from occupancy, the green hover tint or a
+    # featureless patch. Also require the same sprite to follow the pointer.
+    if np.ptp(item) < 40 or np.ptp(reduced) < 40 or np.abs(item.astype(np.int16) - reduced).mean() > 24:
+        return 0
+    return 2 if np.corrcoef(item.ravel(), reduced.ravel())[0, 1] >= 0.90 else 0
+
+
+def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Rectangle,
+                probe: Rectangle, guard: Rectangle, slots: SlotEvidence) -> None:
+    """Pick once. Only a positively identified moving sprite authorizes placement."""
+    from winact_mcp.core.scan_guard import ScanGuard
+
+    frame = op.frame
+    controls = ScanGuard(op, guard).controls
+    regions = (source, dest, empty, probe, *controls)
+    op.execute(source.center, regions)
+    op.data.update(pick_receipt=op.data["action_receipt"], last_confirmed_step="pickup_sent")
+    op.frame = replace(frame, cursor=frame.screen(source.center))
+
+    def approach(slot: Rectangle, checks: tuple[Rectangle, ...]) -> Any:
+        action = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
+        action.execute(slot.center, checks, hover=True)
+        cursor = frame.screen(slot.center)
+        inputs.sleep(op.context, 0.25)
+        op.target.check(frame, cursor)
+        current = op.target.capture(frame.region)
+        op.target.check(frame, cursor)
+        if op.target.cursor() != cursor:
+            raise FrameRefusal("cursor_moved")
+        inputs.lease(op.context).check_expiry()
+        frame.check_age()
+        if not same_pixels(empty.crop(current), slots.empty) or not same_pixels(guard.crop(current), guard.crop(frame.pixels)):
+            raise FrameRefusal("guard_changed")
+        op.frame = replace(frame, cursor=cursor, pixels=current)
+        return current
+
+    picked = approach(probe, (guard, empty, probe))
+    if not all(same_pixels(box.crop(picked), box.crop(frame.pixels)) for box in controls):
+        raise FrameRefusal("guard_changed")
+    if not same_pixels(source.crop(picked), slots.empty) or not same_pixels(dest.crop(picked), slots.empty):
+        raise FrameRefusal("pickup_slots_unverified")
+    scale = _held_scale(picked, probe, slots.item)
+    if not scale:
+        raise FrameRefusal("held_item_unverified")
+    op.data.update(last_confirmed_step="picked", cursor_state="item", held_scale=scale)
+    ready = approach(dest, regions)
+    if (not same_pixels(source.crop(ready), slots.empty) or not same_pixels(probe.crop(ready), slots.empty)
+            or _held_scale(ready, dest, slots.item) != scale
+            or not same_pixels(dest.crop(ready), probe.crop(picked))):
+        raise FrameRefusal("held_item_changed")
+    # Only the sprite itself may cover a control. Do not adopt a different
+    # tab or grid as the baseline for the second click.
+    x, y = dest.center
+    for box in controls:
+        if (box.left >= x + dest.width or box.left + box.width <= x - dest.width
+                or box.top >= y + dest.height or box.top + box.height <= y - dest.height):
+            if not same_pixels(box.crop(ready), box.crop(frame.pixels)):
+                raise FrameRefusal("guard_changed")
+    place = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
+    try:
+        place.execute(dest.center, regions)
+    finally:
+        if "action_receipt" in place.data:
+            op.data["place_receipt"] = place.data["action_receipt"]
+        if place.data.get("input_sent", False) is not False:
+            op.data["cursor_state"] = "unknown"
+    op.data["last_confirmed_step"] = "placement_sent"
 
 
 def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick", "place", "poe2"],
@@ -137,7 +218,7 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
             references = {source: empty_reference, destination: source}
 
     start = destination.center if mode == "place" else source.center
-    endpoint = destination.center if mode in {"drag", "poe2"} else None
+    endpoint = destination.center if mode == "drag" else None
     expected = slots.expected(pickup=pickup, probe=cursor_probe is not None)
 
     def verify_slots() -> None:
@@ -163,7 +244,10 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
                     "cursor": slots.classify(crops[2]) if cursor_probe else "unknown",
                 }
 
-    if cursor_probe is not None:
+    if description is not None:
+        assert cursor_probe is not None
+        _poe_clicks(op, source, destination, empty_reference, cursor_probe, guard, slots)
+    elif cursor_probe is not None:
         # The sprite can obscure either slot. Deliver once and move off the
         # slots before deciding the effect, even if later verification fails.
         op.execute(start, regions, endpoint=endpoint, references=references)

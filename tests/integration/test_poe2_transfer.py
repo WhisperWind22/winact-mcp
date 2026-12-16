@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 
+import numpy as np
 import pytest
 
 from tests.integration.test_checked_tools import ITEM, MOVE, _PROBE, _TransferDesktop, rect, run
@@ -9,8 +10,23 @@ from tests.integration.test_checked_tools import ITEM, MOVE, _PROBE, _TransferDe
 
 _SOURCE = (-34, 10)
 _DESTINATION = (-26, 10)
-_DRAG = [("down", _SOURCE), ("up", _DESTINATION)]
+_CLICKS = [("click", _SOURCE), ("click", _DESTINATION)]
 _FINGERPRINT = sha256(ITEM.encode()).hexdigest()
+
+
+def test_quad_cursor_requires_the_same_icon_not_just_a_filled_probe():
+    from winact_mcp.extensions.inventory import _held_scale
+    from winact_mcp.state.frames import Rectangle
+
+    slot = Rectangle(left=25, top=25, width=30, height=30)
+    item = np.zeros((30, 30, 3), dtype=np.uint8)
+    item[2:14, 5:24] = (214, 95, 5)
+    item[14:25, 5:11] = (200, 210, 210)
+    pixels = np.zeros((80, 80, 3), dtype=np.uint8)
+    pixels[10:70, 10:70] = item.repeat(2, axis=0).repeat(2, axis=1)
+    assert _held_scale(pixels, slot, item) == 2
+    assert _held_scale(pixels, slot, item[::-1]) == 0
+    assert _held_scale(pixels, slot, item[:, :, ::-1]) == 0
 
 
 class _ItemDesktop(_TransferDesktop):
@@ -34,13 +50,18 @@ class _ItemDesktop(_TransferDesktop):
                 self.copy = None
         super().hotkey(*keys)
 
-    def mouse_up(self, *, button):
-        super().mouse_up(button=button)
-        if self.failure == "source_not_cleared":
-            self.pixels[8, 4] = 1
+    def click(self, x, y, **kwargs):
+        super().click(x, y, **kwargs)
+        if self.cursor == _SOURCE:
+            if self.failure == "source_not_cleared":
+                self.pixels[8, 4] = 1
+            if self.failure == "missing_sprite":
+                self.held = 0
 
     def move_to(self, x, y, duration):
         super().move_to(x, y, duration)
+        if self.cursor == _DESTINATION and self.failure == "different_sprite":
+            self.held = 100
         if self.cursor == (-10, 10) and _DESTINATION in self.copies:
             if self.failure == "held_after_copy":
                 self.held = 144
@@ -88,7 +109,8 @@ def test_poe2_transfer_refuses_unverified_source_or_destination_before_press(fai
 
 
 @pytest.mark.parametrize("failure", [
-    None, "source_not_cleared", "different_item", "stale_destination", "held_after_copy", "refilled_after_copy",
+    None, "source_not_cleared", "missing_sprite", "different_sprite",
+    "different_item", "stale_destination", "held_after_copy", "refilled_after_copy",
 ])
 def test_poe2_transfer_requires_fresh_matching_description_then_clear_cursor_without_replay(failure):
     desktop = _ItemDesktop(failure)
@@ -102,8 +124,10 @@ def test_poe2_transfer_requires_fresh_matching_description_then_clear_cursor_wit
         data = result["data"]
         assert data["input_sent"] and data["action_receipt"]["status"] == "COMPLETED", result
         assert data["source_confirmed"] and data["fingerprint"] == _FINGERPRINT
-        assert desktop.mouse_events == _DRAG and desktop.events[0] == ("ctrl", "c")
-        if failure == "source_not_cleared":
+        incomplete = failure in {"source_not_cleared", "missing_sprite", "different_sprite"}
+        expected = _CLICKS[:1] if incomplete else _CLICKS
+        assert desktop.mouse_events == expected and desktop.events[0] == ("ctrl", "c")
+        if incomplete:
             assert set(desktop.copies) == {_SOURCE}
         else:
             assert desktop.copies[0] == _SOURCE and desktop.copies[-1] == _DESTINATION
@@ -120,7 +144,7 @@ def test_poe2_transfer_requires_fresh_matching_description_then_clear_cursor_wit
             assert data["observed"] == {"source": "empty", "destination": "item", "cursor": "empty"}
             assert data["cursor_verified"] and data["cursor_state"] == "empty" and desktop.cursor == (-10, 10)
         replay, _ = await call("move_verified", **args)
-        assert replay["error"] == "stale_frame" and desktop.mouse_events == _DRAG
+        assert replay["error"] == "stale_frame" and desktop.mouse_events == expected
         history, _ = await call("operation_status", frame_id=key, control_lease_token=desktop.token)
         assert history["data"]["state"] == ("sent_unverified" if failure else "verified")
 
