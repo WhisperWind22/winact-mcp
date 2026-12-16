@@ -49,10 +49,11 @@ class Desktop:
         self.token = self.lease.acquire(owner="test", ttl_ms=30000)["lease"]["token"]
         self.policy = RuntimePolicy(input_enabled=True)
 
-    def app(self):
+    def app(self, extension, *, port=8767):
         topology = DisplayTopologyService(enumerate_fn=lambda: {
-            "virtual": rect(-40, 0, 40, 24),
-            "monitors": [{"bounds": (-40, 0, 0, 24), "dpi_x": self.dpi, "dpi_y": self.dpi}],
+            "virtual": rect(-40, 0, self.pixels.shape[1], self.pixels.shape[0]),
+            "monitors": [{"bounds": (-40, 0, self.pixels.shape[1] - 40, self.pixels.shape[0]),
+                          "dpi_x": self.dpi, "dpi_y": self.dpi}],
         })
         registry = HeldInputRegistry()
         guard = TargetGuard(active_window_fn=self.active_window, hit_test_fn=self.hit_test)
@@ -64,7 +65,7 @@ class Desktop:
             "input": self, "input_registry": registry, "control_lease": self.lease, "clipboard": self,
             "display_topology": topology, "action_engine": engine, "sleep": self.sleep,
         })
-        return create_app(AppConfig(enabled_extensions=frozenset({"checked"})), context=context)
+        return create_app(AppConfig(port=port, enabled_extensions=frozenset({extension})), context=context)
 
     def active_window(self):
         return self.window
@@ -123,13 +124,13 @@ class Desktop:
         return self.copy if self.seq != previous else None
 
 
-def run(desktop, scenario):
+def run(desktop, scenario, extension="checked"):
     async def session():
-        async with create_connected_server_and_client_session(desktop.app(), raise_exceptions=True) as client:
+        async with create_connected_server_and_client_session(desktop.app(extension), raise_exceptions=True) as client:
             await client.initialize()
 
             async def call(tool, **args):
-                if tool in {"act_checked", "move_verified", "inspect_item"}:
+                if tool in {"act_checked", "move_verified", "inspect_item", "inspect_many", "hover_scan", "pan_checked"}:
                     args.setdefault("control_lease_token", desktop.token)
                     args.setdefault("guard", GUARD)
                 result = await client.call_tool(tool, args)
@@ -149,6 +150,31 @@ def run(desktop, scenario):
         desktop.lease.close()
 
 
+def test_grid_points_reuse_the_observation_and_refuse_consumed_frames():
+    desktop = Desktop()
+    desktop.response = "normal"
+    desktop.window["rect"] = rect(-40, 0, 96, 96)
+    desktop.pixels = np.zeros((96, 96, 3), dtype=np.uint8)
+    desktop.pixels[24:32, 24:32] = 200
+    desktop.pixels[25:31, 25:31] = 40
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        args = dict(frame_id=key, region=rect(0, 0, 96, 96), size=12,
+                    empty_reference=rect(0, 8, 8, 8), outline_rgb=[200, 200, 200])
+        grid, _ = await call("grid_scan", **args)
+        assert desktop.events == []
+        points = grid["data"]["points"]
+        assert points == [{"id": "c4r4", "x": 28, "y": 28}]
+        scan, _ = await call("inspect_many", frame_id=key, points=points)
+        assert scan["data"]["results"][0]["status"] == "ok", scan
+        stale, _ = await call("grid_scan", **args)
+        assert stale["error"] == "stale_frame"
+        assert desktop.events == [("ctrl", "c")]
+
+    run(desktop, scenario, "poe2")
+
+
 def test_cropped_signed_frame_delayed_color_and_one_shot_receipt():
     desktop = Desktop()
 
@@ -165,6 +191,9 @@ def test_cropped_signed_frame_delayed_color_and_one_shot_receipt():
             assert image.size == (4, 4) and image.getpixel((0, 0)) == (20, 40, 60)
         replay, _ = await call("act_checked", **args)
         assert replay["error"] == "stale_frame"
+        receipt, _ = await call("operation_status", frame_id=frame["frame_id"], control_lease_token=desktop.token)
+        assert receipt["data"]["state"] == "verified"
+        assert receipt["data"]["operation_id"] == result["data"]["operation_id"]
         assert desktop.events == [("click", (-34, 10))]
     run(desktop, scenario)
 
@@ -233,7 +262,131 @@ def test_identical_copies_are_fresh_but_empty_foreign_or_invalid_never_leak():
                 assert result["data"]["item"]["required_level"] == 32
                 assert result["data"]["item"]["item_level"] == 68
         assert desktop.events == [("ctrl", "c")] * 5
+    run(desktop, scenario, "poe2")
+
+
+def test_twenty_fresh_observations_with_duplicates_empty_and_invalid_text():
+    desktop = Desktop()
+    desktop.response = "normal"
+    copies = iter([ITEM, ITEM, None, "private sentinel"] + [ITEM] * 16)
+
+    def copy(*keys):
+        desktop.events.append(keys)
+        desktop.copy = next(copies)
+        if desktop.copy is not None:
+            desktop.seq += 1
+
+    desktop.hotkey = copy
+
+    async def scenario(observe, call):
+        frame = await observe()
+        points = [{"id": f"p{i}", "x": 5 + i, "y": 10} for i in range(20)]
+        args = {"frame_id": frame["frame_id"], "control_lease_token": desktop.token}
+        result, _ = await call("inspect_many", points=points, timeout_ms=0, **args)
+        data = result["data"]
+        assert data["processed"] == 20 and data["next_index"] is None, result
+        rows = data["results"]
+        assert [(r["id"], r["x"], r["y"]) for r in rows] == [(p["id"], p["x"], p["y"]) for p in points]
+        assert [r["status"] for r in rows[:4]] == ["ok", "ok", "no_update", "invalid_item_format"]
+        assert rows[0]["fingerprint"] == rows[1]["fingerprint"]
+        assert "private sentinel" not in str(result)
+        page, _ = await call("operation_results", offset=5, **args)
+        assert page["data"]["results"] == rows[5:10] and page["data"]["next_offset"] == 10
+        text, _ = await call("operation_results", ref=rows[0]["text_ref"], **args)
+        assert text["data"]["text"] == ITEM
+        blocked, _ = await call("operation_results", ref="text:p3", **args)
+        assert blocked["error"] == "unknown_reference" and "private sentinel" not in str(blocked)
+        replay, _ = await call("inspect_many", points=points, **args)
+        assert replay["error"] == "stale_frame"
+        assert desktop.events == [("ctrl", "c")] * 20
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("change", ["focus", "guard", "owner"])
+def test_scan_stops_at_untrusted_copy_and_preserves_confirmed_rows(change):
+    desktop = Desktop()
+    desktop.response = "normal"
+    original = desktop.hotkey
+
+    def copy(*keys):
+        original(*keys)
+        if len(desktop.events) == 2:
+            if change == "focus":
+                desktop.window["hwnd"] += 1
+            elif change == "guard":
+                desktop.pixels[0, 0] = 42
+            else:
+                desktop.response = "foreign"
+
+    desktop.hotkey = copy
+
+    async def scenario(observe, call):
+        points = [{"id": str(x), "x": x, "y": 10} for x in (5, 12, 20)]
+        result, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], points=points)
+        assert result["error"] == {"focus": "target_mismatch", "guard": "guard_changed",
+                                   "owner": "clipboard_owner_mismatch"}[change]
+        assert result["data"]["next_index"] == 1
+        assert [r["id"] for r in result["data"]["results"]] == ["5"]
+        assert desktop.events == [("ctrl", "c")] * 2
+
+    run(desktop, scenario, "poe2")
+
+
+def test_hover_sheet_preserves_empty_point_and_right_edge_without_input_keys():
+    desktop = Desktop()
+    desktop.response = "normal"
+
+    def move(x, y, duration):
+        desktop.cursor = (x, y)
+        desktop.pixels[5:16, 14:26] = 0
+        if x != -31:
+            desktop.pixels[5:16, 14:26] = 255
+            desktop.pixels[6:15, 15:25] = 100 if x == -34 else 180
+
+    desktop.move_to = move
+
+    async def scenario(observe, call):
+        points = [{"id": str(x), "x": x, "y": 10} for x in (6, 9, 39)]
+        key = (await observe())["frame_id"]
+        result, content = await call("hover_scan", frame_id=key, points=points, delay_ms=0, timeout_ms=100)
+        assert result["status"] == "ok", result
+        rows = result["data"]["results"]
+        assert [r["image_status"] for r in rows] == ["ok", "unverified", "ok"], rows
+        assert content[0].type == "image" and "image_ref" not in rows[1]
+        colors = []
+        for row in (rows[0], rows[2]):
+            crop, blocks = await call("operation_results", frame_id=key, control_lease_token=desktop.token,
+                                      ref=row["image_ref"])
+            with Image.open(io.BytesIO(base64.b64decode(blocks[0].data))) as image:
+                assert image.width < 40 and image.height < 24
+                colors.append(image.getpixel((image.width // 2, image.height // 2)))
+        assert colors == [(100, 100, 100), (180, 180, 180)]
+        assert desktop.seq == 1 and not desktop.events
+
     run(desktop, scenario)
+
+
+def test_cancel_scan_between_points_and_refuse_other_owner():
+    desktop = Desktop()
+    desktop.response = "normal"
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        points = [{"id": str(x), "x": x, "y": 10} for x in range(5, 25)]
+        task = asyncio.create_task(call("inspect_many", frame_id=key, points=points))
+        while not desktop.events and not task.done():
+            await asyncio.sleep(0)
+        cancel, _ = await call("operation_cancel", frame_id=key, control_lease_token=desktop.token)
+        assert cancel["data"]["cancel_requested"]
+        result, _ = await task
+        assert result["error"] == "cancelled"
+        assert 0 < result["data"]["processed"] == len(desktop.events) < 20
+        token = desktop.lease.acquire(owner="other", ttl_ms=30000, force=True)["lease"]["token"]
+        denied, _ = await call("operation_results", frame_id=key, control_lease_token=token)
+        assert denied["error"] == "scan_not_available"
+
+    run(desktop, scenario, "poe2")
 
 
 @pytest.mark.parametrize("mode", ["drag", "replacement", "occupied", "blocked_endpoint", "overlap", "stale_source"])
@@ -259,10 +412,12 @@ def test_drag_checks_entire_footprints_and_final_identity(mode):
             assert result["data"]["effect_verified"] == (mode == "drag")
         else:
             assert result["error"] and desktop.events == []
-    run(desktop, scenario)
+    run(desktop, scenario, "inventory")
 
 
-@pytest.mark.parametrize("interruption", ["none", "occupied", "lost_reply", "moved_cursor", "changed_lease"])
+@pytest.mark.parametrize("interruption", [
+    "none", "occupied", "lost_reply", "moved_cursor", "changed_lease", "swapped_slots", "refilled_source",
+])
 def test_pick_requires_explicit_single_use_place(interruption):
     desktop = Desktop()
     desktop.response = "pickup"
@@ -283,11 +438,18 @@ def test_pick_requires_explicit_single_use_place(interruption):
             await observe()
         elif interruption == "changed_lease":
             desktop.token = desktop.lease.acquire(owner="other", ttl_ms=30000, force=True)["lease"]["token"]
-        placed, _ = await call("move_verified", frame_id=continuation, mode="place", **MOVE)
+        elif interruption == "refilled_source":
+            desktop.pixels[9, 5] = 144
+        args = dict(MOVE)
+        if interruption == "swapped_slots":
+            args["destination"], args["empty_reference"] = args["empty_reference"], args["destination"]
+        placed, _ = await call("move_verified", frame_id=continuation, mode="place", **args)
         if interruption == "none":
             assert placed["data"]["last_confirmed_step"] == "placed", placed
             assert placed["data"]["operation_id"] == picked["data"]["operation_id"]
             assert desktop.events == [("click", (-34, 10)), ("click", (-26, 10))]
         else:
             assert placed["error"] and desktop.events == [("click", (-34, 10))]
-    run(desktop, scenario)
+        replay, _ = await call("move_verified", frame_id=continuation, mode="place", **MOVE)
+        assert replay["error"] == "stale_frame"
+    run(desktop, scenario, "inventory")

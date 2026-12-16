@@ -154,7 +154,9 @@ def _png_or_raw_payload(frame: Any) -> tuple[str, bytes, str]:
             mode = "RGB" if channels == 3 else "RGBA"
             raw_mode = {"RGB8": "RGB", "RGBA8": "RGBA", "BGRA8": "BGRA"}[pixel_format]
             image = Image.frombytes(mode, (width, height), data, "raw", raw_mode, stride)
-            image.convert("RGB").save(buffer, format="PNG")
+            if mode != "RGB":
+                image = image.convert("RGB")
+            image.save(buffer, format="PNG")
             payload = buffer.getvalue()
             if len(payload) > _MAX_BINARY_BYTES:
                 raise ValueError("payload_too_large")
@@ -288,6 +290,8 @@ def server_info(context: ToolContext) -> ToolResultEnvelope:
     data = {
         "server_version": __version__,
         "mcp_sdk_version": sdk_version,
+        "initialize_implementation_version_source": "initialize.result.serverInfo.version",
+        "advertised_tools_source": "tools/list",
         "mcp_protocol": {
             "supported_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
             # ToolContext is shared; only initialize has the per-session answer.
@@ -298,6 +302,11 @@ def server_info(context: ToolContext) -> ToolResultEnvelope:
             "screen_origin": "primary_monitor_top_left",
             "axes": {"x": "right", "y": "down"},
             "negative_coordinates": True,
+            "checked": {
+                "observe_region_origin": "window_top_left",
+                "frame_points": "zero_based_original_observe_image_pixels",
+                "add_screen_origin": False,
+            },
             "screenshot": {
                 "origin": "captured_area_top_left",
                 "pixels_per_screen_pixel": 1,

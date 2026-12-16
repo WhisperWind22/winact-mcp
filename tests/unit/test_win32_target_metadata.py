@@ -7,7 +7,9 @@ from unittest.mock import Mock
 import pytest
 
 from winact_mcp.backends import win32
-from winact_mcp.core.action_engine import evaluate_mismatch
+from winact_mcp.core.action_engine import ActionTargetMismatchError, evaluate_mismatch
+from winact_mcp.tools import windows
+from winact_mcp.tools.context import ToolContext
 
 
 @pytest.fixture
@@ -49,6 +51,62 @@ def test_active_window_and_app_filter_expose_process_basename(backend):
     assert backend.list_windows(app_name="notepad") == []
     decision = evaluate_mismatch(hit={"window": row}, expected_app="pythonw", expected_window="WinAct deployment check", fail_on_mismatch=True)
     assert decision["prevented"] is False
+
+
+@pytest.mark.parametrize("handle", [0, None])
+def test_no_foreground_never_substitutes_the_last_good_window(backend, monkeypatch, handle):
+    context = ToolContext(backends={"windows": backend})
+    assert windows.active_window(context).data["window"]["hwnd"] == 100
+    monkeypatch.setattr(backend._gui, "GetForegroundWindow", lambda: handle)
+    read_title = Mock()
+    monkeypatch.setattr(backend._gui, "GetWindowText", read_title)
+
+    result = windows.active_window(context)
+
+    assert result.status == "unavailable"
+    assert result.error == result.data["reason"] == "no_foreground"
+    assert result.data["window"] is None
+    assert "pythonw.exe" not in result.text
+    read_title.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", ["pid", "image", "foreground", "changed"])
+def test_incomplete_foreground_identity_is_not_a_guard_target(backend, monkeypatch, missing):
+    reason = "process_unavailable"
+    if missing == "pid":
+        monkeypatch.setattr(backend._process, "GetWindowThreadProcessId", lambda hwnd: (0, 0))
+    elif missing == "image":
+        monkeypatch.setattr(win32, "_process_basename", lambda pid: None)
+    elif missing == "foreground":
+        monkeypatch.setattr(backend._gui, "GetForegroundWindow", Mock(side_effect=OSError("private")))
+        reason = "foreground_unavailable"
+    else:
+        monkeypatch.setattr(backend._gui, "GetForegroundWindow", Mock(side_effect=[100, 200, 100, 200]))
+        reason = "foreground_changed"
+
+    result = windows.active_window(ToolContext(backends={"windows": backend}))
+
+    assert result.status == "unavailable"
+    assert result.error == result.data["reason"] == reason
+    assert result.data["window"] is None
+    assert "private" not in result.text
+    if missing != "foreground":
+        with pytest.raises(ActionTargetMismatchError):
+            backend.active_window()
+
+
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [({}, "no_foreground"), ({"hwnd": 0}, "no_foreground"),
+     ({"hwnd": 12, "title": "stale"}, "process_unavailable")],
+)
+def test_active_window_rejects_incomplete_adapter_rows(row, reason):
+    context = ToolContext(backends={"windows": SimpleNamespace(active_window=lambda: row)})
+    result = windows.active_window(context)
+    assert result.status == "unavailable"
+    assert result.data["reason"] == reason
+    assert result.data["window"] is None
+    assert "stale" not in result.text
 
 
 @pytest.mark.parametrize("outcome", ["ok", "denied", "exception"])

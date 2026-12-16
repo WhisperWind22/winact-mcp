@@ -711,7 +711,8 @@ def test_tap_releases_even_when_backend_down_operation_fails_after_tracking() ->
 
     backend = FailsOnUp()
     registry = HeldInputRegistry()
-    ctx = ToolContext(backends={"input": backend, "input_registry": registry, "sleep": lambda _: None})
+    ctx = ToolContext(backends={"input": backend, "input_registry": registry, "sleep": lambda _: None,
+                                "active_window": lambda: {"hwnd": 42}})
     out = payload(tool_handlers(ctx)["tap"]("space", duration_ms=1))
     assert out["status"] == "tap"
     assert registry.snapshot()["counts"]["keys"] == 0

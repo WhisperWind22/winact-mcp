@@ -21,9 +21,11 @@ from winact_mcp.core.safe_output import (
     SafeOutputError,
     prepare_relative_output,
 )
-from winact_mcp.policy import public_json, public_redacted
 from winact_mcp.core import verification
+from winact_mcp.extensions import FRAME_TOOL_NAMES
 from winact_mcp.ocr.backend import run_ocr
+from winact_mcp.outcomes import ToolOutcome, normalize_result
+from winact_mcp.policy import public_json, public_redacted
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler, bind_tool_handler
@@ -218,35 +220,9 @@ def _safe_aggregate_data(value: Any, budget: _MetadataBudget, depth: int = 0) ->
     return None
 
 
-def _batch_child_result(result: Any, tool: str) -> tuple[dict[str, Any], bool]:
-    """Classify original evidence before compacting; never dump MCP content."""
-    from mcp.types import CallToolResult
-
-    is_error = False
-    payload: dict[str, Any]
-    if isinstance(result, ToolResultEnvelope):
-        payload = {
-            "status": result.status, "error": result.error,
-            "data": result.data, "compatibility": result.compatibility,
-        }
-        image = getattr(result, "image", None)
-        if image is not None:
-            payload["image"] = image.model_dump(mode="json")
-    elif isinstance(result, CallToolResult):
-        payload = result.structuredContent or {}
-        is_error = result.isError
-    elif isinstance(result, dict):
-        payload = result
-    else:
-        return {"status": "error", "error": "invalid_child_result", "data": {}}, False
-    data = payload.get("data")
-    data = data if isinstance(data, dict) else {}
-    status = payload.get("status", "error" if is_error else "ok")
-    status = status if isinstance(status, str) else "error"
-    error = payload.get("error")
-    error = error if isinstance(error, str) else None
-    if is_error and status == "ok":
-        status = "error"
+def _batch_child_result(result: ToolOutcome, tool: str) -> tuple[str, str | None, bool]:
+    """Classify the original evidence, independently of the metadata budget."""
+    status, error, data = result.status, result.error, result.data
     operation_status = data.get("status")
     lease_failure = {
         ("control_lease_acquire", "busy"): "control_lease_busy",
@@ -254,22 +230,19 @@ def _batch_child_result(result: Any, tool: str) -> tuple[dict[str, Any], bool]:
     }.get((tool, operation_status)) if isinstance(operation_status, str) else None
     if lease_failure:
         status, error = "error", lease_failure
-    if status == "ok" and data.get("status") in ("error", "unavailable", "released_with_errors"):
-        status = "error"
-    hard_stop = any(
+    refusal = any(
         code.casefold() in _BATCH_HARD_STOP_CODES
-        for code in (status, error, data.get("status"), data.get("error"), data.get("action_status"), data.get("code"))
+        for code in (
+            status, error, operation_status, data.get("error"), data.get("action_status"),
+            data.get("code"), result.action_receipt.get("status"),
+        )
         if isinstance(code, str)
     )
-    if hard_stop and status == "ok":
+    if status == "ok" and (refusal or operation_status in ("error", "unavailable", "released_with_errors")):
         status = "error"
-    normalized: dict[str, Any] = {"status": status[:64], "data": data}
-    if error:
-        normalized["error"] = error[:128]
-    for key in ("compatibility", "image"):
-        if key in payload:
-            normalized[key] = payload[key]
-    return normalized, hard_stop
+    # A successful pickup still requires a separate cursor check before placing.
+    pickup = tool == "move_verified" and data.get("mode") == "pick"
+    return status, error, refusal or pickup
 
 
 def _capture_backend(context: ToolContext) -> Any:
@@ -679,7 +652,8 @@ def batch(
             tool, validation_error = "", "invalid_tool_name"
         item: dict[str, Any] = {"index": index, "source_index": source_index, "tool": tool}
         handler = handlers.get(tool) if tool != "batch" else None
-        hard_stop = False
+        stop_on_failure = stop_on_error or tool in FRAME_TOOL_NAMES
+        stop = stop_on_failure
         if validation_error or handler is None:
             item.update({
                 "status": "error",
@@ -698,28 +672,28 @@ def batch(
                     if not math.isfinite(seconds):
                         raise ValueError("invalid_sleep_seconds")
                     args["seconds"] = max(0.0, min(seconds, _MAX_BATCH_STEP_SECONDS))
-                result = handler(**args)
-                payload, hard_stop = _batch_child_result(result, tool)
-                item["status"] = payload["status"]
-                if payload.get("error"):
-                    item["error"] = payload["error"]
+                outcome = normalize_result(handler(**args))
+                status, error, hard_stop = _batch_child_result(outcome, tool)
+                stop = hard_stop or (stop_on_failure and status != "ok")
+                item["status"] = status[:64]
+                if error:
+                    item["error"] = error[:128]
                 budget = _MetadataBudget(min(metadata_remaining, _MAX_BATCH_CHILD_METADATA_BYTES))
                 before = budget.remaining
-                for key in (("data",) if compact else ("data", "compatibility", "image")):
-                    if key in payload:
-                        item[key] = _safe_aggregate_data(payload[key], budget)
+                item["data"] = _safe_aggregate_data(outcome.data, budget)
+                if not compact:
+                    if outcome.compatibility is not None:
+                        item["compatibility"] = _safe_aggregate_data(outcome.compatibility, budget)
+                    if outcome.image is not None:
+                        item["image"] = _safe_aggregate_data(outcome.image_metadata(), budget)
                 metadata_remaining -= before - budget.remaining
                 metadata_truncated = metadata_truncated or budget.truncated
             except Exception as exc:
                 code = exc.status if isinstance(exc, InputSecurityError) else type(exc).__name__
                 item.update({"status": "error", "error": code})
-                hard_stop = code.casefold() in _BATCH_HARD_STOP_CODES
+                stop = stop or stop_on_failure or code.casefold() in _BATCH_HARD_STOP_CODES
         results.append(item)
-        # Pickup requires a separate cursor check, even on a successful receipt.
-        if hard_stop or (tool == "move_verified" and item.get("data", {}).get("mode") == "pick"):
-            break
-        checked = tool in {"observe", "act_checked", "inspect_item", "move_verified"}
-        if (stop_on_error or checked) and item.get("status") not in {"ok", None}:
+        if stop:
             break
     child_receipts = [_child_receipt(item) for item in results]
     aggregate_status = (

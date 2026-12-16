@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from winact_mcp.backends.base import AvailabilityState, BackendStatus
+from winact_mcp.extensions import BUILTIN_EXTENSIONS, NATIVE_BEHAVIOR_NAMES
 
 NATIVE_EXTENSION_NAME = "native"
-NATIVE_BEHAVIOR_NAMES = ("screenshot", "capture_diagnostics", "record_region")
 _NATIVE_CAPABILITY_ALLOWLIST = frozenset(
     {"desktop", "window", "wgc", "dxgi", "stdio-json"}
 )
@@ -18,10 +18,7 @@ NATIVE_COMPATIBILITY_METADATA = {
     "adds_mcp_tool_names": False,
     "mcp_tool_names": [],
     "behavior_backend_gate_for": list(NATIVE_BEHAVIOR_NAMES),
-    "compatibility_note": (
-        "Native is an optional backend/behavior gate for existing capture tools; "
-        "it does not add standalone legacy MCP tool names."
-    ),
+    "compatibility_note": BUILTIN_EXTENSIONS[NATIVE_EXTENSION_NAME].compatibility_note,
 }
 
 

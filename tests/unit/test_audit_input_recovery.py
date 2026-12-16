@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from threading import Event, Thread
 from types import SimpleNamespace
 import pytest
@@ -41,12 +42,13 @@ def context(clock=None):
     engine = VerifiedActionEngine(
         topology=SimpleNamespace(snapshot=lambda: SimpleNamespace(generation=1)),
         resolver=None,
-        target_guard=SimpleNamespace(check_active=lambda **_: ({}, {"prevented": False})),
+        target_guard=SimpleNamespace(check_active=lambda **_: ({"window": {"hwnd": 42}}, {"prevented": False})),
         registry=registry,
         lease=lease,
         verify_fn=lambda *_: {"matched": True},
     )
     ctx = ToolContext(backends={"input": backend, "input_registry": registry,
+                                "active_window": lambda: {"hwnd": 42},
                                 "control_lease": lease, "action_engine": engine})
     create_app(context=ctx)
     return ctx, backend, registry, lease, tool_handlers(ctx)
@@ -144,6 +146,129 @@ def test_unavailable_monitor_geometry_denies_click_but_allows_key_release(monkey
     assert input_tools.key_up(ctx, "shift").status == "ok"
     assert backend.up == ["shift"]
     assert ctx.backends["input_registry"].snapshot()["counts"]["keys"] == 0
+
+
+@pytest.fixture(params=[True, False], ids=["engine", "direct"])
+def tap_runtime(request):
+    now = [100.0]
+    ctx, backend, registry, lease, handlers = context(clock=lambda: now[0])
+    if not request.param:
+        del ctx.backends["action_engine"]
+    try:
+        yield ctx, backend, registry, handlers, now
+    finally:
+        lease.close()
+
+
+@pytest.mark.parametrize("duration", [-1, 60_001, 1.5, True])
+def test_tap_rejects_unbounded_or_invalid_hold_before_press(tap_runtime, duration):
+    _, backend, registry, handlers, _ = tap_runtime
+    result = handlers["tap"]("shift", duration_ms=duration)
+    assert result.error == "tap_duration_ms_out_of_bounds"
+    assert backend.down == backend.up == []
+    assert not any(registry.snapshot()["counts"].values())
+
+
+@pytest.mark.parametrize("held", ["key", "button"])
+def test_tap_never_disturbs_existing_input(tap_runtime, held):
+    _, backend, registry, handlers, _ = tap_runtime
+    if held == "key":
+        registry.key_down("shift", "fake", owner="other")
+    else:
+        registry.mouse_down("left", "fake", owner="other")
+    before = registry.snapshot()
+    assert handlers["tap"]("shift", duration_ms=100, force=True).error == "held_input"
+    assert registry.snapshot() == before
+    assert backend.down == backend.up == []
+
+
+def test_timed_tap_needs_an_observable_foreground(tap_runtime):
+    ctx, backend, _, handlers, _ = tap_runtime
+    ctx.backends["active_window"] = lambda: {}
+    assert handlers["tap"]("shift", duration_ms=1, force=True).error == "foreground_unavailable"
+    assert backend.down == backend.up == []
+
+
+@pytest.mark.parametrize("foreground", [{"hwnd": 43}, {}])
+def test_tap_focus_loss_releases_once_without_replay(tap_runtime, foreground):
+    ctx, backend, registry, handlers, _ = tap_runtime
+    waits = []
+
+    def lose_focus(seconds):
+        waits.append(seconds)
+        ctx.backends["active_window"] = lambda: foreground
+
+    ctx.backends["sleep"] = lose_focus
+    result = handlers["tap"]("shift", duration_ms=60_000, force=True)
+    assert result.error == "target_mismatch"
+    assert result.data["evidence"]["delivery"]["inserted"] == 1
+    assert waits == [0.05]
+    assert backend.down == backend.up == ["shift"]
+    assert not any(registry.snapshot()["counts"].values())
+
+
+def test_tap_stops_at_lease_expiry_and_does_not_duplicate_release(tap_runtime):
+    ctx, backend, registry, handlers, now = tap_runtime
+    token = handlers["control_lease_acquire"](ttl_ms=5000).data["lease"]["token"]
+    ctx.config["require_control_lease"] = True
+    waits = []
+
+    def expire(seconds):
+        waits.append(seconds)
+        now[0] += 6
+
+    ctx.backends["sleep"] = expire
+    result = handlers["tap"]("shift", duration_ms=60_000, control_lease_token=token)
+    assert result.error == "control_lease_expired"
+    assert token not in result.model_dump_json()
+    assert waits == [0.05]
+    assert backend.down == backend.up == ["shift"]
+    assert not any(registry.snapshot()["counts"].values())
+
+
+def test_tap_disconnect_does_not_repeat_coordinator_release(tap_runtime, monkeypatch):
+    from winact_mcp.tools import input as input_tools
+
+    ctx, backend, registry, handlers, _ = tap_runtime
+    monkeypatch.setattr(input_tools, "_server_action_owner", lambda: "session")
+    waits = []
+
+    def disconnect(seconds):
+        waits.append(seconds)
+        ctx.backends["disconnect_recovery"].release_owner("session")
+
+    ctx.backends["sleep"] = disconnect
+    result = handlers["tap"]("shift", duration_ms=60_000)
+    assert result.status == "error"
+    assert waits == [0.05]
+    assert backend.down == backend.up == ["shift"]
+    assert not any(registry.snapshot()["counts"].values())
+
+
+def test_tap_cancellation_propagates_only_after_release(tap_runtime):
+    ctx, backend, registry, handlers, _ = tap_runtime
+
+    def cancel(_):
+        raise asyncio.CancelledError
+
+    ctx.backends["sleep"] = cancel
+    with pytest.raises(asyncio.CancelledError):
+        handlers["tap"]("shift", duration_ms=1000)
+    assert backend.down == backend.up == ["shift"]
+    assert not any(registry.snapshot()["counts"].values())
+
+
+def test_tap_failed_release_stays_tracked_for_recovery(tap_runtime):
+    ctx, backend, registry, handlers, _ = tap_runtime
+    backend.fail_release = True
+    ctx.backends["sleep"] = lambda _: ctx.backends.update(active_window=lambda: {})
+    result = handlers["tap"]("shift", duration_ms=1000)
+    assert result.error == "target_mismatch"
+    assert registry.snapshot()["counts"]["keys"] == 1
+    backend.fail_release = False
+    handlers["stop_all_input"](release_common=False)
+    assert backend.down == backend.up == ["shift"]
+    assert not any(registry.snapshot()["counts"].values())
 
 
 def test_long_tap_wait_releases_at_expiry_and_finishes_early():

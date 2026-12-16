@@ -15,8 +15,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import __version__
 from .config.settings import host_is_allowed, is_loopback_host, origin_is_allowed
 from .diagnostics.events import ActionEventLog
-from .extensions import EXTENSION_COMPATIBILITY_METADATA
-from .registry import ToolSpec, exposed_specs, normalize_extension_names
+from .extensions import EXTENSION_COMPATIBILITY_METADATA, NATIVE_BEHAVIOR_NAMES, validate_extension_mode
+from .registry import ToolSpec, normalize_extension_names, select_tool_specs
 from .schemas import ToolResultEnvelope
 from .state.input_state import HeldInputRegistry, InputBackend
 from .tool_documentation import TOOL_DESCRIPTIONS, document_handler
@@ -276,6 +276,10 @@ def register_tool_specs(
             if not register_missing:
                 continue
             handler = _missing_handler(spec)
+        if spec.name == "tap":
+            from .tools.input import cancellable_tap
+
+            handler = cancellable_tap(handler)
         if event_log is not None:
             handler = event_log.wrap(spec.name, handler)
         handler = document_handler(spec.name, handler)
@@ -314,31 +318,24 @@ def create_app(
 
     cfg = config or AppConfig()
     enabled_extensions = normalize_extension_names(cfg.enabled_extensions)
-    semantic = "semantic" in enabled_extensions
-    if semantic and (cfg.transport != "stdio" or cfg.tool_profile != "observe"):
-        raise ValueError("semantic_requires_stdio_observe")
+    validate_extension_mode(enabled_extensions, transport=cfg.transport, tool_profile=cfg.tool_profile)
     if not is_loopback_host(cfg.host):
         raise ValueError("remote_http_mode_unsupported_without_auth_tls")
     tool_context = context or ToolContext()
     # Stateless HTTP has no persistent disconnect owner. Such holds require
     # a lease whose idle expiry owns release; SSE retains its session owner.
     tool_context.backends["http_lease_holds"] = True
-    selected_specs = exposed_specs(
-        enabled_extensions=cfg.enabled_extensions,
+    selected_specs = select_tool_specs(
+        enabled_extensions,
         include_guarded=cfg.include_guarded,
         tool_profile=cfg.tool_profile,
     )
-    available_handlers = handlers
-    if available_handlers is None:
-        available_handlers = collect_tool_handlers(
-            context=tool_context,
-            specs=selected_specs,
-        )
-    selected_names = {spec.name for spec in selected_specs}
-    available_handlers = {
-        name: handler for name, handler in available_handlers.items()
-        if name in selected_names
-    }
+    if handlers is None:
+        available_handlers = collect_tool_handlers(context=tool_context, specs=selected_specs)
+    else:
+        available_handlers = {
+            spec.name: handlers[spec.name] for spec in selected_specs if spec.name in handlers
+        }
     if "batch" in available_handlers:
         from .tools.automation import batch, bind_batch_dispatch
 
@@ -349,7 +346,8 @@ def create_app(
             event_log = tool_context.backends.get("event_log")
             child_handlers = {
                 name: event_log.wrap(name, handler) if event_log is not None else handler
-                for name, handler in available_handlers.items() if name != "batch"
+                for name, handler in available_handlers.items()
+                if name not in {"batch", "hover_scan", "inspect_many", "operation_results", "operation_cancel"}
             }
             available_handlers["batch"] = bind_batch_dispatch(tool_context, child_handlers)
     input_registry_candidate = tool_context.backends.get(
@@ -408,13 +406,11 @@ def create_app(
     original_sse_app = app.sse_app
 
     def streamable_http_app() -> ASGIApp:
-        if semantic:
-            raise ValueError("semantic_requires_stdio_observe")
+        validate_extension_mode(enabled_extensions, transport="streamable-http", tool_profile=cfg.tool_profile)
         return harden_http_app(original_streamable_http_app(), cfg)
 
     def sse_app(mount_path: str | None = None) -> ASGIApp:
-        if semantic:
-            raise ValueError("semantic_requires_stdio_observe")
+        validate_extension_mode(enabled_extensions, transport="sse", tool_profile=cfg.tool_profile)
         return harden_http_app(
             DisconnectRecoveryMiddleware(
                 original_sse_app(mount_path), coordinator=disconnect_coordinator
@@ -437,9 +433,7 @@ def create_app(
         "allowed_origins": cfg.allowed_origins or default_allowed_origins(cfg.host, cfg.port),
         "remote_mode_supported": False,
         "extension_compatibility": EXTENSION_COMPATIBILITY_METADATA,
-        "native_alternate_behavior_for": tuple(
-            EXTENSION_COMPATIBILITY_METADATA["native"]["alternate_behavior_for"]
-        ),
+        "native_alternate_behavior_for": NATIVE_BEHAVIOR_NAMES,
         "registered_tools": register_tool_specs(
             app,
             selected_specs,

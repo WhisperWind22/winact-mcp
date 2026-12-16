@@ -36,7 +36,7 @@ class WinBackend:
         return [{"hwnd": 1, "title": "Editor", "process": "editor.exe"}]
 
     def active_window(self):
-        return {"hwnd": 1, "title": "Editor"}
+        return {"hwnd": 1, "title": "Editor", "process": "editor.exe"}
 
     def window_state(self, hwnd: int):
         return {"hwnd": hwnd, "visible": True, "foreground": True}

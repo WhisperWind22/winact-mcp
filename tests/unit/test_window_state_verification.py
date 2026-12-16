@@ -17,6 +17,11 @@ from winact_mcp.tools import windows
 from winact_mcp.tools.context import ToolContext
 
 
+@pytest.fixture(autouse=True)
+def process_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("winact_mcp.backends.win32._process_basename", lambda pid: "editor.exe")
+
+
 @pytest.mark.parametrize(
     ("operation", "state"),
     [
@@ -139,7 +144,7 @@ class WindowGui:
             "visible": True, "minimized": command == 6, "maximized": command == 3,
         }
 
-    def SendMessage(self, hwnd: int, message: int, wparam: int, lparam: int) -> None:
+    def PostMessage(self, hwnd: int, message: int, wparam: int, lparam: int) -> None:
         assert (message, wparam, lparam) == (0x0010, 0, 0)
         self.calls.append(("close", hwnd))
         del self.states[hwnd]

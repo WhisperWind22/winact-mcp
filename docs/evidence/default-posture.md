@@ -15,7 +15,7 @@ drift from this committed file fails that test (D-06).
 | transport | loopback-only |
 | bind_host | 127.0.0.1 |
 | input_enabled | false |
-| enabled_extensions | none (wow, ufo, native, semantic, checked all require explicit --extension opt-in) |
+| enabled_extensions | none (wow, ufo, native, semantic, checked, inventory, poe2 require opt-in) |
 | destructive_policy | require_force |
 | allowed_file_roots | empty |
 | private_config_source | external environment variables or config.local.toml only |

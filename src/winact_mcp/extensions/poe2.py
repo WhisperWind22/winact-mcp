@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from winact_mcp.core.checked_action import CheckedAction
+    from winact_mcp.state.frames import Point, Rectangle
 
 _EXECUTABLES = {
     "pathofexile.exe",
@@ -150,4 +155,74 @@ def parse_item(text: str) -> dict[str, Any]:
     }
 
 
-__all__ = ["matches_process", "parse_item"]
+# Match only the current count. Capacity, costs, modifiers and even the rest of
+# the charge line stay in the identity. An ambiguous duplicate is never masked.
+_FLASK_CLASSES = {
+    "life flasks", "mana flasks", "flasks",
+    "флаконы жизни", "флаконы здоровья", "флаконы маны", "флаконы",
+}
+_CURRENT_CHARGES = re.compile(
+    r"(?:(?:Currently has|Содержит) (?P<count>[0-9]{1,4}) (?:Charges?|заряд(?:а|ов)?)"
+    r"|(?:Charges|Current Charges|Заряды|Зарядов|Текущие заряды|Сейчас зарядов|"
+    r"В данный момент зарядов|Содержит зарядов): "
+    r"(?P<current>[0-9]{1,4})(?:(?:/| из | of )(?P<capacity>[0-9]{1,4}))?)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class _ItemCopy:
+    lines: tuple[str, ...]
+    stable: tuple[str, ...]
+    charge_index: int | None = None
+    charges: int | None = None
+
+
+def _validated_copy(text: str) -> _ItemCopy:
+    item = parse_item(text)
+    # Preserve whitespace and separators, including section boundaries. Only
+    # the platform-specific newline encoding is irrelevant to stable identity.
+    raw_lines = text.splitlines()
+    if len(raw_lines) > _MAX_LINES or any(len(line) > _MAX_LINE_CHARS for line in raw_lines):
+        raise ValueError(_INVALID)
+    lines = tuple(raw_lines)
+    if item["item_class"].casefold() not in _FLASK_CLASSES:
+        return _ItemCopy(lines, lines)
+
+    divider = next(i for i, line in enumerate(lines) if line.strip() == _DIVIDER)
+    candidate = None
+    for i in range(divider + 1, len(lines)):
+        match = _CURRENT_CHARGES.fullmatch(lines[i])
+        if not match:
+            continue
+        if candidate is not None:
+            return _ItemCopy(lines, lines)
+        candidate = (i, match)
+    if candidate is None:
+        return _ItemCopy(lines, lines)
+    index, match = candidate
+    group = "count" if match["count"] else "current"
+    count = int(match[group])
+    if match["capacity"] and count > int(match["capacity"]):
+        return _ItemCopy(lines, lines)
+    start, end = match.span(group)
+    # NUL cannot occur in a validated copy, so no literal property can collide.
+    masked = lines[index][:start] + "\0" + lines[index][end:]
+    return _ItemCopy(lines, (*lines[:index], masked, *lines[index + 1:]), index, count)
+
+
+def inspect_at(op: CheckedAction, point: Point, guard: Rectangle) -> None:
+    from winact_mcp.core.clipboard_reader import copy_at
+    from winact_mcp.state.frames import FrameRefusal
+
+    if not matches_process(op.frame.window.process):
+        raise FrameRefusal("unsupported_process")
+    text = copy_at(op, point, guard)
+    try:
+        item = parse_item(text)
+    except ValueError:
+        raise FrameRefusal("invalid_item_format") from None
+    op.data.update(item=item, fresh=True, effect_verified=True, last_confirmed_step="verified")
+
+
+__all__ = ["inspect_at", "matches_process", "parse_item"]

@@ -95,7 +95,7 @@ def test_fault_injection_replaces_only_the_declared_backend() -> None:
 
 
 def test_partial_drag_proves_completed_events_through_real_delivery_helper():
-    from winact_mcp.tools.input import shared_drag_delivery
+    from winact_mcp.core.input_service import shared_drag_delivery
     from winact_mcp.state.input_state import HeldInputRegistry
     from winact_mcp.core.action_engine import _delivery_status
 

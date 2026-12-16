@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from winact_mcp.backends.desktop_security import evaluate_input_state
 from winact_mcp.core.action_engine import ActionDeliveryError
 from winact_mcp.core.display_topology import DisplayTopologyService
 from winact_mcp.runtime import RuntimeConfig, RuntimePolicy, build_tool_context
@@ -251,6 +252,25 @@ def _scenario_tool(scenario: str) -> tuple[str, dict[str, Any]]:
     return "type_text", {"text": vectors[scenario], "clear_first": False}
 
 
+def scripted_input_context(backend: Any) -> Any:
+    """Keep both preflights on the same synthetic desktop as the input backend."""
+    context = build_tool_context(RuntimeConfig(input_enabled=True, platform_name="Linux"))
+    context.backends["input"] = backend
+    context.backends["input_backends"] = {backend.name: backend}
+
+    def preflight() -> None:
+        identity = {"integrity_rid": 8192, "session_id": 1, "user_sid": "fixture", "elevated": False}
+        evaluate_input_state({
+            **identity, "target": identity, "input_desktop": "Default", "input_desktop_accessible": True,
+        })
+
+    context.backends["input_preflight"] = preflight
+    context.backends["action_engine"]._input_preflight = preflight
+    context.policy = RuntimePolicy(input_enabled=True)
+    context.config["input"] = {"enabled": True, "require_control_lease": False}
+    return context
+
+
 class Phase3LoopbackFixture:
     """Runs the production MCP route with a test-process-only scripted backend."""
 
@@ -262,17 +282,8 @@ class Phase3LoopbackFixture:
         self._fixture_token = str(fixture_token)
         self.server_transport = str(server_transport)
         self.backend = ScriptedCountAwareInputBackend()
-        context = build_tool_context(
-            RuntimeConfig(input_enabled=True, platform_name="Linux")
-        )
-        context.backends["input"] = self.backend
-        context.backends["input_backends"] = {self.backend.name: self.backend}
+        context = scripted_input_context(self.backend)
         context.backends["sleep"] = lambda _seconds: None
-        context.policy = RuntimePolicy(input_enabled=True)
-        # The protocol's fixed public tool arguments deliberately contain no
-        # control-lease secret.  This isolated test context keeps the explicit
-        # input opt-in while disabling that separate production gate.
-        context.config["input"] = {"enabled": True, "require_control_lease": False}
         engine = context.backends["action_engine"]
         # Geometry belongs to this isolated test desktop. Production must never
         # invent monitor bounds when Windows enumeration is unavailable.

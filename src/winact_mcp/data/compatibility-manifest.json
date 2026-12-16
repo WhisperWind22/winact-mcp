@@ -1,5 +1,5 @@
 {
-  "expected_tool_count": 61,
+  "expected_tool_count": 73,
   "exposure_modes": {
     "all": [
       {
@@ -1600,7 +1600,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -2658,7 +2658,7 @@
         }
       },
       {
-        "description": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+        "description": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
         "inputSchema": {
           "properties": {
             "control_lease_token": {
@@ -6130,7 +6130,7 @@
         }
       },
       {
-        "description": "Request closing of an observed window when destructive-action policy permits. An application may show an unsaved-work dialog; closure is established only by the observed result.",
+        "description": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -6975,7 +6975,7 @@
           },
           "properties": {
             "control_lease_token": {
-              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "title": "Control Lease Token",
               "type": "string"
             },
@@ -7207,7 +7207,7 @@
           },
           "properties": {
             "control_lease_token": {
-              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "title": "Control Lease Token",
               "type": "string"
             },
@@ -7343,7 +7343,7 @@
           },
           "properties": {
             "control_lease_token": {
-              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "title": "Control Lease Token",
               "type": "string"
             },
@@ -7515,6 +7515,2352 @@
             "text"
           ],
           "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.",
+        "inputSchema": {
+          "$defs": {
+            "NamedRegion": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "id": {
+                  "pattern": "^[a-zA-Z0-9_-]{1,48}$",
+                  "title": "Id",
+                  "type": "string"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height",
+                "id"
+              ],
+              "title": "NamedRegion",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "hwnd": {
+              "description": "Exact foreground window handle. No activation or input is attempted.",
+              "title": "Hwnd",
+              "type": "integer"
+            },
+            "regions": {
+              "description": "One to 16 rectangles with unique id, left, top, width and height in original window-relative pixels.",
+              "items": {
+                "$ref": "#/$defs/NamedRegion"
+              },
+              "title": "Regions",
+              "type": "array"
+            }
+          },
+          "required": [
+            "hwnd",
+            "regions"
+          ],
+          "title": "observe_regionsArguments",
+          "type": "object"
+        },
+        "name": "observe_regions",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Look up a finished checked action by its original frame ID under the same active lease. Unknown is never permission to replay.",
+        "inputSchema": {
+          "properties": {
+            "control_lease_token": {
+              "description": "Original active control lease token. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "frame_id": {
+              "description": "ID submitted with the checked action, including the continuation ID for place. Not the operation ID.",
+              "title": "Frame Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "frame_id",
+            "control_lease_token"
+          ],
+          "title": "operation_statusArguments",
+          "type": "object"
+        },
+        "name": "operation_status",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read recent checked-action receipts for the current lease in this server instance, newest first. No images or item text.",
+        "inputSchema": {
+          "properties": {
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            }
+          },
+          "required": [
+            "control_lease_token"
+          ],
+          "title": "operation_historyArguments",
+          "type": "object"
+        },
+        "name": "operation_history",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Plan scan centers and placements on a confirmed grid without input. Only explicitly empty cells are available. Inspect unplaced requests.",
+        "inputSchema": {
+          "$defs": {
+            "Cell": {
+              "additionalProperties": false,
+              "description": "One-based position, counted from the top left.",
+              "properties": {
+                "column": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Column",
+                  "type": "integer"
+                },
+                "row": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Row",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "column",
+                "row"
+              ],
+              "title": "Cell",
+              "type": "object"
+            },
+            "Footprint": {
+              "additionalProperties": false,
+              "description": "A confirmed item anchored at its top-left cell.",
+              "properties": {
+                "column": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Column",
+                  "type": "integer"
+                },
+                "height": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^\\S+$",
+                  "title": "Id",
+                  "type": "string"
+                },
+                "row": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Row",
+                  "type": "integer"
+                },
+                "width": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "column",
+                "row",
+                "id",
+                "width",
+                "height"
+              ],
+              "title": "Footprint",
+              "type": "object"
+            },
+            "Grid": {
+              "additionalProperties": false,
+              "description": "Square cell count and outer bounds in zero-based frame pixels.",
+              "properties": {
+                "height": {
+                  "maximum": 65536,
+                  "minimum": 12,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "exclusiveMaximum": 65536,
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "size": {
+                  "enum": [
+                    12,
+                    24
+                  ],
+                  "title": "Size",
+                  "type": "integer"
+                },
+                "top": {
+                  "exclusiveMaximum": 65536,
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "maximum": 65536,
+                  "minimum": 12,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "size",
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Grid",
+              "type": "object"
+            },
+            "Request": {
+              "additionalProperties": false,
+              "description": "A unique instance identifier and dimensions in cells, without rotation.",
+              "properties": {
+                "height": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^\\S+$",
+                  "title": "Id",
+                  "type": "string"
+                },
+                "width": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "width",
+                "height"
+              ],
+              "title": "Request",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "empty_cells": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/Cell"
+                  },
+                  "maxItems": 576,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Confirmed empty cells by 1-based column and row. Unreported cells are never free.",
+              "title": "Empty Cells"
+            },
+            "footprints": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/Footprint"
+                  },
+                  "maxItems": 576,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Confirmed items: unique ID, 1-based top-left column and row, width and height in cells.",
+              "title": "Footprints"
+            },
+            "grid": {
+              "$ref": "#/$defs/Grid",
+              "description": "Grid size (12 or 24) and zero-based frame pixel bounds."
+            },
+            "requests": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/Request"
+                  },
+                  "maxItems": 576,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "New unique IDs and cell dimensions in placement order. No rotation or backtracking.",
+              "title": "Requests"
+            }
+          },
+          "required": [
+            "grid"
+          ],
+          "title": "plan_inventoryArguments",
+          "type": "object"
+        },
+        "name": "plan_inventory",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Compare supplied PoE 2 item copies offline. Separate supported charge changes from stable differences. Equal properties alone cannot identify an instance.",
+        "inputSchema": {
+          "$defs": {
+            "ItemPosition": {
+              "additionalProperties": false,
+              "properties": {
+                "area": {
+                  "enum": [
+                    "equipment",
+                    "backpack",
+                    "stash"
+                  ],
+                  "title": "Area",
+                  "type": "string"
+                },
+                "index": {
+                  "description": "Zero-based slot or row-major cell.",
+                  "exclusiveMaximum": 576,
+                  "minimum": 0,
+                  "title": "Index",
+                  "type": "integer"
+                },
+                "tab": {
+                  "default": 0,
+                  "maximum": 9999,
+                  "minimum": 0,
+                  "title": "Tab",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "area",
+                "index"
+              ],
+              "title": "ItemPosition",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "after": {
+              "description": "Second complete English or Russian item copy.",
+              "maxLength": 16384,
+              "title": "After",
+              "type": "string"
+            },
+            "after_position": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ItemPosition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Second observed slot, if known."
+            },
+            "before": {
+              "description": "First complete English or Russian item copy.",
+              "maxLength": 16384,
+              "title": "Before",
+              "type": "string"
+            },
+            "before_position": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ItemPosition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "First observed slot, if known."
+            },
+            "movement_history": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/ItemPosition"
+                  },
+                  "maxItems": 64,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Ordered observed positions; not proof of a move.",
+              "title": "Movement History"
+            }
+          },
+          "required": [
+            "before",
+            "after"
+          ],
+          "title": "compare_itemsArguments",
+          "type": "object"
+        },
+        "name": "compare_items",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Compare supplied equipment, backpack, cursor and character observations offline. Inspect missing evidence and trade-offs; this never moves items.",
+        "inputSchema": {
+          "$defs": {
+            "GemEvidence": {
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "title": "Enabled",
+                  "type": "boolean"
+                },
+                "level": {
+                  "maximum": 100,
+                  "minimum": 1,
+                  "title": "Level",
+                  "type": "integer"
+                },
+                "name": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Name",
+                  "type": "string"
+                },
+                "slot": {
+                  "exclusiveMaximum": 64,
+                  "minimum": 0,
+                  "title": "Slot",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "slot",
+                "name",
+                "level",
+                "enabled"
+              ],
+              "title": "GemEvidence",
+              "type": "object"
+            },
+            "ItemPosition": {
+              "additionalProperties": false,
+              "properties": {
+                "area": {
+                  "enum": [
+                    "equipment",
+                    "backpack",
+                    "stash"
+                  ],
+                  "title": "Area",
+                  "type": "string"
+                },
+                "index": {
+                  "description": "Zero-based slot or row-major cell.",
+                  "exclusiveMaximum": 576,
+                  "minimum": 0,
+                  "title": "Index",
+                  "type": "integer"
+                },
+                "tab": {
+                  "default": 0,
+                  "maximum": 9999,
+                  "minimum": 0,
+                  "title": "Tab",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "area",
+                "index"
+              ],
+              "title": "ItemPosition",
+              "type": "object"
+            },
+            "LoadoutSnapshot": {
+              "additionalProperties": false,
+              "properties": {
+                "backpack": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SlotEvidence"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "cursor": {
+                  "default": "unknown",
+                  "enum": [
+                    "empty",
+                    "occupied",
+                    "unknown"
+                  ],
+                  "title": "Cursor",
+                  "type": "string"
+                },
+                "equipped": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SlotEvidence"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "reserved_return": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SlotEvidence"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "set_1": {
+                  "$ref": "#/$defs/SetStats"
+                },
+                "set_2": {
+                  "$ref": "#/$defs/SetStats"
+                }
+              },
+              "title": "LoadoutSnapshot",
+              "type": "object"
+            },
+            "SetStats": {
+              "additionalProperties": false,
+              "description": "Observed values for one weapon set. Omitted values are unknown, not zero.",
+              "properties": {
+                "armour": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Armour"
+                },
+                "attack_speed": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Attack Speed"
+                },
+                "block_pct": {
+                  "anyOf": [
+                    {
+                      "maximum": 10000,
+                      "minimum": -10000,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Block Pct"
+                },
+                "cast_speed": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Cast Speed"
+                },
+                "chaos_resistance_pct": {
+                  "anyOf": [
+                    {
+                      "maximum": 10000,
+                      "minimum": -10000,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Chaos Resistance Pct"
+                },
+                "cold_resistance_pct": {
+                  "anyOf": [
+                    {
+                      "maximum": 10000,
+                      "minimum": -10000,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Cold Resistance Pct"
+                },
+                "dps": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Dps"
+                },
+                "energy_shield": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Energy Shield"
+                },
+                "evasion": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Evasion"
+                },
+                "fire_resistance_pct": {
+                  "anyOf": [
+                    {
+                      "maximum": 10000,
+                      "minimum": -10000,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Fire Resistance Pct"
+                },
+                "gems": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/GemEvidence"
+                      },
+                      "maxItems": 64,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Gems"
+                },
+                "life": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Life"
+                },
+                "lightning_resistance_pct": {
+                  "anyOf": [
+                    {
+                      "maximum": 10000,
+                      "minimum": -10000,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Lightning Resistance Pct"
+                },
+                "mana": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Mana"
+                },
+                "movement_speed_pct": {
+                  "anyOf": [
+                    {
+                      "maximum": 10000,
+                      "minimum": -10000,
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Movement Speed Pct"
+                },
+                "reserved_spirit": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Reserved Spirit"
+                },
+                "spirit": {
+                  "anyOf": [
+                    {
+                      "maximum": 1000000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Spirit"
+                }
+              },
+              "title": "SetStats",
+              "type": "object"
+            },
+            "SlotEvidence": {
+              "additionalProperties": false,
+              "properties": {
+                "position": {
+                  "$ref": "#/$defs/ItemPosition"
+                },
+                "state": {
+                  "default": "unknown",
+                  "enum": [
+                    "item",
+                    "empty",
+                    "unknown"
+                  ],
+                  "title": "State",
+                  "type": "string"
+                },
+                "text": {
+                  "anyOf": [
+                    {
+                      "maxLength": 16384,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Text"
+                }
+              },
+              "required": [
+                "position"
+              ],
+              "title": "SlotEvidence",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/LoadoutSnapshot",
+              "description": "Re-observe the same slots, cursor and both weapon sets after the exchange."
+            },
+            "before": {
+              "$ref": "#/$defs/LoadoutSnapshot",
+              "description": "Pre-exchange slots, reserved return space, cursor and both weapon sets."
+            }
+          },
+          "required": [
+            "before",
+            "after"
+          ],
+          "title": "compare_loadoutsArguments",
+          "type": "object"
+        },
+        "name": "compare_loadouts",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Move without clicks, keys or clipboard access across 1–20 observed points. Inspect image_status per point and a labelled contact sheet. Direct calls only.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            },
+            "ScanPoint": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "pattern": "^[a-zA-Z0-9_.-]{1,32}$",
+                  "title": "Id",
+                  "type": "string"
+                },
+                "x": {
+                  "minimum": 0,
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "minimum": 0,
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "x",
+                "y"
+              ],
+              "title": "ScanPoint",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "columns": {
+              "default": 3,
+              "description": "Number of columns on the labelled contact sheet, 1–5.",
+              "title": "Columns",
+              "type": "integer"
+            },
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "delay_ms": {
+              "default": 250,
+              "description": "Initial tooltip settle delay per point, 0–1500 ms. Use a timeout greater than this delay.",
+              "title": "Delay Ms",
+              "type": "integer"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+            },
+            "points": {
+              "description": "1–20 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
+              "items": {
+                "$ref": "#/$defs/ScanPoint"
+              },
+              "title": "Points",
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": 1500,
+              "description": "Observation budget in milliseconds (0–5000). Never retries input.",
+              "title": "Timeout Ms",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "points",
+            "guard",
+            "control_lease_token"
+          ],
+          "title": "hover_scanArguments",
+          "type": "object"
+        },
+        "name": "hover_scan",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Stop an active scan before the next point using its original frame ID. Does not undo input. Direct calls only.",
+        "inputSchema": {
+          "properties": {
+            "control_lease_token": {
+              "description": "The same active lease token that authorized the scan.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "frame_id": {
+              "description": "Original observe frame ID used to start the scan on this server.",
+              "title": "Frame Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "frame_id",
+            "control_lease_token"
+          ],
+          "title": "operation_cancelArguments",
+          "type": "object"
+        },
+        "name": "operation_cancel",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Retrieve up to five rows or one validated text or image reference from the last scan under the same lease, for 60 seconds. Direct calls only.",
+        "inputSchema": {
+          "properties": {
+            "control_lease_token": {
+              "description": "The same active lease token that authorized the scan.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "frame_id": {
+              "description": "Original observe frame ID used to start the scan on this server.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "offset": {
+              "default": 0,
+              "description": "Zero-based first result index. Follow next_offset for subsequent pages.",
+              "title": "Offset",
+              "type": "integer"
+            },
+            "ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional text_ref or image_ref from a result row to retrieve one full copy or crop instead of a page.",
+              "title": "Ref"
+            }
+          },
+          "required": [
+            "frame_id",
+            "control_lease_token"
+          ],
+          "title": "operation_resultsArguments",
+          "type": "object"
+        },
+        "name": "operation_results",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Drag once and require two unique observed landmarks to agree on a nonzero displacement. Use the returned fresh frame only on success.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "end": {
+              "description": "Drag end [x, y] in original frame pixels. The actual view displacement is measured separately.",
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "title": "End",
+              "type": "array"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+            },
+            "landmarks": {
+              "description": "Two distinct textured, non-overlapping frame rectangles, each 3–128 pixels per side and outside the guard.",
+              "items": {
+                "$ref": "#/$defs/Rectangle"
+              },
+              "title": "Landmarks",
+              "type": "array"
+            },
+            "start": {
+              "description": "Drag start [x, y] in original frame pixels.",
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "title": "Start",
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": 1000,
+              "description": "Observation budget in milliseconds (0–5000). Never retries input.",
+              "title": "Timeout Ms",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "start",
+            "end",
+            "guard",
+            "landmarks",
+            "control_lease_token"
+          ],
+          "title": "pan_checkedArguments",
+          "type": "object"
+        },
+        "name": "pan_checked",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Inspect 1–20 PoE 2 points sequentially. Each sends Ctrl+C and replaces the clipboard. Only verified fresh item copies are returned. Inspect per-point status and next_index. Direct calls only.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            },
+            "ScanPoint": {
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "pattern": "^[a-zA-Z0-9_.-]{1,32}$",
+                  "title": "Id",
+                  "type": "string"
+                },
+                "x": {
+                  "minimum": 0,
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "minimum": 0,
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "id",
+                "x",
+                "y"
+              ],
+              "title": "ScanPoint",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "capture_tooltips": {
+              "default": false,
+              "description": "Also capture stable tooltip images. Text and image status are independent.",
+              "title": "Capture Tooltips",
+              "type": "boolean"
+            },
+            "columns": {
+              "default": 3,
+              "description": "Number of columns on the labelled contact sheet, 1–5.",
+              "title": "Columns",
+              "type": "integer"
+            },
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "delay_ms": {
+              "default": 250,
+              "description": "Initial tooltip settle delay per point, 0–1500 ms. Use a timeout greater than this delay.",
+              "title": "Delay Ms",
+              "type": "integer"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+            },
+            "points": {
+              "description": "1–20 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
+              "items": {
+                "$ref": "#/$defs/ScanPoint"
+              },
+              "title": "Points",
+              "type": "array"
+            },
+            "timeout_ms": {
+              "default": 800,
+              "description": "Observation budget in milliseconds (0–5000). Never retries input.",
+              "title": "Timeout Ms",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "points",
+            "guard",
+            "control_lease_token"
+          ],
+          "title": "inspect_manyArguments",
+          "type": "object"
+        },
+        "name": "inspect_many",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read a 12x12 or 24x24 grid in an existing frame without consuming it. Only complete cell-aligned outlines yield scan points. Check unknown_cells.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "empty_reference": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "One confirmed empty full cell in the same frame. Only identical pixels match."
+            },
+            "frame_id": {
+              "description": "Current unused observation ID; this analysis does not consume it or send input.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "outline_rgb": {
+              "description": "Observed RGB triplet of a complete item border on the inner edges of its cells.",
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "title": "Outline Rgb",
+              "type": "array"
+            },
+            "region": {
+              "$ref": "#/$defs/Rectangle",
+              "description": "Exact frame-relative outer bounds of the cell grid, excluding labels."
+            },
+            "size": {
+              "description": "Cells per side, either 12 or 24.",
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "region",
+            "size",
+            "empty_reference",
+            "outline_rgb"
+          ],
+          "title": "grid_scanArguments",
+          "type": "object"
+        },
+        "name": "grid_scan",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
           "type": "object"
         }
       }
@@ -8801,7 +11147,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -9859,7 +12205,7 @@
         }
       },
       {
-        "description": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+        "description": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
         "inputSchema": {
           "properties": {
             "control_lease_token": {
@@ -13104,7 +15450,7 @@
         }
       },
       {
-        "description": "Request closing of an observed window when destructive-action policy permits. An application may show an unsaved-work dialog; closure is established only by the observed result.",
+        "description": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -14814,7 +17160,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -15561,7 +17907,7 @@
         }
       },
       {
-        "description": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+        "description": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
         "inputSchema": {
           "properties": {
             "control_lease_token": {
@@ -16775,7 +19121,7 @@
         }
       },
       {
-        "description": "Request closing of an observed window when destructive-action policy permits. An application may show an unsaved-work dialog; closure is established only by the observed result.",
+        "description": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -18135,7 +20481,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -19193,7 +21539,7 @@
         }
       },
       {
-        "description": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+        "description": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
         "inputSchema": {
           "properties": {
             "control_lease_token": {
@@ -22438,7 +24784,7 @@
         }
       },
       {
-        "description": "Request closing of an observed window when destructive-action policy permits. An application may show an unsaved-work dialog; closure is established only by the observed result.",
+        "description": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -23391,7 +25737,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -24173,7 +26519,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -26120,7 +28466,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -27178,7 +29524,7 @@
         }
       },
       {
-        "description": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+        "description": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
         "inputSchema": {
           "properties": {
             "control_lease_token": {
@@ -30423,7 +32769,7 @@
         }
       },
       {
-        "description": "Request closing of an observed window when destructive-action policy permits. An application may show an unsaved-work dialog; closure is established only by the observed result.",
+        "description": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -32327,7 +34673,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -33385,7 +35731,7 @@
         }
       },
       {
-        "description": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+        "description": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
         "inputSchema": {
           "properties": {
             "control_lease_token": {
@@ -37910,7 +40256,7 @@
         }
       },
       {
-        "description": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+        "description": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
         "inputSchema": {
           "properties": {},
           "title": "active_windowArguments",
@@ -38968,7 +41314,7 @@
         }
       },
       {
-        "description": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+        "description": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
         "inputSchema": {
           "properties": {
             "control_lease_token": {
@@ -42440,7 +44786,7 @@
         }
       },
       {
-        "description": "Request closing of an observed window when destructive-action policy permits. An application may show an unsaved-work dialog; closure is established only by the observed result.",
+        "description": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
         "inputSchema": {
           "properties": {
             "force": {
@@ -44219,7 +46565,7 @@
       "category": "input",
       "exposure": "extension",
       "extension_behavior_gate": null,
-      "extension_gate": "checked",
+      "extension_gate": "poe2",
       "name": "inspect_item",
       "order": 100007,
       "output_schema_status": "structured_content_v1",
@@ -44235,10 +46581,202 @@
       "category": "input",
       "exposure": "extension",
       "extension_behavior_gate": null,
-      "extension_gate": "checked",
+      "extension_gate": "inventory",
       "name": "move_verified",
       "order": 100008,
       "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "capture",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "observe_regions",
+      "order": 100009,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "control",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "operation_status",
+      "order": 100010,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "control",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "operation_history",
+      "order": 100011,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "analysis",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "inventory",
+      "name": "plan_inventory",
+      "order": 100012,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "caller-supplied evidence only; no desktop access or input"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "analysis",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "poe2",
+      "name": "compare_items",
+      "order": 100013,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "caller-supplied evidence only; no desktop access or input"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "analysis",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "poe2",
+      "name": "compare_loadouts",
+      "order": 100014,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "caller-supplied evidence only; no desktop access or input"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "hover_scan",
+      "order": 100015,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "control",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "operation_cancel",
+      "order": 100016,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "control",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "operation_results",
+      "order": 100017,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "pan_checked",
+      "order": 100018,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "poe2",
+      "name": "inspect_many",
+      "order": 100019,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "analysis",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "inventory",
+      "name": "grid_scan",
+      "order": 100020,
+      "output_schema_status": "structured_content_v1",
       "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
     }
   ]

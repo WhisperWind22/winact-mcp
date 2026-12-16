@@ -42,6 +42,9 @@ INPUT_ACTION_TOOLS = frozenset(
         "click",
         "drag",
         "act_checked",
+        "hover_scan",
+        "inspect_many",
+        "pan_checked",
         "inspect_item",
         "move_verified",
         "type_text",
@@ -488,6 +491,7 @@ def build_tool_context(
         configure_dpi_awareness,
         create_window_backend,
     )
+    from winact_mcp.core import input_service
     from winact_mcp.core.action_engine import TargetGuard, VerifiedActionEngine
     from winact_mcp.backends.desktop_security import assert_input_allowed, snapshot
     from winact_mcp.core.display_topology import (
@@ -681,18 +685,6 @@ def build_tool_context(
     hit_test_fn: Callable[[int, int], dict[str, Any]] = backends.get("hit_test") or (
         lambda x, y: {}
     )
-    target_guard = TargetGuard(active_window_fn=active_window_fn, hit_test_fn=hit_test_fn)
-    from winact_mcp.tools.input import _sleep as input_sleep
-    backends["action_engine"] = VerifiedActionEngine(
-        input_preflight=assert_input_allowed,
-        topology=backends["display_topology"],
-        resolver=CoordinateResolver(),
-        target_guard=target_guard,
-        registry=backends["input_registry"],
-        lease=backends["control_lease"],
-        verify_fn=_action_engine_verify_fn,
-        sleep_fn=lambda seconds: input_sleep(context, seconds),
-    )
 
     if cfg.input_enabled:
         from winact_mcp.backends.input import InputBackendFactory
@@ -724,6 +716,22 @@ def build_tool_context(
             destructive_policy=cfg.destructive_policy,
         ),
         config=cfg.as_context_config() | {"backend_statuses": backend_statuses},
+    )
+
+    def input_sleep(seconds: float) -> None:
+        input_service.sleep(context, seconds)
+
+    backends["action_engine"] = VerifiedActionEngine(
+        input_preflight=assert_input_allowed,
+        topology=backends["display_topology"],
+        resolver=CoordinateResolver(),
+        target_guard=TargetGuard(
+            active_window_fn=active_window_fn, hit_test_fn=hit_test_fn, sleep_fn=input_sleep,
+        ),
+        registry=input_service.registry(context),
+        lease=input_service.lease(context),
+        verify_fn=_action_engine_verify_fn,
+        sleep_fn=input_sleep,
     )
     from .diagnostics.events import ActionEventLog
 

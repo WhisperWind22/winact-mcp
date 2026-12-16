@@ -14,28 +14,22 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from winact_mcp.backends.capture import CaptureRegion
+from winact_mcp.backends.input import InputBackend
+from winact_mcp.core import input_service as inputs
 from winact_mcp.policy import public_json, public_redacted
 from winact_mcp.core.action_engine import (
     ActionPlan,
-    CaptureObservation,
-    apply_held,
+    ActionResult,
+    InputSecurityError,
     compact_play_trace_entry,
-    evaluate_mismatch,
     play_condition_from_assert_step,
     play_script_needs_stop_all_cleanup,
     validate_play_step,
 )
 from winact_mcp.core.display_topology import CoordinateRequest
-from winact_mcp.tools.input import (
-    _lease as _input_lease,
-    _sleep as _input_sleep,
-    _input_action_options,
-    _point_verification_scope,
-    shared_drag_delivery,
-)
 from winact_mcp.core.safe_output import (
     OutputMode,
     SafeOutputError,
@@ -50,7 +44,6 @@ from winact_mcp.core.verification import (
 from winact_mcp.schemas import TOOL_RESULT_OUTPUT_SCHEMA, ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
 from winact_mcp.state.input_state import (
-    HeldInputRegistry,
     normalize_button,
     normalize_key,
     release_button_unblocked,
@@ -70,8 +63,6 @@ _MAX_DRAG_SECONDS = 30.0
 _MAX_DRAG_STEPS = 240
 _MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
 _DEFAULT_PROFILE = "wow"
-_COMMON_RELEASE_KEYS = ("shift", "ctrl", "control", "alt", "win", "cmd", "left", "right", "up", "down", "w", "a", "s", "d", "space")
-_COMMON_RELEASE_BUTTONS = ("left", "right", "middle")
 _SAFE_TAG = re.compile(r"[^A-Za-z0-9_.-]+")
 _ALLOWED_SCRIPT_OPS = frozenset({
     "click",
@@ -89,17 +80,6 @@ _ALLOWED_SCRIPT_OPS = frozenset({
     "repeat_until",
     "stop_all",
 })
-
-
-class _InputBackend(Protocol):
-    name: str
-    def move_to(self, x: int, y: int, duration: float = 0.0) -> None: ...
-    def move_rel(self, dx: int, dy: int, duration: float = 0.0) -> None: ...
-    def click(self, x: int | None = None, y: int | None = None, *, clicks: int = 1, interval: float = 0.0, button: str = "left") -> None: ...
-    def mouse_down(self, x: int | None = None, y: int | None = None, *, button: str = "left") -> None: ...
-    def mouse_up(self, x: int | None = None, y: int | None = None, *, button: str = "left") -> None: ...
-    def key_down(self, key: str) -> None: ...
-    def key_up(self, key: str) -> None: ...
 
 
 def _json(payload: Mapping[str, Any]) -> str:
@@ -133,62 +113,13 @@ def _policy_allowed(context: ToolContext, tool: str, arguments: dict[str, Any]) 
     return bool(context.policy.allow_tool(tool, arguments))
 
 
-def _config_section(context: ToolContext, name: str) -> Mapping[str, Any]:
-    value = context.config.get(name)
-    return value if isinstance(value, Mapping) else {}
-
-
-def _registry(context: ToolContext) -> HeldInputRegistry:
-    candidate = context.backends.get("held_inputs") or context.backends.get("input_registry") or context.config.get("held_inputs") or context.config.get("input_registry")
-    return candidate if isinstance(candidate, HeldInputRegistry) else HeldInputRegistry()
-
-
-def _lease(context: ToolContext) -> ControlLeaseManager | None:
-    candidate = context.backends.get("control_lease") or context.backends.get("control_lease_manager") or context.config.get("control_lease") or context.config.get("control_lease_manager")
-    return candidate if isinstance(candidate, ControlLeaseManager) else None
-
-
-def _resolve_backend(context: ToolContext, input_backend: str | None = None) -> tuple[str, _InputBackend]:
-    from winact_mcp.tools.input import _resolve_backend as resolve
-
-    name, backend = resolve(context, input_backend)
-    return name, cast(_InputBackend, backend)
-
-
-def _sleep(context: ToolContext, seconds: float) -> None:
-    _input_sleep(context, max(0.0, float(seconds)))
-
-
 def _now(context: ToolContext) -> float:
     clock = context.backends.get("clock")
     return float(clock()) if callable(clock) else time.monotonic()
 
 
-def _guard_hit(context: ToolContext, *, x: int | None = None, y: int | None = None, expected_app: str | None = None, expected_window: str | None = None, fail_on_mismatch: bool = False, force: bool = False) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    guard = context.backends.get("target_guard") or context.backends.get("foreground_guard")
-    if guard is not None:
-        if x is not None and y is not None and hasattr(guard, "check_point"):
-            guard_hit, guard_decision = guard.check_point(int(x), int(y), expected_app=expected_app, expected_window=expected_window, fail_on_mismatch=fail_on_mismatch, force=force)
-            return cast(dict[str, Any], guard_hit), cast(dict[str, Any], guard_decision)
-        if hasattr(guard, "check_active"):
-            guard_hit, guard_decision = guard.check_active(expected_app=expected_app, expected_window=expected_window, fail_on_mismatch=fail_on_mismatch, force=force)
-            return cast(dict[str, Any], guard_hit), cast(dict[str, Any], guard_decision)
-    hit: dict[str, Any] | None = None
-    try:
-        hit_test = context.backends.get("hit_test") or context.backends.get("hit_test_fn")
-        active_window = context.backends.get("active_window") or context.backends.get("active_window_fn")
-        if x is not None and y is not None and callable(hit_test):
-            hit = cast(dict[str, Any], hit_test(int(x), int(y)))
-        elif callable(active_window):
-            window = cast(dict[str, Any], active_window())
-            hit = {"window": window, "root_window": window}
-    except Exception as exc:
-        hit = {"error": type(exc).__name__}
-    return hit, evaluate_mismatch(hit=hit, expected_app=expected_app, expected_window=expected_window, fail_on_mismatch=fail_on_mismatch, force=force)
-
-
 def _wow_defaults(context: ToolContext, profile: str | None = None) -> dict[str, Any]:
-    section = dict(_config_section(context, "wow"))
+    section = dict(inputs.config_section(context, "wow"))
     profiles = section.get("profiles")
     if isinstance(profiles, Mapping):
         selected = profiles.get(profile or section.get("default_profile") or _DEFAULT_PROFILE)
@@ -208,8 +139,8 @@ def _coerce_region(value: Any) -> dict[str, Any] | None:
 
 
 def _output_root(context: ToolContext) -> Path | None:
-    raw = context.config.get("wow_output_root") or _config_section(context, "wow").get("output_root")
-    roots_raw = context.config.get("wow_output_roots") or _config_section(context, "wow").get("output_roots")
+    raw = context.config.get("wow_output_root") or inputs.config_section(context, "wow").get("output_root")
+    roots_raw = context.config.get("wow_output_roots") or inputs.config_section(context, "wow").get("output_roots")
     candidates: list[Any] = []
     if raw is not None:
         candidates.append(raw)
@@ -256,22 +187,6 @@ def _frame_array(context: ToolContext, region: dict[str, Any] | None = None) -> 
     from winact_mcp.backends.capture import capture_frame_to_rgb_array
 
     return capture_frame_to_rgb_array(frame)
-
-
-def _capture_verification_observation(
-    context: ToolContext, scope: dict[str, int] | None
-) -> dict[str, Any] | CaptureObservation:
-    """Keep verification frames private while publishing bounded capture metadata."""
-    capture = context.backends.get("capture")
-    if capture is None:
-        return {}
-    evidence = {"capture_backend": str(getattr(capture, "name", "capture"))}
-    if scope is None:
-        return evidence
-    return CaptureObservation(
-        value=_frame_array(context, scope),
-        evidence={**evidence, "region": dict(scope)},
-    )
 
 
 def _save_evidence(context: ToolContext, *, label: str, region: dict[str, Any] | None) -> dict[str, Any]:
@@ -329,6 +244,22 @@ def _validate_drag_args(duration: float, hold_before: float, hold_after: float, 
     return None
 
 
+def _child_receipt(kind: str, result: ActionResult) -> dict[str, Any]:
+    """Expose bounded counters and timing, never raw action evidence."""
+    return {
+        "action_kind": kind,
+        "status": result.status,
+        "timing": {
+            key: value for key, value in result.timing.items()
+            if key.endswith("_ms") and isinstance(value, (int, float))
+        },
+        "cleanup": {
+            "release_error_count": len(result.release_errors),
+            "remaining_count": sum(result.held_after.get("counts", {}).values()),
+        },
+    }
+
+
 def wow_drag_drop(
     context: ToolContext,
     start_x: int,
@@ -374,7 +305,7 @@ def wow_drag_drop(
     expected_window = cast(str | None, cfg.get("expected_window"))
     fail_on_mismatch = bool(cfg.get("fail_on_mismatch", bool(expected_app or expected_window)))
     force = bool(cfg.get("force", False))
-    hit, decision = _guard_hit(context, x=int(start_x), y=int(start_y), expected_app=expected_app, expected_window=expected_window, fail_on_mismatch=fail_on_mismatch, force=force)
+    hit, decision = inputs.guard_hit(context, x=int(start_x), y=int(start_y), expected_app=expected_app, expected_window=expected_window, fail_on_mismatch=fail_on_mismatch, force=force)
     if decision.get("prevented"):
         return _envelope("wow_drag_drop", {"status": "TARGET_MISMATCH", "hit": hit, "target_decision": decision}, status="policy_denied", error="target_mismatch")
 
@@ -392,86 +323,26 @@ def wow_drag_drop(
     if lease_problem is not None:
         return _error("wow_drag_drop", "control_lease_required", lease=ControlLeaseManager.public_status(lease_problem), evidence=evidence)
 
-    registry = _registry(context)
-    backend_name = "input"
-    released: dict[str, Any] | None = None
     drag_receipt: dict[str, Any] = {
-        "action_kind": "drag",
-        "status": "COMPLETED",
-        "counts": {"moves": 0},
+        "action_kind": "drag", "status": "COMPLETED", "counts": {"moves": 0},
     }
     try:
-        backend_name, backend = _resolve_backend(context, cast(str | None, cfg.get("input_backend")))
-        def deliver(_: Any, action_registry: Any) -> None:
-            nonlocal released
-            released = shared_drag_delivery(
-                backend=backend,
-                registry=action_registry,
-                backend_name=backend_name,
-                start_x=start_x,
-                start_y=start_y,
-                end_x=end_x,
-                end_y=end_y,
-                button="left",
-                duration=duration,
-                hold_before=hold_before,
-                hold_after=hold_after,
-                move_steps=move_steps,
-                sleep_fn=lambda seconds: _sleep(context, seconds),
-            )
-
-        engine = context.backends.get("action_engine")
-        if engine is None:
-            deliver(None, registry)
-        else:
-            action_options = _input_action_options(
-                verify=verify,
-                retries=retries,
-                retry_interval_ms=retry_interval_ms,
-                verify_region=verify_region,
-                expect_region=expect_region,
-                focus_settle_ms=focus_settle_ms,
-                post_settle_ms=post_settle_ms,
-                diff_threshold=diff_threshold,
-                scene_threshold=scene_threshold,
-                default_verification_scope=_point_verification_scope(end_x, end_y),
-            )
-            result = engine.execute(
-                ActionPlan(
-                    tool="wow_drag_drop",
-                    coordinates=CoordinateRequest(
-                        space="virtual_physical_px", x=int(start_x), y=int(start_y)
-                    ),
-                    additional_coordinates=(
-                        CoordinateRequest(
-                            space="virtual_physical_px", x=int(end_x), y=int(end_y)
-                        ),
-                    ),
-                    expected_app=expected_app,
-                    expected_window=expected_window,
-                    fail_on_mismatch=fail_on_mismatch,
-                    force=force,
-                    **action_options,
-                ),
-                deliver_fn=deliver,
-                before_fn=lambda: _capture_verification_observation(
-                    context, action_options["verification_scope"]
-                ),
-                after_fn=lambda: _capture_verification_observation(
-                    context, action_options["verification_scope"]
-                ),
-                backend_resolver=lambda _name: backend,
-            )
-            drag_receipt["status"] = result.status
-            drag_receipt["timing"] = {
-                key: value
-                for key, value in result.timing.items()
-                if key.endswith("_ms") and isinstance(value, (int, float))
-            }
-            drag_receipt["cleanup"] = {
-                "release_error_count": len(result.release_errors),
-                "remaining_count": sum(result.held_after.get("counts", {}).values()),
-            }
+        inputs.check_input_security(context)
+        backend_name, backend = inputs.resolve_backend(context, cast(str | None, cfg.get("input_backend")))
+        result, released = inputs.execute_drag(
+            context, "wow_drag_drop", backend_name, backend,
+            start_x=start_x, start_y=start_y, end_x=end_x, end_y=end_y,
+            button="left", duration=duration, hold_before=hold_before,
+            hold_after=hold_after, move_steps=move_steps,
+            expected_app=expected_app, expected_window=expected_window,
+            fail_on_mismatch=fail_on_mismatch, force=force,
+            verify=verify, retries=retries, retry_interval_ms=retry_interval_ms,
+            verify_region=verify_region, expect_region=expect_region,
+            focus_settle_ms=focus_settle_ms, post_settle_ms=post_settle_ms,
+            diff_threshold=diff_threshold, scene_threshold=scene_threshold,
+        )
+        if result is not None:
+            drag_receipt.update(_child_receipt("drag", result))
             retry_policy = result.evidence.get("retry_policy")
             if isinstance(retry_policy, Mapping):
                 drag_receipt["retry_policy"] = {
@@ -509,18 +380,17 @@ def wow_drag_drop(
                     child_receipts=[drag_receipt],
                 )
         drag_receipt["counts"] = {"moves": int((released or {}).get("moves", 0))}
+    except InputSecurityError as exc:
+        return _error("wow_drag_drop", exc.status, evidence=evidence)
+    except ControlLeaseExpiredError:
+        return _error("wow_drag_drop", "control_lease_expired", evidence=evidence)
     except Exception as exc:
-        try:
-            _, backend = _resolve_backend(context, cast(str | None, cfg.get("input_backend")))
-            release_button_unblocked(backend, registry, "left", backend_name)
-        except Exception:
-            pass
         reason = (
             "input_backend_not_found"
             if str(exc).startswith("input_backend_not_found:")
             else "input_backend_error"
         )
-        return _error("wow_drag_drop", reason, detail=type(exc).__name__, held_inputs=registry.snapshot(), evidence=evidence)
+        return _error("wow_drag_drop", reason, detail=type(exc).__name__, held_inputs=inputs.registry(context).snapshot(), evidence=evidence)
 
     if save_after:
         try:
@@ -542,7 +412,7 @@ def wow_drag_drop(
         "child_receipts": [drag_receipt],
         "evidence": evidence,
         "verification": (
-            result.evidence.get("verdict") if engine is not None else None
+            result.evidence.get("verdict") if result is not None else None
         ),
         "hit": hit,
         "target_decision": decision,
@@ -643,20 +513,15 @@ def _validate_step_durations(step: Mapping[str, Any]) -> str | None:
 
 
 def _lease_error(context: ToolContext, required: bool | None, token: str | None, owner: str | None) -> dict[str, Any] | None:
-    cfg = _config_section(context, "input")
-    wow_cfg = _config_section(context, "wow")
-    require = bool(required) or bool(context.config.get("require_control_lease")) or bool(cfg.get("require_control_lease")) or bool(wow_cfg.get("require_control_lease"))
-    if not require:
-        return None
-    lease = _lease(context)
-    if lease is None:
-        return {"ok": False, "reason": "missing_manager"}
-    result = lease.validate(token=token, owner=owner)
-    return result if result.get("ok") is not True else None
+    # An extension-level requirement can only strengthen the global input policy.
+    return inputs.check_lease(
+        context, required=bool(required or inputs.config_section(context, "wow").get("require_control_lease")),
+        token=token, owner=owner,
+    )
 
 
-def _release_tracked(context: ToolContext, backend: _InputBackend, backend_name: str, held_keys: set[str], held_buttons: set[str], *, release_common: bool = False, owner: str | None = None) -> dict[str, Any]:
-    registry = _registry(context)
+def _release_tracked(context: ToolContext, backend: InputBackend, backend_name: str, held_keys: set[str], held_buttons: set[str], *, release_common: bool = False, owner: str | None = None) -> dict[str, Any]:
+    registry = inputs.registry(context)
     released: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     # The registry is authoritative for partially delivered taps as well as
@@ -675,20 +540,10 @@ def _release_tracked(context: ToolContext, backend: _InputBackend, backend_name:
         except Exception as exc:
             errors.append({"kind": "button", "name": button, "error": type(exc).__name__})
     if release_common:
-        for key in _COMMON_RELEASE_KEYS:
-            try:
-                backend.key_up(key)
-                registry.key_up(key, backend_name, owner=owner)
-                released.append({"kind": "key", "key": key, "backend": backend_name, "released": True, "common": True})
-            except Exception as exc:
-                errors.append({"kind": "key", "name": key, "error": type(exc).__name__})
-        for button in _COMMON_RELEASE_BUTTONS:
-            try:
-                backend.mouse_up(button=button)
-                registry.mouse_up(button, backend_name, owner=owner)
-                released.append({"kind": "button", "button": button, "backend": backend_name, "released": True, "common": True})
-            except Exception as exc:
-                errors.append({"kind": "button", "name": button, "error": type(exc).__name__})
+        previous = len(released)
+        inputs.release_common_inputs(backend, backend_name, registry, released, errors, owner=owner)
+        for index in range(previous, len(released)):
+            released[index].update(released=True, common=True)
     held_keys.clear()
     held_buttons.clear()
     return {"released": released, "errors": errors, "release_error_count": len(errors), "held_after": registry.snapshot(owner=owner)}
@@ -704,7 +559,7 @@ def _eval_condition(context: ToolContext, condition: Mapping[str, Any], *, diff_
     if kind in {"changed", "unchanged"}:
         region = _condition_region(condition)
         before = _frame_array(context, region)
-        _sleep(context, min(_MAX_STEP_DURATION_MS, max(0, int(condition.get("poll_ms", 60)))) / 1000.0)
+        inputs.sleep(context, min(_MAX_STEP_DURATION_MS, max(0, int(condition.get("poll_ms", 60)))) / 1000.0)
         after = _frame_array(context, region)
         return evaluate_condition(kind, before=before, after=after, change_threshold=diff_threshold)
     if kind == "color":
@@ -763,13 +618,13 @@ def play_script(
     guard_expected_app = expected_app if expected_app is not None else cast(str | None, cfg.get("expected_app"))
     guard_expected_window = expected_window if expected_window is not None else cast(str | None, cfg.get("expected_window"))
     guard_fail = bool(fail_on_mismatch or cfg.get("fail_on_mismatch", False))
-    hit, decision = _guard_hit(context, expected_app=guard_expected_app, expected_window=guard_expected_window, fail_on_mismatch=guard_fail, force=force)
+    hit, decision = inputs.guard_hit(context, expected_app=guard_expected_app, expected_window=guard_expected_window, fail_on_mismatch=guard_fail, force=force)
     if decision.get("prevented"):
         return _envelope("play_script", {"status": "TARGET_MISMATCH", "hit": hit, "target_decision": decision}, status="policy_denied", error="target_mismatch")
 
-    registry = _registry(context)
+    registry = inputs.registry(context)
     try:
-        backend_name, backend = _resolve_backend(context, input_backend or cast(str | None, cfg.get("input_backend")))
+        backend_name, backend = inputs.resolve_backend(context, input_backend or cast(str | None, cfg.get("input_backend")))
     except Exception as exc:
         reason = (
             "input_backend_not_found"
@@ -820,7 +675,7 @@ def play_script(
             raise _Abort("TIMEOUT", "timeout:max_total_ms", path)
         if _lease_error(context, require_control_lease, control_lease_token, control_lease_owner) is not None:
             raise _Abort("error", "control_lease_expired", path)
-        _input_lease(context).check_expiry()
+        inputs.lease(context).check_expiry()
 
     def sleep_ms(ms: int, path: list[Any]) -> None:
         wanted = max(0, min(int(ms), _MAX_STEP_DURATION_MS))
@@ -828,7 +683,7 @@ def play_script(
         if remaining <= 0:
             raise _Abort("TIMEOUT", "timeout:max_total_ms", path)
         wanted = min(wanted, remaining)
-        _sleep(context, wanted / 1000.0)
+        inputs.sleep(context, wanted / 1000.0)
         check_timeout(path)
 
     def record(path: list[Any], op: str, ok: bool, **detail: Any) -> None:
@@ -839,9 +694,13 @@ def play_script(
         *, point: Mapping[str, Any] | None = None,
     ) -> Any:
         """Run a script mutation as one no-retry engine child action."""
-        engine = context.backends.get("action_engine")
-        if engine is None:
-            if not _input_lease(context).track_owner(script_owner):
+        if inputs.action_engine(context) is None:
+            if op != "up":
+                try:
+                    inputs.check_input_security(context)
+                except InputSecurityError as exc:
+                    raise _Abort("error", exc.status, path) from exc
+            if not inputs.lease(context).track_owner(script_owner):
                 raise _Abort("error", "control_lease_expired", path)
             value = deliver(registry.for_owner(script_owner))
             child_receipts.append({"action_kind": op, "status": "COMPLETED"})
@@ -852,7 +711,8 @@ def play_script(
         def engine_delivery(_: Any, action_registry: Any) -> None:
             delivered["value"] = deliver(action_registry)
 
-        result = engine.execute(
+        result = inputs.execute_input_plan(
+            context,
             ActionPlan(
                 # Use the engine's release-only lifecycle for both key and
                 # button up, so secure-desktop preflight never strands input.
@@ -876,24 +736,9 @@ def play_script(
                 preserve_held_input=True,
             ),
             deliver_fn=engine_delivery,
-            before_fn=lambda: {},
-            after_fn=lambda: {},
             backend_resolver=lambda _name: backend,
         )
-        receipt: dict[str, Any] = {
-            "action_kind": op,
-            "status": result.status,
-            "timing": {
-                key: value
-                for key, value in result.timing.items()
-                if key.endswith("_ms") and isinstance(value, (int, float))
-            },
-            "cleanup": {
-                "release_error_count": len(result.release_errors),
-                "remaining_count": sum(result.held_after.get("counts", {}).values()),
-            },
-        }
-        child_receipts.append(receipt)
+        child_receipts.append(_child_receipt(op, result))
         if result.status != "COMPLETED":
             raise _Abort("error", f"child_action_failed:{result.status}", path)
         return delivered.get("value")
@@ -917,14 +762,10 @@ def play_script(
             elif op == "move_rel":
                 mutate(path, op, lambda _registry: backend.move_rel(int(step["dx"]), int(step["dy"]), 0.0))
             elif op == "down":
-                held_keys_new, held_buttons_new = apply_held(op, step, held_keys, held_buttons)
-                held_keys.clear()
-                held_keys.update(normalize_key(k) for k in held_keys_new)
-                held_buttons.clear()
-                held_buttons.update(normalize_button(b) for b in held_buttons_new)
                 if step.get("key") is not None:
                     key = normalize_key(str(step["key"]))
                     def key_down_delivery(action_registry: Any) -> None:
+                        held_keys.add(key)
                         action_registry.key_down(key, backend_name)
                         backend.key_down(key)
 
@@ -932,6 +773,7 @@ def play_script(
                 else:
                     button = normalize_button(cast(str | None, step.get("button")))
                     def button_down_delivery(action_registry: Any) -> None:
+                        held_buttons.add(button)
                         action_registry.mouse_down(button, backend_name)
                         if step.get("x") is not None and step.get("y") is not None:
                             backend.mouse_down(int(step["x"]), int(step["y"]), button=button)
@@ -946,14 +788,11 @@ def play_script(
                 if step.get("key") is not None:
                     key = normalize_key(str(step["key"]))
                     detail["released"] = mutate(path, op, lambda _registry: release_key_unblocked(backend, registry, key, backend_name, owner=script_owner))
+                    held_keys.discard(key)
                 else:
                     button = normalize_button(cast(str | None, step.get("button")))
                     detail["released"] = mutate(path, op, lambda _registry: release_button_unblocked(backend, registry, button, backend_name, owner=script_owner))
-                held_keys_new, held_buttons_new = apply_held(op, step, held_keys, held_buttons)
-                held_keys.clear()
-                held_keys.update(normalize_key(k) for k in held_keys_new)
-                held_buttons.clear()
-                held_buttons.update(normalize_button(b) for b in held_buttons_new)
+                    held_buttons.discard(button)
             elif op == "tap":
                 key = normalize_key(str(step["key"]))
                 def tap_delivery(action_registry: Any) -> Any:
@@ -1083,7 +922,7 @@ def _bind_context(context: ToolContext, func: Callable[..., ToolResultEnvelope])
     def guarded(*args: Any, **kwargs: Any) -> ToolResultEnvelope:
         from winact_mcp.server import active_action_owner
 
-        with _input_lease(context).operation():
+        with inputs.lease(context).operation():
             if func is play_script and context.backends.get("http_lease_holds") and active_action_owner() is None:
                 kwargs["require_control_lease"] = True
             return bound(*args, **kwargs)

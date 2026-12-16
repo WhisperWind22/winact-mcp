@@ -22,7 +22,7 @@ from winact_mcp.server import (
     active_action_owner,
     create_app,
 )
-from winact_mcp.runtime import RuntimeConfig, RuntimePolicy, build_tool_context
+from tests.fixtures.phase3_loopback_fixture import scripted_input_context
 from winact_mcp.state.input_state import HeldInputRegistry
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.input import tool_handlers as input_tool_handlers
@@ -76,6 +76,7 @@ async def _run_disconnect_probe(
     context: ToolContext | None = None,
     on_tool_started: Callable[[], None] | None = None,
     tool_name: str = "sleep",
+    tap_events: list[str] | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     ordering: list[str] = []
     tool_started = asyncio.Event()
@@ -95,7 +96,29 @@ async def _run_disconnect_probe(
         finally:
             ordering.append("finally")
 
-    fastmcp = create_app(AppConfig(), context=context, handlers={tool_name: sleep})
+    arguments: dict[str, Any]
+    if tap_events is None:
+        fastmcp = create_app(AppConfig(), context=context, handlers={tool_name: sleep})
+        arguments = {"seconds": 0}
+    else:
+        assert context is not None
+        loop = asyncio.get_running_loop()
+
+        class Keyboard:
+            name = "fixture"
+
+            def key_down(self, key: str) -> None:
+                tap_events.append("down:" + key)
+                assert active_action_owner() is not None
+                loop.call_soon_threadsafe(tool_started.set)
+
+            def key_up(self, key: str) -> None:
+                tap_events.append("up:" + key)
+                loop.call_soon_threadsafe(tool_cancelled.set)
+
+        context.backends["input"] = Keyboard()
+        fastmcp = create_app(AppConfig(), context=context, handlers=input_tool_handlers(context))
+        arguments = {"key": "shift", "duration_ms": 3000}
     app = fastmcp.sse_app()
     received: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     await received.put({"type": "http.request", "body": b"", "more_body": False})
@@ -143,12 +166,14 @@ async def _run_disconnect_probe(
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {"name": tool_name, "arguments": {"seconds": 0}},
+            "params": {"name": tool_name, "arguments": arguments},
         }
         assert (await _post_json(app, path=message_path, payload=call))[0][
             "status"
         ] == 202
         await asyncio.wait_for(tool_started.wait(), timeout=1)
+        if tap_events is not None:
+            assert tap_events == ["down:shift"]
         await received.put({"type": "http.disconnect"})
         await asyncio.wait_for(tool_cancelled.wait(), timeout=1)
 
@@ -164,6 +189,19 @@ def test_sse_disconnect_listener_cancels_tool_after_finally_without_payload_resp
     rendered = json.dumps(sent, default=str)
     assert "sleep" not in rendered
     assert '"id":2' not in rendered
+
+
+def test_sse_disconnect_interrupts_real_tap_before_its_deadline() -> None:
+    registry = HeldInputRegistry()
+    context = ToolContext(backends={
+        "input_registry": registry,
+        "active_window": lambda: {"hwnd": 42},
+    })
+    events: list[str] = []
+    _, sent = asyncio.run(_run_disconnect_probe(context=context, tool_name="tap", tap_events=events))
+    assert events == ["down:shift", "up:shift"]
+    assert registry.snapshot()["counts"] == {"keys": 0, "buttons": 0}
+    assert '"id":2' not in json.dumps(sent, default=str)
 
 
 def test_disconnect_coordinator_releases_only_the_cancelled_owner_with_safe_diagnostics() -> (
@@ -222,18 +260,12 @@ def test_real_sse_disconnect_releases_the_active_owner_but_not_another_owner() -
             self.released.append(button)
 
     backend = _Backend()
-    context = build_tool_context(
-        RuntimeConfig(input_enabled=True, platform_name="Linux")
-    )
-    context.backends["input"] = backend
-    context.backends["input_backends"] = {backend.name: backend}
+    context = scripted_input_context(backend)
     context.backends["action_engine"]._verify_fn = lambda *_args: {"matched": True}
     # Explicit fixture geometry: production no longer fabricates a Linux display.
     context.backends["action_engine"]._topology = SimpleNamespace(
         snapshot=lambda: SimpleNamespace(generation=1)
     )
-    context.policy = RuntimePolicy(input_enabled=True)
-    context.config["input"] = {"enabled": True, "require_control_lease": False}
     registry = context.backends["input_registry"]
     assert isinstance(registry, HeldInputRegistry)
     owner_b = "owner-b"

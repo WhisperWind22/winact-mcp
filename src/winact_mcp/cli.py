@@ -16,6 +16,19 @@ if TYPE_CHECKING:
     from .runtime import RuntimeConfig
 
 from . import __version__
+from .extensions import BUILTIN_EXTENSIONS, TOOL_PROFILES, validate_extension_mode
+
+
+def _extension_help() -> str:
+    full = ", ".join(ext.name for ext in BUILTIN_EXTENSIONS.values() if ext.supports_dual)
+    parts = [f"Enable an optional extension. Repeat to combine extensions. Full profile: {full}."]
+    for ext in BUILTIN_EXTENSIONS.values():
+        parts.extend(f"{alias} aliases to {ext.name}." for alias in ext.aliases)
+        if ext.includes:
+            parts.append(f"{ext.name} includes {', '.join(ext.includes)}.")
+        if ext.required_transport:
+            parts.append(f"{ext.name} requires --transport {ext.required_transport} --tool-profile {ext.profile}.")
+    return " ".join(parts)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--json", action="store_true", help="Emit a diagnostic report as JSON.")
     parser.add_argument(
-        "--tool-profile", choices=("full", "desktop", "observe"), default=None,
+        "--tool-profile", choices=TOOL_PROFILES, default=None,
         help="Select a tool surface (default: full).",
     )
     parser.add_argument(
@@ -77,10 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--extension",
         action="append",
         default=[],
-        help=(
-            "Enable an optional extension gate (wow, ufo, native, semantic, "
-            "checked; checked requires --tool-profile full; game aliases to wow)."
-        ),
+        help=_extension_help(),
     )
     return parser
 
@@ -171,11 +181,9 @@ def _serve(args: argparse.Namespace) -> int:
 
     try:
         extensions = normalize_extension_names(args.extension)
+        validate_extension_mode(extensions, transport=args.transport, tool_profile=args.tool_profile)
     except ValueError as exc:
         print(f"winact-mcp: {exc}", file=sys.stderr)
-        return 2
-    if "semantic" in extensions and (args.transport != "stdio" or args.tool_profile != "observe"):
-        print("winact-mcp: semantic_requires_stdio_observe", file=sys.stderr)
         return 2
     try:
         config = RuntimeConfig.from_sources(

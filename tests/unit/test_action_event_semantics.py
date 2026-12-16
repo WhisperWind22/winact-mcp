@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mcp.types import CallToolResult, ImageContent
 
 from winact_mcp.backends.input import PyAutoGuiInputBackend
 from winact_mcp.core.action_engine import VerifiedActionEngine
@@ -79,6 +80,57 @@ def test_registered_action_logs_delivery_and_failed_verification_without_result_
     assert record["timestamp_utc"].endswith("Z")
     assert "private" not in json.dumps(record)
     assert result.data["token"] == secret
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("status,is_error", [("error", False), ("ok", True)])
+def test_failed_image_keeps_only_allowlisted_action_evidence(tmp_path, asynchronous, status, is_error):
+    result = CallToolResult(
+        content=[ImageContent(type="image", data="private-image", mimeType="image/png")],
+        isError=is_error,
+        structuredContent={
+            "tool": "act_checked", "status": status, "error": "verification_failed",
+            "text": "private-text", "data": {
+                "action_receipt": {
+                    "status": "VERIFICATION_FAILED",
+                    "delivery": {"requested": 2, "inserted": 2, "stage": "mouse"},
+                    "cleanup": {"status": "ok", "remaining_count": 0},
+                },
+                "evidence": {"verdict": {"kind": "changed", "matched": False, "title": "private-title"}},
+                "token": "private-token",
+            },
+        },
+    )
+
+    async def async_handler():
+        return result
+
+    handler = ActionEventLog(tmp_path).wrap("act_checked", async_handler if asynchronous else lambda: result)
+    returned = asyncio.run(handler()) if asynchronous else handler()
+    assert returned is result
+    record, = _records(tmp_path)
+    assert record["status"] == "error"
+    assert record["action_status"] == "VERIFICATION_FAILED"
+    assert record["action_stage"] == "verification"
+    assert record["error_code"] == "verification_failed"
+    assert record["delivery_inserted"] == 2
+    assert record["cleanup_remaining_count"] == 0
+    assert record["verification_matched"] is False
+    assert "private" not in json.dumps(record)
+
+
+@pytest.mark.parametrize("result,expected", [
+    ({"status": "policy_denied", "error": "private-detail"}, "policy_denied"),
+    (CallToolResult(content=[], isError=True), "error"),
+    ({"status": "private-status"}, "error"),
+    (object(), "error"),
+    (None, "error"),
+])
+def test_non_envelope_results_do_not_default_to_success(tmp_path, result, expected):
+    assert ActionEventLog(tmp_path).wrap("click", lambda: result)() is result
+    record, = _records(tmp_path)
+    assert record["status"] == expected
+    assert "private" not in json.dumps(record)
 
 
 def test_real_release_failures_remain_distinct_from_outer_ok_in_audit_and_metrics(tmp_path):
@@ -325,9 +377,10 @@ def test_managed_audit_exports_drop_untrusted_fields_and_keep_legacy_time_unknow
     assert tail.data["parse_errors"] == 1
     assert tail.data["records"] == [{**legacy, "target_mismatch_reasons": ["expected_window_not_found"]}]
     html = diagnostics.diagnostics_export_html(context, "a" * 32)
-    assert "private" not in Path(html.data["path"]).read_text()
+    # Public paths redact the Windows user profile, including the temp root.
+    assert "private" not in (tmp_path / Path(html.data["path"]).name).read_text(encoding="utf-8")
     bundle = diagnostics.diagnostics_bundle(context)
-    with zipfile.ZipFile(bundle.data["path"]) as archive:
+    with zipfile.ZipFile(tmp_path / Path(bundle.data["path"]).name) as archive:
         exported = json.loads(archive.read("records.json"))
     assert exported == tail.data["records"]
     assert "timestamp_utc" not in exported[0]

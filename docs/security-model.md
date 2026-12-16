@@ -49,10 +49,13 @@ Release-only operations do not depend on display enumeration or target matching.
 
 ## Output schema and compatibility
 
-The registry inventories 61 names: 52 historical migration rows, two guarded
-UAC consent tools, three semantic reads and four checked operations. Default full
-exposure has 51 tools, with consent disabled until configured; enabling `wow`,
-`ufo` and `native` gives 54. `checked` adds four more; its inputs always require
+The registry inventories 73 names: 52 historical migration rows, two guarded
+UAC consent tools, three semantic reads and sixteen optional checked, inventory
+and item tools. Default full exposure has 51 tools, with consent disabled until
+configured; enabling `wow`, `ufo` and `native` gives 54. `checked` adds nine
+general tools. `inventory` adds grid analysis, a verified move and offline planning and includes
+`checked`. `poe2` includes `inventory` and adds clipboard-based item inspection
+and offline comparisons. Neither enables `wow`. Frame-bound input always requires
 a control lease. Semantic reads are exposed separately in the 12-tool stdio
 observe profile. Stable tools use object-shaped `structuredContent` with declared
 `outputSchema`; contract tests check conformance for every declared schema.

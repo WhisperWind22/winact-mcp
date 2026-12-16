@@ -4,6 +4,9 @@ All optional extensions are disabled by default. Installing an extra only makes 
 
 | Extension | Enable name | Compatibility alias | Public names | Default exposure | Status |
 | --- | --- | --- | --- | --- | --- |
+| Checked | `checked` | none | `observe`, `act_checked`, `observe_regions`, `hover_scan`, `pan_checked`, `operation_status`, `operation_history`, `operation_cancel`, `operation_results` | full only | General window actions, no inventory tools. |
+| Grid inventory | `inventory` | none | `move_verified`, `plan_inventory`, `grid_scan` | full only | Includes `checked`; no game-specific text parsing. |
+| Path of Exile 2 | `poe2` | none | `inspect_item`, `inspect_many`, `compare_items`, `compare_loadouts` | full only | Includes `inventory`, not `wow`. |
 | WoW | `wow` | `game` maps to `wow` only | `wow_drag_drop`, `play_script` | hidden until `wow` is enabled | Stable names behind the `wow` gate; private profiles and account state are not migrated. |
 | UFO | `ufo` | none | `ufo_run` | hidden until `ufo` is enabled | Stable name behind the `ufo` gate; injected adapter required. |
 | Native sidecar | `native` | none | no standalone tool name | optional backend behavior | Augments `screenshot`, `capture_diagnostics`, and `record_region`; does not add a separate legacy MCP tool name. |

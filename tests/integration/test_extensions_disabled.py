@@ -159,6 +159,42 @@ def test_extension_exposure_counts_and_game_alias_are_exact() -> None:
     assert {"wow_drag_drop", "play_script", "ufo_run"}.issubset(all_names)
 
 
+def test_checked_is_game_free_in_discovery_direct_calls_and_batch() -> None:
+    async def scenario() -> None:
+        checked = AppConfig(enabled_extensions=frozenset({"checked"}))
+        inventory_tools = {"move_verified", "plan_inventory", "grid_scan"}
+        poe2_tools = {"inspect_item", "compare_items", "compare_loadouts", "inspect_many"}
+        games = {"wow_drag_drop", "play_script"} | inventory_tools | poe2_tools
+        checked_names = await _listed_names(checked)
+        general = set(checked_names)
+        assert {"observe", "act_checked", "observe_regions", "operation_status", "operation_history"} <= general
+        assert {"operation_cancel", "operation_results", "pan_checked", "hover_scan"} <= general
+        assert general.isdisjoint(games)
+        inventory = AppConfig(enabled_extensions=frozenset({"inventory"}))
+        assert set(await _listed_names(inventory)) == general | inventory_tools
+        poe2 = AppConfig(enabled_extensions=frozenset({"poe2"}))
+        poe2_names = await _listed_names(poe2)
+        assert [name for name in poe2_names if name in general] == checked_names
+        assert [name for name in poe2_names if name not in general] == [
+            "inspect_item", "move_verified", "plan_inventory", "compare_items", "compare_loadouts", "inspect_many", "grid_scan",
+        ]
+        combined = frozenset({"poe2", "inventory", "wow", "checked"})
+        names = await _listed_names(AppConfig(enabled_extensions=combined))
+        assert len(names) == len(set(names))
+        assert set(names) == general | games
+        for profile in ("observe", "desktop"):
+            restricted = AppConfig(tool_profile=profile, enabled_extensions=combined)
+            assert games.isdisjoint(await _listed_names(restricted))
+        async with create_connected_server_and_client_session(create_app(checked)) as session:
+            await session.initialize()
+            for name in games:
+                assert (await session.call_tool(name, {})).isError
+                result = await session.call_tool("batch", {"steps": [{"tool": name, "args": {}}]})
+                assert result.structuredContent["data"]["steps"][0]["error"] == "unknown_tool"
+
+    asyncio.run(scenario())
+
+
 def test_include_guarded_false_remains_handler_complete_with_extensions() -> None:
     names = asyncio.run(
         _listed_names(
@@ -190,6 +226,10 @@ def test_default_create_app_does_not_eagerly_import_extension_runtime_modules() 
         app = create_app()
         assert len(app._winact_mcp['registered_tools']) == 51
         forbidden = {{
+            'winact_mcp.tools.checked',
+            'winact_mcp.tools.semantic',
+            'winact_mcp.extensions.inventory',
+            'winact_mcp.extensions.poe2',
             'winact_mcp.extensions.wow',
             'winact_mcp.extensions.ufo',
             'winact_mcp.extensions.ufo.handlers',

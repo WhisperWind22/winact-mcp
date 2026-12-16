@@ -68,9 +68,9 @@ behavior. The same distinction applies to the separately built Rust sidecar and
 signed consent broker.
 
 The 52-row migration inventory remains an input to the public registry. Two
-additional consent tools, three semantic reads and four checked operations bring
-the inventory to 61 names. They are not all exposed together: full mode exposes at
-most 58, while semantic observe mode exposes 12. The inventory is an active
+additional consent tools, three semantic reads and sixteen tools across `checked`,
+`inventory` and `poe2` bring the inventory to 73 names. They are not all exposed
+together: full mode exposes at most 70, while semantic observe mode exposes 12. The inventory is an active
 compatibility contract, not a collection of removable dead declarations. Public
 import shims and extension hooks are retained where callers may depend on them.
 Optional does not mean unused.

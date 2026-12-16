@@ -6,10 +6,11 @@ import importlib
 import ntpath
 import subprocess
 from threading import Lock
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 
-from winact_mcp.core.action_engine import ActionDeliveryError
+from winact_mcp.core.action_engine import ActionDeliveryError, ActionTargetMismatchError
 
 from .base import (
     AvailabilityState,
@@ -587,6 +588,18 @@ def _process_basename(pid: int | None) -> str | None:
         return None
 
 
+class _WindowUnavailable(ActionTargetMismatchError):
+    """Never supply an uncertain window identity to a guarded action."""
+
+    def __init__(self, reason: str) -> None:
+        self.public_code = reason
+        super().__init__(
+            hit=None,
+            decision={"reasons": [reason], "mismatch": True, "prevented": True, "force_bypassed": False},
+            stage="window_identity",
+        )
+
+
 class PyWin32WindowBackend:
     """pywin32 window-management adapter initialized only on demand."""
 
@@ -598,6 +611,7 @@ class PyWin32WindowBackend:
         module_loader: Callable[[str], Any],
         uia_worker_factory: Callable[[], Any] | None = None,
     ) -> None:
+        self._module_loader = module_loader
         self._gui = module_loader("win32gui")
         self._process = module_loader("win32process")
         self._uia_worker_factory = uia_worker_factory
@@ -611,7 +625,7 @@ class PyWin32WindowBackend:
 
     def active_window_handle(self) -> int:
         """Return the current foreground window handle."""
-        return int(self._gui.GetForegroundWindow())
+        return int(self._gui.GetForegroundWindow() or 0)
 
     def window_title(self, handle: int) -> str:
         """Return a window title for a caller-supplied handle."""
@@ -619,8 +633,8 @@ class PyWin32WindowBackend:
 
     def _process_id(self, handle: int) -> int | None:
         try:
-            _, pid = self._process.GetWindowThreadProcessId(int(handle))
-            return int(pid)
+            thread, pid = self._process.GetWindowThreadProcessId(int(handle))
+            return int(pid) if thread and pid else None
         except Exception:
             return None
 
@@ -714,8 +728,54 @@ class PyWin32WindowBackend:
         return rows
 
     def active_window(self) -> dict[str, Any]:
-        """Return metadata for the foreground window."""
-        return self._row(self.active_window_handle())
+        """Reject missing or changing identities rather than returning a stale target."""
+        hwnd = self.active_window_handle()
+        if not hwnd:
+            raise _WindowUnavailable("no_foreground")
+        row = self._row(hwnd)
+        current = self.active_window_handle()
+        if not current:
+            raise _WindowUnavailable("no_foreground")
+        if current != hwnd:
+            raise _WindowUnavailable("foreground_changed")
+        if not row["process_id"] or not row.get("process"):
+            raise _WindowUnavailable("process_unavailable")
+        if self._process_id(hwnd) != row["process_id"]:
+            raise _WindowUnavailable("foreground_changed")
+        return row
+
+    @contextmanager
+    def watch_window_process(self, hwnd: int) -> Iterator[Callable[[int], str] | None]:
+        """Pin the original owner before WM_CLOSE. Never reopen a recycled PID."""
+        pid = self._process_id(hwnd)
+        if not pid:
+            raise _WindowUnavailable("target_unavailable")
+        try:
+            event = self._module_loader("win32event")
+            api = self._module_loader("win32api")
+            process = api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE only
+        except Exception:
+            # Observing process lifetime is optional; it requires separate rights.
+            process = None
+
+        def wait(timeout_ms: int) -> str:
+            try:
+                result = event.WaitForSingleObject(process, timeout_ms)
+            except Exception:
+                return "unknown"
+            if result == event.WAIT_OBJECT_0:
+                return "exited"
+            if result == event.WAIT_TIMEOUT:
+                return "still_running"
+            return "unknown"
+
+        try:
+            if self._process_id(hwnd) != pid:
+                raise _WindowUnavailable("target_changed")
+            yield wait if process else None
+        finally:
+            if process:
+                process.Close()
 
     def _is_maximized(self, handle: int) -> bool:
         """Read current placement through an API exported by pywin32."""
@@ -756,7 +816,7 @@ class PyWin32WindowBackend:
     ) -> int | None:
         """Find a requested top-level target without using ``list_windows``."""
         if app_name is None and window_title is None:
-            return self.active_window_handle()
+            return self.active_window_handle() or None
         target: int | None = None
 
         def callback(handle: int, _: Any) -> bool:
@@ -827,10 +887,9 @@ class PyWin32WindowBackend:
         elif normalized in {"foreground", "activate"}:
             self._gui.SetForegroundWindow(hwnd)
         elif normalized == "close":
-            if force:
-                self._gui.PostMessage(hwnd, 0x0010, 0, 0)
-            else:
-                self._gui.SendMessage(hwnd, 0x0010, 0, 0)
+            # force is policy consent, not permission to kill or to block on
+            # the recipient's message loop (e.g. an unsaved-work dialog).
+            self._gui.PostMessage(hwnd, 0x0010, 0, 0)
         else:
             raise ValueError(f"unsupported window operation: {op!r}")
         if normalized == "close":

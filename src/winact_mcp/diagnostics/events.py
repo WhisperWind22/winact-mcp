@@ -23,7 +23,7 @@ from typing import Any, TypeGuard
 
 from winact_mcp.core.safe_input import SafeInputError, read_relative_file
 from winact_mcp.core.safe_output import OutputMode, prepare_relative_output
-from winact_mcp.schemas import ToolResultEnvelope
+from winact_mcp.outcomes import ToolOutcome, normalize_result
 
 LOG_NAME = "winact-mcp.jsonl"
 MAX_LOG_BYTES = 1024 * 1024
@@ -123,11 +123,9 @@ def project_event_semantics(record: Mapping[str, Any]) -> dict[str, Any]:
     return projected
 
 
-def _result_semantics(result: Any) -> dict[str, Any]:
-    if not isinstance(result, ToolResultEnvelope):
-        return {}
+def _result_semantics(tool: str, result: ToolOutcome) -> dict[str, Any]:
     data = result.data
-    receipt = _mapping(data.get("action_receipt"))
+    receipt = result.action_receipt
     evidence = _mapping(data.get("evidence"))
     delivery = _mapping(receipt.get("delivery") or evidence.get("delivery") or data.get("delivery"))
     cleanup = _mapping(receipt.get("cleanup") or data.get("cleanup"))
@@ -175,7 +173,7 @@ def _result_semantics(result: Any) -> dict[str, Any]:
         summary["cleanup_error_count"] = len(errors) if isinstance(errors, (list, tuple)) else errors
     if data.get("reason") == "cleanup_incomplete":
         summary["cleanup_status"] = "incomplete"
-    elif result.tool == "stop_all_input" and isinstance(data.get("status"), str) and data["status"] in {"released", "released_with_errors"}:
+    elif tool == "stop_all_input" and isinstance(data.get("status"), str) and data["status"] in {"released", "released_with_errors"}:
         summary["cleanup_status"] = "partial" if data["status"] == "released_with_errors" else "ok"
     elif cleanup and summary["cleanup_status"] is None:
         errors, remaining = summary["cleanup_error_count"], summary["cleanup_remaining_count"]
@@ -256,11 +254,17 @@ class ActionEventLog:
             return
         with self._lock:
             try:
+                # Normalize inside the best-effort boundary, and only when enabled.
+                semantics: dict[str, Any] = {}
+                if result is not None:
+                    outcome = normalize_result(result)
+                    status = outcome.status if outcome.status in _STATUSES else "error"
+                    semantics = _result_semantics(tool, outcome)
                 record = project_action_event({
                     "tool": tool, "status": status, "elapsed_ms": round(elapsed_ms, 3),
                     "action_id": uuid.uuid4().hex,
                     "timestamp_utc": datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-                    **_result_semantics(result),
+                    **semantics,
                 })
                 if record is None:
                     raise ValueError("invalid_event")
@@ -295,36 +299,28 @@ class ActionEventLog:
                 self._code = "ACTION_LOG_UNAVAILABLE"
 
     def wrap(self, tool: str, handler: Callable[..., Any]) -> Callable[..., Any]:
-        def result_status(result: Any) -> str:
-            if isinstance(result, ToolResultEnvelope) and result.status in _STATUSES:
-                return result.status
-            return "ok"
-
+        # An exception or missing result has no structured status to override error.
         if inspect.iscoroutinefunction(handler):
             @wraps(handler)
             async def asynchronous(*args: Any, **kwargs: Any) -> Any:
                 started = time.perf_counter()
-                status = "error"
                 result = None
                 try:
                     result = await handler(*args, **kwargs)
-                    status = result_status(result)
                     return result
                 finally:
-                    self.record(tool, status, (time.perf_counter() - started) * 1000, result=result)
+                    self.record(tool, "error", (time.perf_counter() - started) * 1000, result=result)
             wrapped = asynchronous
         else:
             @wraps(handler)
             def synchronous(*args: Any, **kwargs: Any) -> Any:
                 started = time.perf_counter()
-                status = "error"
                 result = None
                 try:
                     result = handler(*args, **kwargs)
-                    status = result_status(result)
                     return result
                 finally:
-                    self.record(tool, status, (time.perf_counter() - started) * 1000, result=result)
+                    self.record(tool, "error", (time.perf_counter() - started) * 1000, result=result)
             wrapped = synchronous
         # Resolve annotations in the original handler's namespace. FastMCP must
         # see its actual public signature, not this module's *args/**kwargs.

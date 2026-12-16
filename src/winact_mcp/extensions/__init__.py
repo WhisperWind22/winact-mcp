@@ -1,41 +1,191 @@
-"""Optional extension metadata; extension runtimes are not imported here."""
+"""Built-in extension catalog. Descriptors must not import optional runtimes."""
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Literal
 
-CANONICAL_EXTENSION_NAMES = ("wow", "ufo", "native")
-EXTENSION_ALIASES = {"game": "wow"}
-NATIVE_BEHAVIOR_NAMES = ("screenshot", "capture_diagnostics", "record_region")
-EXTENSION_COMPATIBILITY_METADATA: dict[str, dict[str, Any]] = {
-    "wow": {
-        "canonical_name": "wow",
-        "aliases": ["game"],
-        "mcp_tool_names": ["wow_drag_drop", "play_script"],
-        "canonical_examples_only": True,
-    },
-    "ufo": {
-        "canonical_name": "ufo",
-        "aliases": [],
-        "mcp_tool_names": ["ufo_run"],
-    },
-    "native": {
-        "canonical_name": "native",
-        "aliases": [],
-        "adds_mcp_tool_names": False,
-        "mcp_tool_names": [],
-        "behavior_backend_gate_for": list(NATIVE_BEHAVIOR_NAMES),
-        "alternate_behavior_for": list(NATIVE_BEHAVIOR_NAMES),
-        "compatibility_note": (
+TOOL_PROFILES = ("full", "desktop", "observe")
+ExtensionGate = Literal["wow", "ufo", "native", "semantic", "checked", "inventory", "poe2"]
+
+
+@dataclass(frozen=True, slots=True)
+class ExtensionTool:
+    name: str
+    description: str
+    # Migrated tools get their order and policy from the frozen matrix instead.
+    order: int | None = None
+    category: str = "input"
+    read_only: bool = False
+    image: bool = False
+    policy: AddedToolPolicy | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AddedToolPolicy:
+    handler_module: str
+    default_exposure: str
+    security_gate: str
+    compatibility_status: str
+    requires: str
+
+
+@dataclass(frozen=True, slots=True)
+class BuiltinExtension:
+    name: ExtensionGate
+    tools: tuple[ExtensionTool, ...] = ()
+    policy: AddedToolPolicy | None = None
+    aliases: tuple[str, ...] = ()
+    includes: tuple[ExtensionGate, ...] = ()
+    profile: str = "full"
+    required_transport: str | None = None
+    desktop_install: bool = False
+    behavior_for: tuple[str, ...] = ()
+    compatibility_note: str = ""
+
+    @property
+    def supports_dual(self) -> bool:
+        return self.profile == "full" and self.required_transport is None
+
+    def compatibility_metadata(self) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "canonical_name": self.name,
+            "aliases": list(self.aliases),
+            "mcp_tool_names": [tool.name for tool in self.tools],
+        }
+        if self.aliases:
+            metadata["canonical_examples_only"] = True
+        if self.includes:
+            metadata["includes"] = list(self.includes)
+        if self.behavior_for:
+            metadata.update(
+                adds_mcp_tool_names=bool(self.tools),
+                behavior_backend_gate_for=list(self.behavior_for),
+                alternate_behavior_for=list(self.behavior_for),
+                compatibility_note=self.compatibility_note,
+            )
+        return metadata
+
+
+_FRAME_POLICY = AddedToolPolicy(
+    handler_module="winact_mcp.tools.checked",
+    default_exposure="opt-in full only",
+    security_gate="explicit opt-in; foreground window; input requires lease and single-use frame",
+    compatibility_status="additive frame-bound operations",
+    requires="Windows region capture",
+)
+
+
+def _offline(module: str) -> AddedToolPolicy:
+    return AddedToolPolicy(
+        handler_module=module, default_exposure="opt-in full only",
+        security_gate="caller-supplied evidence only; no desktop access or input",
+        compatibility_status="additive offline analysis", requires="no optional backend",
+    )
+
+
+_COMPARE_POLICY = _offline("winact_mcp.extensions.poe2_compare")
+
+_BUILTINS = (
+    BuiltinExtension(
+        "wow", aliases=("game",), desktop_install=True,
+        tools=(
+            ExtensionTool("wow_drag_drop", "Run the optional game-oriented left-button drag helper with target checks and optional before/after capture evidence. Requires the wow extension and configured input/output permissions."),
+            ExtensionTool("play_script", "Execute a bounded optional wow input macro with explicit operations, target/lease checks and failure cleanup. Requires the wow extension; inspect partial execution and cleanup evidence before deciding whether to retry."),
+        ),
+    ),
+    BuiltinExtension(
+        "ufo",
+        tools=(ExtensionTool("ufo_run", "Run a task through an explicitly injected optional UFO adapter. Requires the ufo extension and runtime adapter; the server does not discover or install an autonomous agent automatically."),),
+    ),
+    BuiltinExtension(
+        "native", behavior_for=("screenshot", "capture_diagnostics", "record_region"),
+        compatibility_note=(
             "Native is an optional backend/behavior gate for existing capture tools; "
             "it does not add standalone legacy MCP tool names."
         ),
-    },
-}
+    ),
+    BuiltinExtension(
+        "semantic", profile="observe", required_transport="stdio",
+        policy=AddedToolPolicy(
+            handler_module="winact_mcp.tools.semantic",
+            default_exposure="opt-in observe stdio only",
+            security_gate="explicit semantic opt-in; local stdio observe profile; password values refused",
+            compatibility_status="additive semantic observation API",
+            requires="Windows UI Automation",
+        ),
+        tools=(
+            ExtensionTool("ui_snapshot", "Read a bounded semantic accessibility tree for one exact hwnd or a referenced subtree. Only available with the semantic extension on local stdio observe. Values are opt-in; password/unknown-protection values are not read. Check complete and reasons before treating the result as exhaustive.", 100002, "window", read_only=True),
+            ExtensionTool("ui_find", "Find exact, case-sensitive matches within one hwnd or a referenced subtree; supplied name, automation_id and control_type filters are combined. Returns temporary refs for ui_read. Check complete and reasons: an incomplete empty result does not prove absence. Local stdio observe with semantic opt-in only.", 100003, "window", read_only=True),
+            ExtensionTool("ui_read", "Read the current value/text of a temporary semantic UIA ref without fetching password or unknown-protection values. Inspect value_status and complete. Re-observe after stale_uia_ref or a worker restart; local stdio observe with semantic opt-in only.", 100004, "window", read_only=True),
+        ),
+    ),
+    BuiltinExtension(
+        "checked", policy=_FRAME_POLICY, desktop_install=True,
+        tools=(
+            ExtensionTool("observe", "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.", 100005, "capture", read_only=True, image=True),
+            ExtensionTool("act_checked", "Click once only if the foreground window, geometry, hit, point and guard still match observe. Wait for a region change or target color. Check input_sent separately from effect_verified; never replay on timeout.", 100006, image=True),
+            ExtensionTool("observe_regions", "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.", 100009, "capture", read_only=True, image=True),
+            ExtensionTool("operation_status", "Look up a finished checked action by its original frame ID under the same active lease. Unknown is never permission to replay.", 100010, "control", read_only=True),
+            ExtensionTool("operation_history", "Read recent checked-action receipts for the current lease in this server instance, newest first. No images or item text.", 100011, "control", read_only=True),
+            ExtensionTool("hover_scan", "Move without clicks, keys or clipboard access across 1–20 observed points. Inspect image_status per point and a labelled contact sheet. Direct calls only.", 100015, image=True),
+            ExtensionTool("operation_cancel", "Stop an active scan before the next point using its original frame ID. Does not undo input. Direct calls only.", 100016, "control"),
+            ExtensionTool("operation_results", "Retrieve up to five rows or one validated text or image reference from the last scan under the same lease, for 60 seconds. Direct calls only.", 100017, "control", read_only=True, image=True),
+            ExtensionTool("pan_checked", "Drag once and require two unique observed landmarks to agree on a nonzero displacement. Use the returned fresh frame only on success.", 100018, image=True),
+        ),
+    ),
+    BuiltinExtension(
+        "inventory", includes=("checked",), policy=_FRAME_POLICY, desktop_install=True,
+        tools=(
+            ExtensionTool("move_verified", "Move one visual footprint to a matching empty slot. Drag once, or pick and explicitly confirm place with the returned continuation after checking the cursor. Requires matching pixels, not just occupancy. Never retry an uncertain move.", 100008, image=True),
+            ExtensionTool("plan_inventory", "Plan scan centers and placements on a confirmed grid without input. Only explicitly empty cells are available. Inspect unplaced requests.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
+            ExtensionTool("grid_scan", "Read a 12x12 or 24x24 grid in an existing frame without consuming it. Only complete cell-aligned outlines yield scan points. Check unknown_cells.", 100020, "analysis", read_only=True),
+        ),
+    ),
+    BuiltinExtension(
+        "poe2", includes=("inventory",), policy=_FRAME_POLICY, desktop_install=True,
+        tools=(
+            ExtensionTool("inspect_item", "Hover then send Ctrl+C once in the observed window. Read only a fresh clipboard update from its process and parse an English or Russian PoE 2 item. Replaces clipboard contents; never returns previous text.", 100007),
+            ExtensionTool("compare_items", "Compare supplied PoE 2 item copies offline. Separate supported charge changes from stable differences. Equal properties alone cannot identify an instance.", 100013, "analysis", read_only=True, policy=_COMPARE_POLICY),
+            ExtensionTool("compare_loadouts", "Compare supplied equipment, backpack, cursor and character observations offline. Inspect missing evidence and trade-offs; this never moves items.", 100014, "analysis", read_only=True, policy=_COMPARE_POLICY),
+            ExtensionTool("inspect_many", "Inspect 1–20 PoE 2 points sequentially. Each sends Ctrl+C and replaces the clipboard. Only verified fresh item copies are returned. Inspect per-point status and next_index. Direct calls only.", 100019, image=True),
+        ),
+    ),
+)
+
+BUILTIN_EXTENSIONS: MappingProxyType[str, BuiltinExtension] = MappingProxyType(
+    {ext.name: ext for ext in _BUILTINS}
+)
+CANONICAL_EXTENSION_NAMES = tuple(BUILTIN_EXTENSIONS)
+EXTENSION_ALIASES = {alias: ext.name for ext in _BUILTINS for alias in ext.aliases}
+EXTENSION_COMPATIBILITY_METADATA = {ext.name: ext.compatibility_metadata() for ext in _BUILTINS}
+NATIVE_BEHAVIOR_NAMES = BUILTIN_EXTENSIONS["native"].behavior_for
+FRAME_TOOL_NAMES = frozenset(
+    tool.name for ext in _BUILTINS for tool in ext.tools if (tool.policy or ext.policy) is _FRAME_POLICY
+)
+DESKTOP_INSTALL_EXTENSIONS = tuple(
+    ext.name for ext in _BUILTINS if ext.desktop_install and ext.supports_dual
+)
+
+
+def validate_extension_mode(enabled: frozenset[str], *, transport: str, tool_profile: str) -> None:
+    """Compact profiles hide full-only tools. Transport-restricted gates fail closed."""
+    for name in enabled:
+        ext = BUILTIN_EXTENSIONS[name]
+        if ext.required_transport and (transport != ext.required_transport or tool_profile != ext.profile):
+            raise ValueError(f"{name}_requires_{ext.required_transport}_{ext.profile}")
+
 
 __all__ = [
+    "BUILTIN_EXTENSIONS",
     "CANONICAL_EXTENSION_NAMES",
+    "DESKTOP_INSTALL_EXTENSIONS",
     "EXTENSION_ALIASES",
     "EXTENSION_COMPATIBILITY_METADATA",
+    "ExtensionGate",
+    "FRAME_TOOL_NAMES",
     "NATIVE_BEHAVIOR_NAMES",
+    "TOOL_PROFILES",
+    "validate_extension_mode",
 ]

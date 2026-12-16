@@ -13,7 +13,8 @@ from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
-from .registry import public_tool_names
+from .extensions import BUILTIN_EXTENSIONS, TOOL_PROFILES
+from .registry import exposed_specs, get_tool_spec, public_tool_names
 from .schemas import validate_structured_payload
 
 _TIMEOUT_SECONDS = 10
@@ -29,6 +30,36 @@ def _digest(identity: object, key: str, length: int) -> str:
     if isinstance(value, str) and len(value) == length and re.fullmatch("[0-9a-f]+", value):
         return value
     return "unavailable"
+
+
+def _coordinates(contract: object) -> dict[str, Any]:
+    # Project only recognized conventions, never remote formulas or free text.
+    result: dict[str, Any] = {}
+    if not isinstance(contract, dict):
+        return result
+    if (
+        contract.get("units") == "physical_screen_pixels"
+        and contract.get("screen_origin") == "primary_monitor_top_left"
+        and contract.get("axes") == {"x": "right", "y": "down"}
+        and contract.get("negative_coordinates") is True
+    ):
+        result.update(
+            units="physical_screen_pixels", screen_origin="primary_monitor_top_left",
+            axes={"x": "right", "y": "down"}, negative_coordinates=True,
+        )
+    checked = contract.get("checked")
+    if (
+        isinstance(checked, dict)
+        and checked.get("observe_region_origin") == "window_top_left"
+        and checked.get("frame_points") == "zero_based_original_observe_image_pixels"
+        and checked.get("add_screen_origin") is False
+    ):
+        result["checked"] = {
+            "observe_region_origin": "window_top_left",
+            "frame_points": "zero_based_original_observe_image_pixels",
+            "add_screen_origin": False,
+        }
+    return result
 
 
 async def _server_info(session: ClientSession) -> dict[str, Any]:
@@ -51,6 +82,7 @@ async def _server_info(session: ClientSession) -> dict[str, Any]:
     return {
         "winact_version": product,
         "mcp_sdk_version": _version(data.get("mcp_sdk_version")),
+        "coordinate_contract": _coordinates(data.get("coordinate_contract")),
         "build_identity": {
             "source_commit": _digest(build, "source_commit", 40),
             "source_sha256": _digest(build, "source_sha256", 64),
@@ -59,16 +91,45 @@ async def _server_info(session: ClientSession) -> dict[str, Any]:
     }
 
 
+def _tool_profile(names: set[str]) -> str:
+    # Compare the whole core surface, not a sentinel tool or a count.
+    core = {name for name in names if get_tool_spec(name).extension_gate is None}
+    for profile in TOOL_PROFILES:
+        for guarded in (True, False):
+            specs = exposed_specs(tool_profile=profile, include_guarded=guarded)
+            if core == {spec.name for spec in specs}:
+                return profile
+    return "unavailable"
+
+
+def _item_gate(tool: types.Tool) -> str:
+    # The same names were previously shipped under a single checked gate.
+    meta = tool.meta
+    winact = meta.get("winact_mcp") if isinstance(meta, dict) else None
+    policy = winact.get("policy") if isinstance(winact, dict) else None
+    gate = policy.get("extension_gate") if isinstance(policy, dict) else None
+    if gate == "checked":
+        return "legacy_checked_bundle"
+    if gate == get_tool_spec(tool.name).extension_gate:
+        return "split"
+    return "unavailable"
+
+
 async def _list_tools(session: ClientSession) -> dict[str, Any]:
     # Never print arbitrary provider names, descriptions, schemas or cursors.
     known = set(public_tool_names())
     names: set[str] = set()
+    item_gates: set[str] = set()
     count = 0
     cursors: set[str] = set()
     page = await session.list_tools()
     while True:
         count += len(page.tools)
-        names.update(tool.name for tool in page.tools if tool.name in known)
+        for tool in page.tools:
+            if tool.name in known:
+                names.add(tool.name)
+                if tool.name in ("move_verified", "inspect_item"):
+                    item_gates.add(_item_gate(tool))
         cursor = page.nextCursor
         if cursor is None:
             break
@@ -78,7 +139,20 @@ async def _list_tools(session: ClientSession) -> dict[str, Any]:
         page = await session.list_tools(params=types.PaginatedRequestParams(cursor=cursor))
     if "server_info" not in names:
         raise ValueError("server_info not advertised")
-    return {"tool_count": count, "known_tools": sorted(names)}
+    return {
+        "tool_count": count,
+        "known_tools": sorted(names),
+        "tool_profile": _tool_profile(names) if count == len(names) else "unavailable",
+        # Group by the local catalog, not by presumed server launch flags.
+        "extension_tools": {
+            name: [tool.name for tool in ext.tools if tool.name in names]
+            for name, ext in BUILTIN_EXTENSIONS.items() if ext.tools
+        },
+        "inventory_item_layout": (
+            "not_advertised" if not item_gates else
+            next(iter(item_gates)) if len(item_gates) == 1 else "unavailable"
+        ),
+    }
 
 
 async def _probe(ipv6: bool, port: int) -> dict[str, Any]:
@@ -87,6 +161,7 @@ async def _probe(ipv6: bool, port: int) -> dict[str, Any]:
     stages = dict.fromkeys(("connection", "initialize", "server_info", "tools/list"), "not_run")
     report: dict[str, Any] = {
         "endpoint": endpoint,
+        "transport": "streamable-http",
         "client_registration": "not_testable",
         "stages": stages,
     }
@@ -145,13 +220,14 @@ def run_connection_check(*, ipv6: bool, port: int, json_output: bool) -> int:
         print(json.dumps(report, sort_keys=True))
     else:
         print(f"WinAct connection: {report['status']} ({report['endpoint']})")
+        print(f"Transport: {report['transport']}")
         print("Client registration: not testable here; check your MCP client separately.")
         for stage, status in report["stages"].items():
             print(f"  {stage}: {status}")
         if "negotiated_protocol_version" in report:
             print(f"Negotiated MCP protocol: {report['negotiated_protocol_version']}")
             print(
-                f"Initialize implementation: {report['initialize_implementation_name']} "
+                f"Initialize implementation (serverInfo): {report['initialize_implementation_name']} "
                 f"{report['initialize_implementation_version']}"
             )
         if "winact_version" in report:
@@ -159,8 +235,22 @@ def run_connection_check(*, ipv6: bool, port: int, json_output: bool) -> int:
             print(f"Build commit: {report['build_identity']['source_commit']}")
             print(f"Build source SHA-256: {report['build_identity']['source_sha256']}")
             print(f"Installed source SHA-256: {report['installed_source_sha256']}")
+            coordinates = report["coordinate_contract"]
+            print("Screen coordinates: " + (
+                "physical pixels, primary top-left, right/down, negatives allowed"
+                if "units" in coordinates else "unavailable"
+            ))
+            print("Checked points: " + (
+                "original observe image pixels, zero-based; do not add screen origin"
+                if "checked" in coordinates else "unavailable"
+            ))
         if "tool_count" in report:
             print(f"Tools: {report['tool_count']} total; recognized: {', '.join(report['known_tools'])}")
+            print(f"Tool profile (advertised core): {report['tool_profile']}")
+            print("Advertised extension tools (current catalog, not launch flags):")
+            for extension, tools in report["extension_tools"].items():
+                print(f"  {extension}: {', '.join(tools) or 'none'}")
+            print(f"Inventory/item gates: {report['inventory_item_layout']}")
         if "error" in report:
             print(f"Failure: {report['failed_stage']} ({report['error']})")
     return 0 if report["status"] == "ok" else 1

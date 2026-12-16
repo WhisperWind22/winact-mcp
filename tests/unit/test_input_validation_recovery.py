@@ -10,10 +10,11 @@ import pytest
 from winact_mcp.backends.input import PyAutoGuiInputBackend
 from winact_mcp.backends.win32 import SendInputBackend
 from winact_mcp.core.action_engine import VerifiedActionEngine
+from winact_mcp.core.input_service import shared_drag_delivery
 from winact_mcp.state.control_state import ControlLeaseManager
 from winact_mcp.state.input_state import HeldInputRegistry
 from winact_mcp.tools.context import ToolContext
-from winact_mcp.tools.input import shared_drag_delivery, tool_handlers
+from winact_mcp.tools.input import tool_handlers
 
 
 class NativeInputSink:

@@ -17,7 +17,7 @@ _EXPECTED_MODE_COUNTS = {
     "wow": 53,
     "ufo": 52,
     "native": 51,
-    "all": 58,
+    "all": 70,
     "desktop": 25,
     "observe": 9,
     "semantic_stdio": 12,

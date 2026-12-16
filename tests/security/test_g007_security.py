@@ -18,6 +18,7 @@ from winact_mcp.config.settings import (
     redact_sensitive,
     validate_runtime_config,
 )
+from winact_mcp.core import input_service
 from winact_mcp.extensions.providers import ProviderRequest
 from winact_mcp.runtime import RuntimeConfig
 from winact_mcp.server import AppConfig, create_app
@@ -810,8 +811,8 @@ def test_default_runtime_policy_denies_input_and_extension_tools_until_enabled()
 def test_default_context_and_app_input_state_are_isolated() -> None:
     c1 = ToolContext()
     c2 = ToolContext()
-    assert input_tools._registry(c1) is not input_tools._registry(c2)  # type: ignore[attr-defined]
-    input_tools._registry(c1).key_down("shift", "fake")  # type: ignore[attr-defined]
+    assert input_service.registry(c1) is not input_service.registry(c2)
+    input_service.registry(c1).key_down("shift", "fake")
     assert input_tools.input_status(c1).data["held_inputs"]["counts"]["keys"] == 1
     assert input_tools.input_status(c2).data["held_inputs"]["counts"]["keys"] == 0
 
@@ -822,7 +823,7 @@ def test_default_context_and_app_input_state_are_isolated() -> None:
     ctx1 = cast(_ContextBoundToolFn, inspect.unwrap(tool1.fn)).args[0]
     ctx2 = cast(_ContextBoundToolFn, inspect.unwrap(tool2.fn)).args[0]
     assert ctx1 is not ctx2
-    assert input_tools._registry(ctx1) is not input_tools._registry(ctx2)  # type: ignore[attr-defined]
-    input_tools._registry(ctx1).key_down("shift", "fake")  # type: ignore[attr-defined]
+    assert input_service.registry(ctx1) is not input_service.registry(ctx2)
+    input_service.registry(ctx1).key_down("shift", "fake")
     assert input_tools.input_status(ctx1).data["held_inputs"]["counts"]["keys"] == 1
     assert input_tools.input_status(ctx2).data["held_inputs"]["counts"]["keys"] == 0

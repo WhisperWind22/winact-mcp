@@ -10,9 +10,12 @@ param(
     [string]$TimestampServer = 'http://timestamp.sectigo.com',
     [switch]$EnableWow,
     [switch]$EnableChecked,
+    [switch]$EnableInventory,
+    [switch]$EnablePoe2,
     [switch]$ValidateOnly,
     [switch]$StageOnly,
-    [string]$RollbackBackup
+    [string]$RollbackBackup,
+    [string[]]$Extensions = @()
 )
 $ErrorActionPreference = 'Stop'
 $stateRoot = Join-Path $env:ProgramData 'WinAct'
@@ -20,6 +23,30 @@ $installBase = Join-Path $env:ProgramFiles 'WinAct'
 $manifestPath = Join-Path $stateRoot 'install-manifest.json'
 $configRoot = Join-Path $stateRoot 'config'
 $taskNames = @('CodexMcpServer', 'CodexMcpUacBroker', 'CodexMcpServerWatchdog')
+
+function Get-DesktopExtensionArguments([string[]]$Names, [string]$BuildStamp) {
+    # Existing switches also work with bundles predating the extension catalog.
+    $requested = @()
+    if ($EnableWow) { $requested += 'wow' }
+    if ($EnableChecked) { $requested += 'checked' }
+    if ($EnableInventory) { $requested += 'inventory' }
+    if ($EnablePoe2) { $requested += 'poe2' }
+    if ($Names.Count -gt 0) {
+        if ($Names.Count -gt 32) { throw 'Too many desktop extensions' }
+        $build = Get-Content -LiteralPath $BuildStamp -Raw -Encoding UTF8 | ConvertFrom-Json
+        $allowed = $build.desktop_extensions
+        if ($allowed -isnot [array]) { throw 'Bundle has no desktop extension catalog' }
+        foreach ($name in $Names) {
+            if ($name -cnotmatch '\A[a-z][a-z0-9_]{0,31}\z' -or [array]::IndexOf($allowed, $name) -lt 0) {
+                throw 'Invalid or unsupported desktop extension'
+            }
+            if ($requested -cnotcontains $name) { $requested += $name }
+        }
+    }
+    $arguments = ''
+    foreach ($name in $requested) { $arguments += " --extension $name" }
+    return $arguments
+}
 
 function Assert-NoLinks([string]$Path) {
     $full = [IO.Path]::GetFullPath($Path)
@@ -172,6 +199,7 @@ if ($ProductVersion -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$' -or $SourceCommit -
 Assert-NoLinks $DistRoot
 Assert-NoLinks $ConfigPath
 $sourceExe = Join-Path $DistRoot 'WinAct.exe'
+$extensionArguments = Get-DesktopExtensionArguments $Extensions (Join-Path $DistRoot '_internal\winact_mcp\data\deployment-build.json')
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf) -or -not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw 'Executable or private config missing' }
 $cert = Get-Item "Cert:\LocalMachine\My\$SigningThumbprint" -ErrorAction Stop
 if (-not $cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date)) { throw 'Existing signing certificate unavailable or expired' }
@@ -263,9 +291,7 @@ try {
     $ownerSid = $identity.User.Value
     if ($previous -and $previous.owner_sid) { $ownerSid = $previous.owner_sid }
     if ($ownerSid -eq 'S-1-5-18') { throw 'Normal server owner must be an interactive user' }
-    $arguments = '--serve-dual --config "' + $runtimeConfigPath + '"'
-    if ($EnableWow) { $arguments += ' --extension wow' }
-    if ($EnableChecked) { $arguments += ' --extension checked' }
+    $arguments = '--serve-dual --config "' + $runtimeConfigPath + '"' + $extensionArguments
     $action = New-ScheduledTaskAction -Execute $installedExe -Argument $arguments -WorkingDirectory $installRoot
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $ownerSid
     $serverPrincipal = New-ScheduledTaskPrincipal -UserId $ownerSid -LogonType Interactive -RunLevel Highest

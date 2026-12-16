@@ -7,6 +7,7 @@ import pytest
 from mcp.types import CallToolResult, ImageContent
 
 from winact_mcp.schemas import BinaryPayload, BinaryToolResultEnvelope, ToolResultEnvelope
+from winact_mcp.tools import automation
 from winact_mcp.tools.automation import batch
 from winact_mcp.tools.context import ToolContext
 
@@ -27,6 +28,72 @@ def test_successful_mcp_image_preserves_status_without_copying_content(compact):
     assert result.data["child_receipts"][0]["status"] == "ok"
     assert result.data["steps"][0]["data"]["width"] == 3
     assert "private-image-sentinel" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_pick_ends_batch_even_when_mode_is_not_in_projected_metadata(monkeypatch, compact, exhausted):
+    # Either the global budget is gone or mode is beyond the per-mapping limit.
+    if exhausted:
+        monkeypatch.setattr(automation, "_MAX_BATCH_METADATA_BYTES", 8)
+    data = {} if exhausted else {f"field_{i}": i for i in range(64)}
+    child = CallToolResult(content=[], structuredContent={"status": "ok", "data": {**data, "mode": "pick"}})
+    later = Mock(return_value=_ok())
+    context = ToolContext(backends={"tool_handlers": {
+        "first": _ok, "move_verified": lambda: child, "later": later,
+    }})
+    result = batch(context, [{"tool": "first"}, {"tool": "move_verified"}, {"tool": "later"}],
+                   stop_on_error=False, compact=compact)
+    later.assert_not_called()
+    assert result.data["count"] == 2
+    assert result.data["aggregate_status"] == "ok"
+    assert result.data["metadata_truncated"] is True
+    assert "mode" not in (result.data["steps"][1]["data"] or {})
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_exhausted_budget_does_not_turn_a_successful_drag_into_a_stop(monkeypatch, compact):
+    monkeypatch.setattr(automation, "_MAX_BATCH_METADATA_BYTES", 0)
+    later = Mock(return_value=_ok())
+    context = ToolContext(backends={"tool_handlers": {
+        "move_verified": lambda: _ok(mode="drag"), "later": later,
+    }})
+    result = batch(context, [{"tool": "move_verified"}, {"tool": "later"}], compact=compact)
+    later.assert_called_once_with()
+    assert result.data["aggregate_status"] == "ok"
+
+
+@pytest.mark.parametrize("status,is_error", [("error", False), ("ok", True)])
+def test_failed_checked_image_is_a_mandatory_stop_without_copying_content(status, is_error):
+    child = CallToolResult(
+        content=[ImageContent(type="image", data="private-image", mimeType="image/png")],
+        isError=is_error,
+        structuredContent={
+            "status": status, "error": "verification_failed",
+            "image": {"width": 4, "height": 3, "data": "private-image"},
+            "data": {"input_sent": True, "effect_verified": False},
+        },
+    )
+    later = Mock(return_value=_ok())
+    context = ToolContext(backends={"tool_handlers": {"act_checked": lambda: child, "later": later}})
+    result = batch(context, [{"tool": "act_checked"}, {"tool": "later"}], stop_on_error=False)
+    later.assert_not_called()
+    assert result.data["aggregate_status"] == "error"
+    step, = result.data["steps"]
+    assert step["error"] == "verification_failed"
+    assert step["image"] == {"width": 4, "height": 3}
+    assert step["data"]["effect_verified"] is False
+    assert "private-image" not in result.model_dump_json()
+
+
+def test_receipt_refusal_stops_before_metadata_truncation(monkeypatch):
+    monkeypatch.setattr(automation, "_MAX_BATCH_METADATA_BYTES", 0)
+    child = {"status": "ok", "data": {"action_receipt": {"status": "TARGET_MISMATCH"}}}
+    later = Mock(return_value=_ok())
+    context = ToolContext(backends={"tool_handlers": {"click": lambda: child, "later": later}})
+    result = batch(context, [{"tool": "click"}, {"tool": "later"}], stop_on_error=False)
+    later.assert_not_called()
+    assert result.data["aggregate_status"] == "error"
 
 
 @pytest.mark.parametrize("compact", [False, True])

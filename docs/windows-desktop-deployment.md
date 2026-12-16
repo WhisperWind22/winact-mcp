@@ -43,8 +43,18 @@ external private TOML configuration:
 & scripts/install_windows_desktop.ps1 -DistRoot <BUILD_OUTPUT>/dist/WinAct -ConfigPath <PRIVATE_TOML> -ProductVersion 0.1.1 -SourceCommit <FULL_COMMIT> -SourceSha256 <PACKAGE_SOURCE_SHA256> -SigningThumbprint <EXISTING_CERTIFICATE_THUMBPRINT> -EnableWow
 ```
 
-Pass `-EnableChecked` to the installer to expose the four [checked operations](usage.md#checked-operations)
-on both transports. It is independent of `-EnableWow` and does not enable input.
+Pass `-EnableChecked` for [window observations and checked clicks](usage.md#checked-operations).
+Use `-EnableInventory` for shared grid transfers (includes checked operations)
+or `-EnablePoe2` for transfers and item inspection. `-EnableWow` is independent;
+pass `-EnableWow -EnablePoe2` for both games on both transports. These switches
+do not enable input.
+
+With a newly built bundle, `-Extensions wow,poe2` is equivalent to
+`-EnableWow -EnablePoe2`. Use lowercase canonical names from the bundle's
+`desktop_extensions` list (`wow`, `checked`, `inventory`, `poe2`); the CLI
+alias `game` and stdio-only `semantic` are not installer options. Unknown
+names are rejected before signing or changing tasks. Use the existing switches
+with older bundles that have no extension list.
 
 `-ValidateOnly` checks prerequisites without mutation; `-StageOnly` signs and
 stages the immutable bundle without switching tasks. The installer verifies

@@ -33,7 +33,12 @@ def test_real_pywin32_observes_hidden_and_destroyed_window() -> None:
         assert observed["visible"] is False
         assert observed["minimized"] is False
         assert observed["maximized"] is False
+        with backend.watch_window_process(hwnd) as wait:
+            assert wait is not None
+            gui.DestroyWindow(hwnd)
+            assert wait(0) == "still_running"
     finally:
-        gui.DestroyWindow(hwnd)
+        if gui.IsWindow(hwnd):
+            gui.DestroyWindow(hwnd)
 
     assert backend.window_state(hwnd) == {"hwnd": hwnd, "exists": False}

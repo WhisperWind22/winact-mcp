@@ -103,8 +103,20 @@ server has no remote authentication/TLS perimeter.
 
 Run `winact-mcp --check-connection --json` on the client machine to probe
 the loopback HTTP endpoint without capturing the screen or sending input.
-For single-use window observations, checked clicks, item inspection and
-verified transfers, see the opt-in [checked workflow](docs/usage.md#checked-operations).
+`initialize_implementation_version` is the MCP wrapper's advertised version,
+not proof of the WinAct build. Compare `winact_version` and `build_identity`
+separately from `mcp_sdk_version` and `negotiated_protocol_version`.
+`tool_profile` matches the advertised core tools. `extension_tools` groups
+actual names by the current catalog, not by launch flags or permissions.
+Older servers could bundle `move_verified` and `inspect_item` under `checked`;
+`inventory_item_layout` distinguishes `legacy_checked_bundle` from `split`
+using advertised gate metadata, not version numbers. `unavailable` means
+the evidence was missing or inconclusive.
+
+Use `--extension checked` for [frame-bound observations and clicks](docs/usage.md#checked-operations).
+Game-specific tools stay hidden unless requested. Enable `--extension wow` or
+`--extension poe2` independently, or pass both. `poe2` includes the shared
+[grid inventory tools](docs/usage.md#gaming-inventory-tools) and `checked`.
 
 Use `winact-mcp --doctor --json` to check installed prerequisites and
 configuration. Doctor does not capture the desktop, send input or certify

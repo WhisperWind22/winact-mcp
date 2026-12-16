@@ -722,6 +722,56 @@ def test_play_script_validates_bounds_before_input(tmp_path: Path) -> None:
     assert backend.calls == []
 
 
+def test_script_without_explicit_registry_can_be_recovered_by_stop_all() -> None:
+    from winact_mcp.extensions.wow import tool_handlers
+    from winact_mcp.tools.input import stop_all_input
+
+    backend = FakeInput()
+    ctx = ToolContext(backends={"input": backend}, policy=AllowPolicy())
+    result = tool_handlers(ctx)["play_script"]([{"op": "down", "key": "q"}])
+    assert result.status == "ok"
+    stopped = payload(stop_all_input(ctx, release_common=False))
+    assert stopped["held_before"]["counts"]["keys"] == 1
+    assert stopped["held_after"]["counts"]["keys"] == 0
+    assert backend.calls == [("key_down", "q"), ("key_up", "q")]
+
+
+def test_drag_failure_before_press_does_not_release_an_existing_hold() -> None:
+    from winact_mcp.extensions.wow import tool_handlers
+
+    class BrokenMove(FakeInput):
+        def move_to(self, x: int, y: int, duration: float = 0.0) -> None:
+            raise RuntimeError("move failed")
+
+    backend = BrokenMove()
+    ctx = context(policy=AllowPolicy(), backend=backend)
+    held = ctx.backends["input_registry"]
+    held.mouse_down("left", backend.name)
+    result = tool_handlers(ctx)["wow_drag_drop"](1, 2, 3, 4, save_before=False, save_after=False)
+    assert result.error == "input_backend_error"
+    assert backend.calls == []
+    assert held.snapshot()["counts"]["buttons"] == 1
+
+
+def test_direct_extension_security_refusal_never_sends_an_unmatched_release() -> None:
+    from winact_mcp.core.action_engine import InputSecurityError
+    from winact_mcp.extensions.wow import tool_handlers
+
+    def blocked() -> None:
+        raise InputSecurityError("SECURE_DESKTOP_UNAVAILABLE")
+
+    ctx = context(policy=AllowPolicy())
+    ctx.backends["input_preflight"] = blocked
+    handlers = tool_handlers(ctx)
+    drag = handlers["wow_drag_drop"](1, 2, 3, 4, save_before=False, save_after=False)
+    down = handlers["play_script"]([{"op": "down", "key": "q"}])
+    assert drag.error == down.error == "SECURE_DESKTOP_UNAVAILABLE"
+    assert ctx.backends["input"].calls == []
+    up = handlers["play_script"]([{"op": "up", "key": "q"}])
+    assert up.status == "ok"
+    assert ctx.backends["input"].calls == [("key_up", "q")]
+
+
 def test_play_script_backend_resolution_failure_is_structured(tmp_path: Path) -> None:
     from winact_mcp.extensions.wow import tool_handlers
 

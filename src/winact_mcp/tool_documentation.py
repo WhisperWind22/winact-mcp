@@ -13,29 +13,26 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from .extensions import BUILTIN_EXTENSIONS, FRAME_TOOL_NAMES
 from .tools.contracts import ToolHandler
 
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "server_info": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
-    "observe": "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.",
-    "act_checked": "Click once only if the foreground window, geometry, hit, point and guard still match observe. Wait for a region change or target color. Check input_sent separately from effect_verified; never replay on timeout.",
-    "inspect_item": "Hover then send Ctrl+C once in the observed window. Read only a fresh clipboard update from its process and parse an English or Russian PoE 2 item. Replaces clipboard contents; never returns previous text.",
-    "move_verified": "Move one visual footprint to a matching empty slot. Drag once, or pick and explicitly confirm place with the returned continuation after checking the cursor. Requires matching pixels, not just occupancy. Never retry an uncertain move.",
+    **{tool.name: tool.description for ext in BUILTIN_EXTENSIONS.values() for tool in ext.tools},
     "screenshot": "Capture one desktop, monitor or window frame as an MCP image. Use the returned capture metadata when interpreting coordinates; pixels may contain private application content.",
     "capture_diagnostics": "Inspect capture backend availability and bounded probe results. This may capture a frame; it does not certify every application or capture mode.",
     "uia_snapshot": "Read a bounded structural Windows accessibility tree using optional application/title filters. These nodes do not provide semantic action references; use their bounds with coordinate input, or opt into the ui_* read tools.",
     "click": "Click desktop coordinates, or the current cursor position when coordinates are omitted. Provide x, y and a fresh hwnd for exact window binding. Accessibility name/type selectors are unsupported. Input must be enabled and any required control lease supplied; inspect delivery and verification separately.",
     "drag": "Drag between two desktop pixel positions with bounded movement and held-button cleanup. Input and lease policies apply. dry_run checks preflight without sending the drag; a dispatched drag is not automatically repeated.",
-    "wow_drag_drop": "Run the optional game-oriented left-button drag helper with target checks and optional before/after capture evidence. Requires the wow extension and configured input/output permissions.",
     "hit_test": "Identify the window under a desktop pixel position without sending input. Use it to check the intended target before a coordinate action.",
-    "active_window": "Read the currently active window and its identity. This observes focus; it does not activate another window.",
+    "active_window": "Observe current focus without activating a window. If unavailable, inspect reason and stop input; never reuse an earlier target.",
     "type_text": "Send Unicode text to the current keyboard focus, optionally clearing it first. A supplied hwnd is rechecked before input. Enable input and supply the required lease; this does not find or fill a UIA element by name.",
     "hotkey": "Press a key chord in list order and release it after delivery. Input, lease and target checks apply; verification describes observed effects separately from key delivery.",
     "scroll": "Send wheel input at a desktop pixel position in the requested direction. Input, lease and target checks apply; this does not select a semantic scroll container.",
     "key_down": "Press and retain one key until key_up, stop_all_input or lease cleanup. Supply the required control lease; persistent holds on stateless HTTP require a lease even when ordinary input is configured lease-free.",
     "key_up": "Attempt to release one key and update tracked input state. Cleanup remains available when ordinary input is denied; check release errors and remaining held input.",
-    "tap": "Press and release one key, holding it for duration_ms. Input and lease policies apply; releases are attempted even when delivery fails.",
+    "tap": "Press and release one key for 0–60000 ms. Nonzero holds require stable foreground identity. Input and lease policies apply; use a direct call for cancellation.",
     "mouse_move_relative": "Move the pointer by a signed pixel offset. Input, lease and target checks apply; no mouse button is pressed.",
     "input_status": "Read tracked held keys/buttons, public control-lease state and whether an input backend is configured. No input is sent and authorization tokens are not returned.",
     "stop_all_input": "Attempt emergency cleanup of tracked held keys and buttons. By default also sends releases for common keys/buttons; inspect remaining input and release errors instead of assuming cleanup succeeded.",
@@ -61,7 +58,6 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "wait_for_template": "Poll template matching until matched or the timeout expires. Inspect matched and the last result; an ok envelope alone does not establish a match.",
     "ocr_region": "Extract text from a captured region using the configured optional OCR backend. Returns unavailable when OCR prerequisites are missing; recognized text may contain private content.",
     "batch": "Execute bounded ordered calls to tools exposed by this server profile. Each step uses tool and args, with optional repeat. Nested batch calls are refused; policy, lease and target refusals always stop execution. Results contain filtered metadata and partial receipts, not full child images or file contents.",
-    "play_script": "Execute a bounded optional wow input macro with explicit operations, target/lease checks and failure cleanup. Requires the wow extension; inspect partial execution and cleanup evidence before deciding whether to retry.",
     "window_list": "List windows with handles and metadata, optionally filtered by application name, title or visibility. Use a freshly observed hwnd for subsequent window actions.",
     "launch_app": "Launch an explicitly allowed local executable with validated arguments and working directory. Requires configured launch permission and allowlist/roots; it does not accept arbitrary shell commands.",
     "window_activate": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
@@ -69,15 +65,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "window_restore": "Request restoration of an observed minimized or maximized window. Inspect the returned observation for the actual resulting state.",
     "window_maximize": "Request maximization of an observed window handle. Inspect the returned observation for the actual resulting state.",
     "window_foreground": "Request that an observed window become foreground. Windows can refuse focus changes; inspect the returned result before sending keyboard input.",
-    "window_close": "Request closing of an observed window when destructive-action policy permits. An application may show an unsaved-work dialog; closure is established only by the observed result.",
+    "window_close": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
     "list_dir": "List bounded file/directory metadata matching a path or glob within configured allowed roots. Access is denied without roots; this does not return file contents.",
     "get_files_zip": "Read allowed regular files matching a glob and return a bounded ZIP payload. Root containment, file/count/size limits and archive-name collision checks apply; this does not silently return a truncated archive.",
-    "ufo_run": "Run a task through an explicitly injected optional UFO adapter. Requires the ufo extension and runtime adapter; the server does not discover or install an autonomous agent automatically.",
     "uac_inspect": "Inspect a supported Windows Yes/No consent prompt through the separately provisioned UAC broker and obtain an expiring single-use prompt ID. The broker must be explicitly enabled; credential prompts are unsupported.",
     "uac_respond": "Approve or deny one previously inspected UAC consent prompt using its single-use ID. Requires explicit broker configuration, force=true and policy permission; expired or changed prompts are refused.",
-    "ui_snapshot": "Read a bounded semantic accessibility tree for one exact hwnd or a referenced subtree. Only available with the semantic extension on local stdio observe. Values are opt-in; password/unknown-protection values are not read. Check complete and reasons before treating the result as exhaustive.",
-    "ui_find": "Find exact, case-sensitive matches within one hwnd or a referenced subtree; supplied name, automation_id and control_type filters are combined. Returns temporary refs for ui_read. Check complete and reasons: an incomplete empty result does not prove absence. Local stdio observe with semantic opt-in only.",
-    "ui_read": "Read the current value/text of a temporary semantic UIA ref without fetching password or unknown-protection values. Inspect value_status and complete. Re-observe after stale_uia_ref or a worker restart; local stdio observe with semantic opt-in only.",
 }
 
 _PARAMETERS: dict[str, str] = {
@@ -195,6 +187,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
     },
     **{name: {
         "frame_id": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+        "control_lease_token": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
         "guard": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match.",
         "x": "Zero-based horizontal pixel in the original observe image.",
         "y": "Zero-based vertical pixel in the original observe image.",
@@ -205,7 +198,35 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "destination": "Same-size, non-overlapping frame-relative destination footprint.",
         "empty_reference": "Separate known-empty footprint in the same frame. Destination must match it pixel for pixel.",
         "timeout_ms": "Observation budget in milliseconds (0–5000). Never retries input.",
-    } for name in ("act_checked", "inspect_item", "move_verified")},
+        "points": "1–20 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
+        "delay_ms": "Initial tooltip settle delay per point, 0–1500 ms. Use a timeout greater than this delay.",
+        "columns": "Number of columns on the labelled contact sheet, 1–5.",
+        "capture_tooltips": "Also capture stable tooltip images. Text and image status are independent.",
+        "start": "Drag start [x, y] in original frame pixels.",
+        "end": "Drag end [x, y] in original frame pixels. The actual view displacement is measured separately.",
+        "landmarks": "Two distinct textured, non-overlapping frame rectangles, each 3–128 pixels per side and outside the guard.",
+    } for name in FRAME_TOOL_NAMES if name != "observe"},
+    "observe_regions": {
+        "hwnd": "Exact foreground window handle. No activation or input is attempted.",
+        "regions": "One to 16 rectangles with unique id, left, top, width and height in original window-relative pixels.",
+    },
+    **{name: {
+        "frame_id": "Original observe frame ID used to start the scan on this server.",
+        "control_lease_token": "The same active lease token that authorized the scan.",
+        "offset": "Zero-based first result index. Follow next_offset for subsequent pages.",
+        "ref": "Optional text_ref or image_ref from a result row to retrieve one full copy or crop instead of a page.",
+    } for name in ("operation_cancel", "operation_results")},
+    "grid_scan": {
+        "frame_id": "Current unused observation ID; this analysis does not consume it or send input.",
+        "region": "Exact frame-relative outer bounds of the cell grid, excluding labels.",
+        "size": "Cells per side, either 12 or 24.",
+        "empty_reference": "One confirmed empty full cell in the same frame. Only identical pixels match.",
+        "outline_rgb": "Observed RGB triplet of a complete item border on the inner edges of its cells.",
+    },
+    "operation_status": {
+        "frame_id": "ID submitted with the checked action, including the continuation ID for place. Not the operation ID.",
+        "control_lease_token": "Original active control lease token. Keep it private.",
+    },
     "click": {
         "element_name": "Unsupported legacy selector: omit or pass null/empty. A non-empty value returns unsupported_selector without clicking.",
         "control_type": "Unsupported legacy selector: omit or pass null/empty. Use ui_find for semantic observation, not this click selector.",

@@ -29,6 +29,8 @@ def test_server_info_distinguishes_product_sdk_and_protocol_support():
     assert contract["units"] == "physical_screen_pixels"
     assert contract["screen_origin"] == "primary_monitor_top_left"
     assert contract["negative_coordinates"] is True
+    assert contract["checked"]["add_screen_origin"] is False
+    assert contract["checked"]["frame_points"] == "zero_based_original_observe_image_pixels"
     image = contract["screenshot"]
     assert image["pixels_per_screen_pixel"] == 1
     assert image["screen_x"] == "left + floor((x + 0.5) * width / displayed_width)"
@@ -114,6 +116,12 @@ def test_check_uses_one_read_only_tool_and_lists_all_pages(endpoint, capsys, cap
     assert report["winact_version"] == __version__
     assert report["mcp_sdk_version"] == version("mcp")
     assert report["build_identity"] == {"source_commit": "a" * 40, "source_sha256": "b" * 64}
+    assert report["transport"] == "streamable-http"
+    assert report["coordinate_contract"]["units"] == "physical_screen_pixels"
+    assert report["coordinate_contract"]["checked"]["add_screen_origin"] is False
+    assert report["tool_profile"] == "unavailable"
+    assert report["extension_tools"]["checked"] == []
+    assert report["inventory_item_layout"] == "not_advertised"
     assert report["tool_count"] == 4
     assert report["known_tools"] == ["click", "screenshot", "server_info"]
     assert [method for _, method, _ in calls] == [
@@ -127,12 +135,15 @@ def test_text_report_does_not_guess_a_missing_sdk_or_build(endpoint, capsys):
     args, responses, _ = endpoint
     data = responses["tools/call"]["structuredContent"]["data"]
     del data["mcp_sdk_version"]
+    data["coordinate_contract"] = {"units": "private_marker"}
     data["build_identity"] = {"source_commit": "private_marker"}
     assert cli.main(args) == 0
     rendered = capsys.readouterr().out
     assert "private_marker" not in rendered
     assert "Client registration: not testable" in rendered
     assert "server MCP SDK: unavailable" in rendered
+    assert "Screen coordinates: unavailable" in rendered
+    assert "Checked points: unavailable" in rendered
     assert "Build commit: unavailable" in rendered
 
 

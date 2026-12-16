@@ -15,6 +15,7 @@ from typing import Any, get_args
 
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from .extensions import BUILTIN_EXTENSIONS
 from .registry import ALL_TOOL_SPECS, ToolSpec
 from .schemas import (
     BINARY_TOOL_RESULT_OUTPUT_SCHEMA,
@@ -30,15 +31,23 @@ MANIFEST_RESOURCE = "compatibility-manifest.json"
 EXPOSURE_MODE_CONFIGS: dict[str, AppConfig] = {
     "default": AppConfig(),
     "unguarded": AppConfig(include_guarded=False),
-    "wow": AppConfig(enabled_extensions=frozenset({"wow"})),
-    "ufo": AppConfig(enabled_extensions=frozenset({"ufo"})),
-    "native": AppConfig(enabled_extensions=frozenset({"native"})),
-    "all": AppConfig(enabled_extensions=frozenset({"wow", "ufo", "native", "checked"})),
+    # Preserve individual compatibility snapshots for the migration-matrix gates.
+    **{
+        ext.name: AppConfig(enabled_extensions=frozenset({ext.name}))
+        for ext in BUILTIN_EXTENSIONS.values() if ext.policy is None
+    },
+    "all": AppConfig(enabled_extensions=frozenset(
+        ext.name for ext in BUILTIN_EXTENSIONS.values() if ext.supports_dual
+    )),
     "desktop": AppConfig(tool_profile="desktop"),
     "observe": AppConfig(tool_profile="observe"),
-    "semantic_stdio": AppConfig(
-        transport="stdio", tool_profile="observe", enabled_extensions=frozenset({"semantic"})
-    ),
+    **{
+        f"{ext.name}_{ext.required_transport}": AppConfig(
+            transport=ext.required_transport, tool_profile=ext.profile,
+            enabled_extensions=frozenset({ext.name}),
+        )
+        for ext in BUILTIN_EXTENSIONS.values() if ext.required_transport
+    },
 }
 
 

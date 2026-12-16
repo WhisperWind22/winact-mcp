@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from winact_mcp.extensions import EXTENSION_COMPATIBILITY_METADATA
 from winact_mcp.registry import (
     EXPECTED_TOOL_COUNT,
     TOOL_SPECS,
@@ -57,6 +58,22 @@ def test_extension_aliases_are_canonical_and_fail_closed() -> None:
     )
     with pytest.raises(ValueError, match="unknown extension"):
         normalize_extension_names(["games"])
+
+
+def test_transitive_opt_in_does_not_authorize_sibling_games(monkeypatch) -> None:
+    # A client of the public compatibility dictionary cannot grant extra tools.
+    monkeypatch.setitem(EXTENSION_COMPATIBILITY_METADATA["inventory"], "includes", ["wow"])
+    assert normalize_extension_names([" POE2 ", "checked"]) == {"poe2", "inventory", "checked"}
+    assert normalize_extension_names(["game"]) == {"wow"}
+    assert normalize_extension_names(["game", "poe2"]) == {"wow", "poe2", "inventory", "checked"}
+
+
+def test_semantic_metadata_matches_only_the_opted_in_observe_surface() -> None:
+    metadata = EXTENSION_COMPATIBILITY_METADATA["semantic"]
+    observe = {spec.name for spec in exposed_specs(tool_profile="observe")}
+    specs = exposed_specs(tool_profile="observe", enabled_extensions=("semantic", "poe2", "game"))
+    added = [spec.name for spec in specs if spec.name not in observe]
+    assert added == metadata["mcp_tool_names"] == ["ui_snapshot", "ui_find", "ui_read"]
 
 
 def test_duplicate_or_drifted_matrix_is_rejected() -> None:

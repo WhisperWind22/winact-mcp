@@ -9,7 +9,17 @@ $ErrorActionPreference = 'Stop'
 if ($SourceCommit -notmatch '^[a-fA-F0-9]{40}$') { throw 'Invalid source commit' }
 $env:WINACT_SOURCE_ROOT = (Resolve-Path -LiteralPath $SourceRoot).Path
 $env:PYTHONPATH = Join-Path $env:WINACT_SOURCE_ROOT 'src'
-& $Python -c "import json,sys; from pathlib import Path; from winact_mcp.provenance import source_identity; p=Path(sys.argv[1])/'src/winact_mcp/data/deployment-build.json'; p.write_text(json.dumps(dict(source_identity(), source_commit=sys.argv[2]))+'\n',encoding='utf-8')" $SourceRoot $SourceCommit
+$stamp = @'
+import json, sys
+from pathlib import Path
+from winact_mcp.extensions import DESKTOP_INSTALL_EXTENSIONS
+from winact_mcp.provenance import source_identity
+
+path = Path(sys.argv[1]) / 'src/winact_mcp/data/deployment-build.json'
+data = dict(source_identity(), source_commit=sys.argv[2], desktop_extensions=DESKTOP_INSTALL_EXTENSIONS)
+path.write_text(json.dumps(data) + '\n', encoding='utf-8')
+'@
+& $Python -c $stamp $SourceRoot $SourceCommit
 if ($LASTEXITCODE -ne 0) { throw 'Build provenance failed' }
 $spec = Join-Path $SourceRoot 'packaging\WinAct.spec'
 New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null

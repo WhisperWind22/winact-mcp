@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import shlex
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, cast
 
@@ -11,6 +13,7 @@ from winact_mcp.config.settings import is_path_allowed, normalize_policy_mode
 from winact_mcp.core.action_engine import ActionPlan
 from winact_mcp.policy import (
     policy_refusal,
+    public_envelope,
     public_json,
     public_redacted,
     sanitized_error,
@@ -94,18 +97,25 @@ def _bounded_window_observation(value: Any, hwnd: int) -> dict[str, Any] | None:
     return observed if len(observed) > 1 else None
 
 
-def _window_observation(context: ToolContext, hwnd: int) -> dict[str, Any] | None:
-    """Read a target state only from a dedicated backend postcondition provider."""
+def _window_observation(
+    context: ToolContext, hwnd: int, *, delivery: Mapping[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Only use a delivery sample when the backend has no newer state provider."""
     backend = _backend(context)
     for name in ("window_state", "get_window_state", "get_window"):
         provider = getattr(backend, name, None)
         if callable(provider):
+            delivery = None
             try:
                 observed = _bounded_window_observation(provider(int(hwnd)), hwnd)
             except Exception:
                 return None
             if observed is not None:
                 return observed
+    if delivery is not None:
+        return _bounded_window_observation(delivery.get("after"), hwnd) or (
+            _bounded_window_observation(delivery.get("window"), hwnd)
+        )
     return None
 
 
@@ -135,9 +145,8 @@ def _engine_receipt(result: Any, *, observation_available: bool) -> tuple[str, d
 _SUCCESSFUL_ENGINE_STATUSES = frozenset({"COMPLETED", "UNVERIFIED"})
 
 
-def _engine_failure(tool: str, result: Any) -> ToolResultEnvelope:
+def _engine_failure(tool: str, status: str, receipt: dict[str, Any]) -> ToolResultEnvelope:
     """Keep failed postconditions distinct from failed action delivery."""
-    status, receipt = _engine_receipt(result, observation_available=True)
     envelope_status: ResultStatus = "unavailable"
     error = "action_delivery_failed"
     if status == "VERIFICATION_FAILED":
@@ -333,10 +342,27 @@ def window_list(
 
 def active_window(context: ToolContext) -> ToolResultEnvelope:
     try:
-        data = {"status": "ok", "window": _backend(context).active_window()}
-        return _ok("active_window", data)
+        window = _backend(context).active_window()
     except Exception as exc:
-        return _error("active_window", exc)
+        reason = getattr(exc, "public_code", None)
+        if reason not in ("no_foreground", "foreground_changed", "process_unavailable"):
+            reason = "foreground_unavailable"
+    else:
+        hwnd = window.get("hwnd") if isinstance(window, Mapping) else None
+        if not hwnd:
+            reason = "no_foreground"
+        elif type(hwnd) is not int or hwnd < 0:
+            reason = "foreground_unavailable"
+        elif not isinstance(window.get("process"), str) or not window["process"].strip():
+            reason = "process_unavailable"
+        else:
+            return _ok("active_window", {"status": "ok", "window": window})
+    return public_envelope(
+        "active_window",
+        {"status": "unavailable", "reason": reason, "error": reason, "window": None},
+        envelope_status="unavailable",
+        error=reason,
+    )
 
 
 def hit_test(context: ToolContext, x: int, y: int) -> ToolResultEnvelope:
@@ -437,7 +463,7 @@ def launch_app(
         return _error("launch_app", exc)
     status, receipt = _engine_receipt(result, observation_available=False)
     if status not in _SUCCESSFUL_ENGINE_STATUSES:
-        return _engine_failure("launch_app", result)
+        return _engine_failure("launch_app", status, receipt)
     data = cast(
         dict[str, Any],
         public_redacted(
@@ -453,57 +479,85 @@ def launch_app(
     return _ok("launch_app", data, status=status)
 
 
+_WINDOW_WAIT_MS = 500
+
+
 def _window_action(
-    context: ToolContext, tool: str, hwnd: int, op: str, *, force: bool = False
+    context: ToolContext, tool: str, hwnd: int, op: str, *, force: bool = False,
+    close_resources: ExitStack | None = None,
 ) -> ToolResultEnvelope:
-    arguments = {"hwnd": int(hwnd), "force": force}
-    if tool == "window_close" and not context.check_policy(tool, arguments):
-        return _refusal(context, tool, "destructive_tool_policy_denied")
+    if tool == "window_close":
+        if not context.check_policy(tool, {"hwnd": int(hwnd), "force": force}):
+            return _refusal(context, tool, "destructive_tool_policy_denied")
+        if type(hwnd) is not int or hwnd <= 0 or hwnd == 0xFFFF:  # HWND_BROADCAST
+            return sanitized_error(tool, "invalid_hwnd")
     engine = _action_engine(context)
-    if engine is None:
-        try:
-            legacy_result = _backend(context).window_op(int(hwnd), op=op, force=force)
-            return _ok(
-                tool,
-                {
-                    "status": "ok",
-                    "hwnd": int(hwnd),
-                    "op": op,
-                    "force": force,
-                    **dict(legacy_result),
-                },
-            )
-        except Exception as exc:
-            return _error(tool, exc)
-    before = _window_observation(context, hwnd)
     delivery: dict[str, Any] = {}
     first_after = True
+    request_status = "not_attempted"
+    wait_for_process: Callable[[int], str] | None = None
 
     def _before() -> dict[str, Any]:
-        return before or {"verification": "unavailable"}
+        return _window_observation(context, hwnd) or {"verification": "unavailable"}
 
     def _deliver(_resolved: Any, _registry: Any) -> None:
-        result = _backend(context).window_op(int(hwnd), op=op, force=force)
+        nonlocal request_status, wait_for_process
+        backend = _backend(context)
+        if close_resources is not None:
+            watch = getattr(backend, "watch_window_process", None)
+            if callable(watch):
+                wait_for_process = close_resources.enter_context(watch(hwnd))
+            request_status = "failed"
+        result = backend.window_op(int(hwnd), op=op, force=force)
+        if close_resources is not None:
+            request_status = "delivered"
         if isinstance(result, Mapping):
             delivery.update(result)
 
+    def _close_details(evidence: Mapping[str, Any]) -> dict[str, str]:
+        after = _bounded_window_observation(evidence.get("after"), hwnd)
+        process_state = "unknown"
+        if wait_for_process is not None:
+            elapsed = evidence.get("observation", {}).get("elapsed_ms", 0)
+            remaining_ms = max(0, _WINDOW_WAIT_MS - math.ceil(elapsed))
+            process_state = wait_for_process(remaining_ms)
+        # A failed dispatch can race with actual destruction. Report what we
+        # can still observe, without changing the engine's delivery verdict.
+        if request_status != "not_attempted" and "after" not in evidence:
+            after = _window_observation(context, hwnd, delivery=delivery)
+        exists = after.get("exists") if after else None
+        return {
+            "request_status": request_status,
+            "window_state": "present" if exists else "absent" if exists is False else "unknown",
+            "process_state": process_state,
+        }
+
     def _after() -> dict[str, Any]:
         nonlocal first_after
-        observed = _window_observation(context, hwnd)
-        if first_after:
-            first_after = False
-            if observed is None:
-                observed = _bounded_window_observation(delivery.get("after"), hwnd)
-            if observed is None:
-                observed = _bounded_window_observation(delivery.get("window"), hwnd)
-        # The engine polls fresh state without repeating the mutation. An old
-        # delivery snapshot must never replace a later unavailable observation.
+        observed = _window_observation(context, hwnd, delivery=delivery if first_after else None)
+        first_after = False
         return observed or {"verification": "unavailable"}
+
+    if engine is None:
+        try:
+            _deliver(None, None)
+            data = {"status": "ok", "hwnd": int(hwnd), "op": op, "force": force, **delivery}
+            if close_resources is not None:
+                data.update(_close_details({}))
+            return _ok(tool, data)
+        except Exception as exc:
+            error = _error(tool, exc)
+            if close_resources is None:
+                return error
+            return public_envelope(
+                tool, {**error.data, **_close_details({})},
+                envelope_status=error.status, error=error.error,
+            )
 
     plan = ActionPlan(
         tool=tool,
         verification={"kind": "window_state", "operation": op, "hwnd": int(hwnd)},
-        verification_timeout_ms=500,
+        verification_timeout_ms=_WINDOW_WAIT_MS,
         verification_poll_interval_ms=50,
         max_retries=0,
         idempotent=False,
@@ -521,8 +575,10 @@ def _window_action(
             result,
             observation_available=isinstance(after, Mapping) and "verification" not in after,
         )
+        if close_resources is not None:
+            receipt.update(_close_details(result.evidence))
         if status not in _SUCCESSFUL_ENGINE_STATUSES:
-            return _engine_failure(tool, result)
+            return _engine_failure(tool, status, receipt)
         data = {
             "status": status,
             "hwnd": int(hwnd),
@@ -558,7 +614,10 @@ def window_foreground(context: ToolContext, hwnd: int) -> ToolResultEnvelope:
 def window_close(
     context: ToolContext, hwnd: int, force: bool = False
 ) -> ToolResultEnvelope:
-    return _window_action(context, "window_close", hwnd, "close", force=force)
+    with ExitStack() as resources:
+        return _window_action(
+            context, "window_close", hwnd, "close", force=force, close_resources=resources
+        )
 
 
 def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:

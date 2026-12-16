@@ -94,7 +94,9 @@ with an explicit region. A successful probe alone does not verify capture.
 ## Checked operations
 
 Start the `full` server with `--extension checked` and region capture (`mss`).
-This adds four tools, not an autonomous loop. Keep input disabled for observation.
+This adds general observation, checked input and recovery tools. Select additional capabilities
+independently for [inventory and games](#gaming-inventory-tools).
+Keep input disabled for observation.
 For actions enable input, acquire a control lease and supply `control_lease_token`
 even if ordinary input does not require one. Work on an unlocked, unobstructed
 desktop. Do not automate a third-party application unless its rules permit it.
@@ -116,8 +118,101 @@ desktop. Do not automate a third-party application unless its rules permit it.
 | Tool | Additional arguments and evidence |
 | --- | --- |
 | `act_checked` | `x`, `y`, `effect` and optionally `rgb: [r,g,b]`. Click once, then wait up to `timeout_ms` for a change in `effect` or the exact target color at its center. A matching color before input is refused. The image is the last checked effect crop, not the whole screen. A change alone does not identify a particular dialog. |
+
+For a **read-only comparison**, call `observe_regions` with the exact foreground
+`hwnd` and a list such as `regions: [{"id":"left","left":10,"top":40,"width":80,"height":60},{"id":"right","left":310,"top":40,"width":80,"height":60}]`.
+Use 1–16 unique IDs and window-relative physical pixels. The server captures
+the bounding rectangle once but returns only the named crops, stacked vertically
+with black padding. Each `sheet` rectangle addresses the returned PNG; `origin`
+is its signed screen position. The shared `capture_id` cannot be used for input
+and does not replace an existing `observe` frame. Overlapping windows can appear
+inside requested crops.
+
+**Lost reply:** save the `frame_id` before calling `act_checked`, `inspect_item`
+or `move_verified`. Query `operation_status` with that ID and the same active
+`control_lease_token` on the same server instance. For `place`, use the
+submitted continuation ID. The two steps have separate receipts even when
+they share an `operation_id`. `operation_history` lists finished attempts
+for this lease, newest first. The in-memory history is limited to 64 attempts
+per app and five minutes; it stores no images, clipboard data or lease tokens.
+Lookups wait for the current step to finish. Check `state`, not just the envelope:
+`sending`, `cancelled`, `verified`, `sent_unverified`, `not_sent` or `unknown`. Missing records,
+including after restart, are unknown. Re-observe; do not resubmit input to
+recover a reply. An expired lease cannot retrieve receipts.
+
+### Point scans and verified panning
+
+Call `hover_scan` directly with a fresh `frame_id`, `control_lease_token`, stable
+`guard` and 1–20 ordered `points`, for example
+`[{"id":"a","x":120,"y":180},{"id":"b","x":440,"y":180}]`. Use distinct
+1–32 character identifiers (letters, digits, `_`, `-`, `.`). This moves the
+pointer but does not click, scroll, press keys or access the clipboard.
+Choose `delay_ms` for initial settling, a longer `timeout_ms` for two stable
+samples and `columns` (1–5) for the contact sheet. Uncertain detections keep
+their labelled place. A tooltip covering the guard or next point can stop the
+scan. Choose a crop that includes both sides of the pointer.
+
+For text, use `inspect_many` with `poe2` instead. Each point overwrites the
+clipboard via Ctrl+C. The server checks revision, owner and format before
+returning a summary. `no_update` does **not** prove an empty slot. Set
+`capture_tooltips=true` for both observations; read `status` and `image_status`
+separately. The scan timeout applies per observation; the original frame and
+lease still expire. Use smaller groups on a slow interface.
+
+Save the initial `frame_id`. Call `operation_cancel` with that ID and the same
+active lease to stop before the next point. Check `results` and zero-based
+`next_index` after interruption. Obtain a fresh frame before a new scan. For
+the latest scan only, `operation_results` accepts the same ID and token plus
+an optional `offset` (five rows per page) or `ref` from `text_ref` or
+`image_ref`. Results expire 60 seconds after completion or when replaced;
+image crops share a 16 MiB limit. These four tools are direct calls, not
+`batch` children. Results and validated item copies can be private.
+
+For a map, `pan_checked` takes `start` and `end` as `[x,y]`, the same frame,
+guard and token, and `landmarks`: two non-overlapping textured rectangles
+outside the guard. Read `dx` and `dy` from the verified result, not the
+requested gesture. Only use the new frame if the observed displacement is
+unambiguous, nonzero and consistent across both landmarks.
+
+### Gaming inventory tools
+
+Use `--extension inventory` for visual transfers in a compatible grid without
+a game-specific parser. It includes `checked`. Use `--extension poe2` for
+Path of Exile 2: this adds item inspection and comparison and includes `inventory`.
+The same single-use frame and lease rules apply to input. `--extension wow` is independent.
+To use both games, pass `--extension poe2 --extension wow`.
+
+| Tool | Additional arguments and evidence |
+| --- | --- |
 | `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Hover and send Ctrl+C once. The clipboard is overwritten, not saved or restored. A new sequence number, matching owner PID and recognized English/Russian item format are required. Identical copies are valid. Only parsed item fields are returned; they are visible to the client. |
 | `move_verified` | `source`, `destination`, `empty_reference` and `mode`. Mark complete, same-sized, disjoint footprints and an independent known-empty reference, all outside the guard. The destination must match the reference exactly. `drag` sends one drag. `pick` clicks once and verifies both slots look empty. Independently check the held item before requesting `place` with the returned `continuation_id` as `frame_id`, unchanged rectangles and the same lease. Never place if uncertain. |
+
+Use `grid_scan` on an unused `observe` frame to read a cell-aligned grid.
+Supply `size` (12 or 24), the exact outer `region`, a known-empty cell as
+`empty_reference` and an observed item border `outline_rgb`. It requires
+complete inside borders (±4 per channel), not just similar icons. Check
+`unknown_cells`; animated or irregular borders can remain unresolved. No
+input is sent. Pass up to 20 returned `points` to a scan before the frame
+expires. Observe again after changes; never act on an old grid.
+
+The following tools analyze **caller-supplied evidence**. They do not sample
+the screen, read the clipboard, move items or require a lease.
+
+- `plan_inventory` (`inventory`): give `grid` with `size` 12 or 24 and
+  `left`, `top`, `width`, `height` in frame pixels. Give `footprints` with
+  distinct instance IDs (`id`), 1-based `column` and `row`, and cell `width`
+  and `height`. Each gets one scan target even if it covers several cells.
+  `empty_cells` lists confirmed free positions. Optional `requests` use new
+  IDs and cell dimensions. Inspect `placements`, `unplaced` and `unknown_cells`.
+  First fit is not an optimal layout. Discard the plan after any reflow.
+- `compare_items` (`poe2`): supply two complete supported item copies as
+  `before` and `after`, not just their names. A match does not prove instance
+  identity. Reported charge differences are distinct from stable properties.
+- `compare_loadouts` (`poe2`): provide `before` and `after` observations of
+  equipment, the backpack, return space, cursor and character statistics.
+  Check exchange evidence separately from changes in each set. Unknown
+  evidence does not authorize another move. Never include unrelated clipboard
+  text, chat or credentials in arguments.
 
 Move results show the source and destination crops side by side and report
 `operation_id`, `last_confirmed_step`, expected and observed pixels. Final success

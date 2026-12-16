@@ -2,11 +2,52 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 import pytest
+
+from winact_mcp.extensions import DESKTOP_INSTALL_EXTENSIONS
+
+
+def test_desktop_extension_arguments_are_bounded_and_bundle_checked(tmp_path):
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if not powershell:
+        pytest.skip("PowerShell unavailable")
+    installer = Path(__file__).resolve().parents[2] / "scripts/install_windows_desktop.ps1"
+    stamp = tmp_path / "deployment-build.json"
+    stamp.write_text(json.dumps({"desktop_extensions": DESKTOP_INSTALL_EXTENSIONS}), encoding="utf-8")
+    source = r"""
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('INSTALLER',[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'installer parse failed'}
+$function=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-DesktopExtensionArguments'},$false)
+Invoke-Expression $function.Extent.Text
+$EnableWow=$true
+if((Get-DesktopExtensionArguments @() 'missing') -cne ' --extension wow'){throw 'legacy switch failed'}
+$stamp='STAMP'
+if((Get-DesktopExtensionArguments @('poe2','wow','poe2') $stamp) -cne ' --extension wow --extension poe2'){throw 'combined switches failed'}
+foreach($name in @('semantic','game','unknown','wow --uac-worker','wow"', "wow`n",'')){
+    $failed=$false
+    try {Get-DesktopExtensionArguments @($name) $stamp} catch {$failed=$true}
+    if(-not $failed){throw 'unsupported name accepted'}
+}
+# Even a malformed bundle catalog must not permit multiple command-line arguments.
+'{"desktop_extensions":["wow --uac-worker"]}' | Set-Content -LiteralPath $stamp -Encoding UTF8
+$failed=$false
+try {Get-DesktopExtensionArguments @('wow --uac-worker') $stamp} catch {$failed=$true}
+if(-not $failed){throw 'unsafe name accepted'}
+""".replace("INSTALLER", str(installer).replace("'", "''")).replace("STAMP", str(stamp).replace("'", "''"))
+    encoded = base64.b64encode(source.encode("utf-16le")).decode("ascii")
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell lifecycle regression")
