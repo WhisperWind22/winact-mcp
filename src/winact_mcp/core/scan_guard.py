@@ -135,7 +135,8 @@ def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle], tuple[Rect
 
     # The coloured strip includes the selected tab. The bevels immediately
     # outside the grid stay put across 12x12 and 24x24 item highlights.
-    rim = feature(120, 1008, 640, 10)
+    # The first pixel on the bevel itself takes the hovered cell's tint.
+    rim = feature(120, 1010, 640, 8) if stash is not None else feature(120, 1008, 640, 10)
     tabs: tuple[Rectangle, ...] = ()
     if stash is not None or rim is not None or any(
         box.center[0] + region.left < window.left + window.width // 2 for box in parking
@@ -152,9 +153,9 @@ def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle], tuple[Rect
         if strip is not None:
             tabs = (strip,)
             anchors.append(strip)
-        for x in (14, 863):
+        for x in (14, 864):
             for y in (174, 914):
-                edge = feature(x, y, 9, 86)
+                edge = feature(x, y, 7, 86)
                 if edge is not None:
                     anchors.append(edge)
     return anchors, parking, tabs, grid
@@ -206,6 +207,33 @@ def _highlight(frame: Frame, first: Any, second: Any, point: Point, grid: Rectan
             box = Rectangle(left=left + x0, top=top + y0, width=x1 - x0, height=y1 - y0)
             if grid is None or not _outside(box, grid):
                 return box
+    return None
+
+
+def _shortcut_panel(frame: Frame, first: Any, second: Any, point: Point) -> Rectangle | None:
+    """Recognize the separate stack of aligned bronze keycaps beside the item."""
+    import numpy as np
+
+    scale = frame.window.bounds.height / 1440
+    x, y = point
+    if scale < .4:
+        return None
+    # The first key starts just beyond the right side of the hovered item.
+    # Require stable newly drawn caps across three rows, not just darkening.
+    for offset in (35, 70):
+        left, top = x + round(offset * scale), y
+        width, height = round(224 * scale), round(88 * scale)
+        if left + width > frame.region.width or top + height > frame.region.height:
+            continue
+        keys = Rectangle(left=left, top=top, width=width, height=height)
+        badges = keys.crop(second)[:, :round(41 * scale)]
+        if not _matches(badges, keys.crop(first)[:, :badges.shape[1]]):
+            continue
+        r, g, b = np.moveaxis(badges.astype(np.int16), -1, 0)
+        bronze = (r >= 80) & (r > g) & (g - b >= 12) & (r - b < 80)
+        bronze &= _changed(keys.crop(frame.pixels)[:, :badges.shape[1]], badges, 8)
+        if all(.23 < row.mean() < .9 for row in np.array_split(bronze, 3)):
+            return keys
     return None
 
 
@@ -304,6 +332,9 @@ class ScanGuard:
             left = max(0, bounds.left - margin)
             right = min(frame.region.width, bounds.left + bounds.width + margin)
             covers.append(bounds.model_copy(update={"left": left, "width": right - left}))
+            keys = _shortcut_panel(frame, first, second, point)
+            if keys is not None and not any(keys.overlaps(tab) for tab in self._tabs):
+                covers.append(keys)
         if self._highlight is None:
             tint = _highlight(frame, first, second, point, self.grid)
             if tint is not None and not any(tint.overlaps(tab) for tab in self._tabs):

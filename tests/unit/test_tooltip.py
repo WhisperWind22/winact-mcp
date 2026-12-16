@@ -63,6 +63,20 @@ def test_side_card_over_a_bright_tab_ends_where_grid_returns():
     )
 
 
+def test_side_card_ends_even_with_half_the_footer_obscured_by_shortcuts():
+    before = np.full((400, 600, 3), 65, dtype=np.uint8)
+    after = before.copy()
+    after[:240, 50:380] = 8
+    after[0, 50:380] = 220
+    after[10:20, 140:240] = 180
+    after[80:230:5, 100:330:3] = 175
+    after[130, 50:380] = 200
+    after[240:300, 215:380] = 12
+    assert find_tooltip(before, after, after, (400, 205)) == Rectangle(
+        left=50, top=0, width=330, height=240,
+    )
+
+
 def test_stat_underline_cannot_borrow_a_grid_edge_below_the_card():
     before = np.full((540, 640, 3), 60, dtype=np.uint8)
     before[220:400, 180:360] = 8

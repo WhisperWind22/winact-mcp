@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Callable
+from dataclasses import replace
 import secrets
+import time
 from typing import Any, Literal, cast
 
 from mcp.types import CallToolResult, ImageContent
@@ -269,6 +271,12 @@ class _Checked:
                     if any(inputs.registry(self.context).snapshot()["counts"].values()):
                         raise FrameRefusal("held_input")
                     op.frame.check_age()
+                    if (index and state is not None and isinstance(active_guard, ScanGuard)
+                            and active_guard.grid is not None and op.frame.expires - time.monotonic() < 10):
+                        # A long page needs fresh visual evidence. Never extend
+                        # the public single-use ID or adopt a changed layout.
+                        revalidate_series(op, points, active_guard, allow_ownerless, state.layout)
+                        op.frame = replace(op.frame, expires=time.monotonic() + FRAME_TTL)
                     scan_point(op, scan, point, active_guard, images=images, delay=delay,
                                allow_ownerless=allow_ownerless, compact=compact)
                     if state is not None:

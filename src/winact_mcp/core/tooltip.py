@@ -134,9 +134,15 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             if not left <= point[0] - x0 < right or not h or h < 160:
                 original = baseline[top:stop, left:right].max(axis=2)
                 dim = (original.astype(np.int16) - value > 4).mean(axis=1)
-                returns = np.flatnonzero((dim[:-1] - dim[1:] > 0.45) & (dim[:-1] > 0.68)) + 1
+                # The shortcut badges can cover part of the returning grid.
+                # Require a sustained step across the edge, not an isolated
+                # bright row or a gap between two lines of text.
+                returns = np.flatnonzero((dim[:-1] - dim[1:] > .33) & (dim[:-1] > .55)) + 1
                 for edge in returns[returns >= min_height]:
-                    if edge + 5 <= len(dim) and dim[edge:edge + 5].mean() < 0.35:
+                    if edge + 5 > len(dim):
+                        continue
+                    below = dim[edge:edge + 5].mean()
+                    if below < .56 and dim[edge-3:edge].mean() - below > .35:
                         h = int(edge)
                         break
             if not h:
@@ -219,7 +225,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
                 and abs(left - result.left) <= 8 and abs(right - result.left - result.width) <= 8):
             continue
         # Small hotkey badges beside the pointer are not competing cards.
-        if decorated and w < 128 and h < 64:
+        if decorated and w < 128 and h < 96:
             continue
         if new[t:b, x1:r].mean() < 0.7 or unstable[t:b, x1:r].mean() > 0.01:
             continue
