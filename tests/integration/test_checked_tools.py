@@ -175,7 +175,14 @@ def test_grid_points_reuse_the_observation_and_refuse_consumed_frames():
         points = grid["data"]["points"]
         assert points == [{"id": "c4r4", "x": 28, "y": 28}]
         scan, _ = await call("inspect_many", frame_id=key, points=points)
-        assert scan["data"]["results"][0]["status"] == "ok", scan
+        row, = scan["data"]["results"]
+        assert row["status"] == "ok", scan
+        plan, _ = await call("plan_inventory", grid=grid["data"]["grid"],
+                             footprints=grid["data"]["footprints"], empty_cells=grid["data"]["empty_cells"],
+                             sort_items=[dict(id=row["id"], item_class=row["item"]["item_class"],
+                                              required_level=row["item"]["required_level"])])
+        assert plan["data"]["sort"]["moves"] == []
+        assert plan["data"]["sort"]["targets"][0]["center"] == {"x": 28, "y": 28}
         stale, _ = await call("grid_scan", **args)
         assert stale["error"] == "stale_frame"
         assert desktop.events == [("ctrl", "c")]
@@ -480,6 +487,138 @@ def test_direct_ownerless_item_defaults_to_unverified_without_raw_text():
     run(desktop, scenario, "poe2")
 
 
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("change", ["none", "copy", "revision", "ocr", "position", "focus", "foreign"])
+def test_ownerless_confirmation_requires_two_fresh_copies_and_stable_tooltip(monkeypatch, single, change):
+    from winact_mcp.core import item_evidence
+
+    desktop = Desktop()
+    desktop.response = "ownerless"
+    desktop.copy = ITEM + "\nArmour: 80"
+    hotkey = desktop.hotkey
+
+    def show(x, y, duration):
+        desktop.cursor = x, y
+        desktop.pixels[5:16, 14:26] = 255
+
+    def send(*keys):
+        if desktop.events:
+            if change == "revision":
+                desktop.copy = None
+            elif change == "copy":
+                desktop.copy = ITEM + "\nArmour: 81"
+            elif change == "position":
+                desktop.pixels[10, 6] = 7
+            elif change == "focus":
+                desktop.window["hwnd"] += 1
+            elif change == "foreign":
+                desktop.response = "foreign"
+        hotkey(*keys)
+
+    def recognize(pixels, russian):
+        assert pixels.shape == (11, 12, 3) and not russian
+        armour = 81 if change == "ocr" else 80
+        return f"Quiet Pace\nLaced Boots\nRequires: Level 32\nArmour: {armour}"
+
+    monkeypatch.setattr(item_evidence, "_read_crop", recognize)
+    desktop.move_to = show
+    desktop.hotkey = send
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        if single:
+            result, _ = await call("inspect_item", frame_id=key, x=6, y=10, timeout_ms=100)
+        else:
+            result, _ = await call("inspect_many", frame_id=key, points=[dict(id="a", x=6, y=10)],
+                                   delay_ms=0, timeout_ms=100)
+        data = result["data"]
+        assert desktop.events == [("ctrl", "c")] * (1 if change == "ocr" else 2)
+        assert data["effect_verified"] is (change == "none")
+        if change in {"foreign", "focus"}:
+            assert result["error"] == ("target_mismatch" if change == "focus" else "clipboard_owner_mismatch")
+            assert "Quiet Pace" not in str(result)
+            return
+        row = data if single else data["results"][0]
+        assert not row["owner_verified"] and "text_ref" not in row
+        assert row["text_status" if single else "status"] == (
+            "tooltip_confirmed" if change == "none" else "owner_unverified")
+        assert row["confirmation"] == {
+            "none": "tooltip_confirmed", "ocr": "tooltip_unconfirmed", "copy": "copy_mismatch",
+            "revision": "clipboard_not_updated", "position": "item_position_changed",
+        }[change]
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("persistent", [True, False])
+def test_scan_clears_overlay_but_never_copies_from_a_changed_patch(persistent):
+    desktop = Desktop()
+    desktop.response = "normal"
+    positions = []
+
+    def show(x, y, duration):
+        desktop.cursor = x, y
+        positions.append(desktop.cursor)
+        if x == -34:
+            desktop.pixels[5:16, 14:26] = 255
+        if x == -38 and not persistent:
+            desktop.pixels[5:16, 14:26] = 0
+
+    desktop.move_to = show
+
+    async def scenario(observe, call):
+        points = [dict(id=str(x), x=x, y=10) for x in (6, 20)]
+        result, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], points=points)
+        assert positions[:2] == [(-34, 10), (-38, 2)]
+        assert desktop.events == [("ctrl", "c")] * (1 if persistent else 2)
+        if persistent:
+            assert result["error"] == "guard_changed" and result["data"]["next_index"] == 1
+        else:
+            assert result["data"]["effect_verified"] and positions[-1] == (-20, 10)
+
+    run(desktop, scenario, "poe2")
+
+
+def test_full_tab_pages_resume_after_local_and_hard_errors():
+    desktop = Desktop()
+    desktop.tool_profile = "poe2"
+    desktop.response = "normal"
+    read = desktop.read_updated_text
+
+    def intermittent(*args, **kwargs):
+        if len(desktop.events) == 2:
+            raise RuntimeError("clipboard_busy")
+        if len(desktop.events) == 22:
+            raise RuntimeError("clipboard_owner_mismatch")
+        return read(*args, **kwargs)
+
+    desktop.read_updated_text = intermittent
+
+    async def scenario(observe, call):
+        points = [dict(id=str(i), x=i % 24, y=i // 24) for i in range(576)]
+
+        async def page(start):
+            result, _ = await call("inspect_many", frame_id=(await observe())["frame_id"],
+                                   points=points, start_index=start)
+            return result
+
+        for invalid in (-1, 576):
+            assert (await page(invalid))["error"] == "invalid_scan_points"
+        first = (await page(0))["data"]
+        assert first["next_index"] == first["processed"] == 20
+        assert first["results"][1]["status"] == "clipboard_busy"
+        second = await page(first["next_index"])
+        assert second["error"] == "clipboard_owner_mismatch"
+        assert second["data"]["next_index"] == 21
+        resumed = (await page(second["data"]["next_index"]))["data"]
+        assert resumed["results"][0]["id"] == "21" and resumed["next_index"] == 41
+        last = (await page(575))["data"]
+        assert last["results"][0]["id"] == "575" and last["next_index"] is None
+        assert len(desktop.events) == 43
+
+    run(desktop, scenario, "poe2")
+
+
 def test_batch_item_still_requires_matching_pid():
     desktop = Desktop()
     desktop.response = "ownerless"
@@ -656,6 +795,8 @@ def test_drag_checks_entire_footprints_and_final_identity(mode):
             assert desktop.events == [("down", (-34, 10)), ("up", (-26, 10))]
             assert result["data"]["observed"]["destination"] == ("item" if mode == "drag" else "unknown")
             assert result["data"]["effect_verified"] == (mode == "drag")
+            assert result["data"]["cursor_state"] == "unknown"
+            assert not result["data"]["cursor_verified"]
         else:
             assert result["error"] and desktop.events == []
     run(desktop, scenario, "inventory")
@@ -672,6 +813,8 @@ def test_pick_requires_explicit_single_use_place(interruption):
         original = (await observe())["frame_id"]
         picked, _ = await call("move_verified", frame_id=original, mode="pick", **MOVE)
         assert picked["data"]["last_confirmed_step"] == "picked", picked
+        assert picked["data"]["cursor_state"] == "unknown"
+        assert not picked["data"]["cursor_verified"]
         assert desktop.events == [("click", (-34, 10))]
         continuation = picked["data"]["continuation_id"]
         if interruption == "occupied":
@@ -698,4 +841,171 @@ def test_pick_requires_explicit_single_use_place(interruption):
             assert placed["error"] and desktop.events == [("click", (-34, 10))]
         replay, _ = await call("move_verified", frame_id=continuation, mode="place", **MOVE)
         assert replay["error"] == "stale_frame"
+    run(desktop, scenario, "inventory")
+
+_PROBE = rect(28, 8)
+
+
+class _TransferDesktop(Desktop):
+    """The carried sprite hides the underlying slot until the pointer moves."""
+
+    def __init__(self):
+        super().__init__()
+        self.response = "pickup"
+        self.held = 0
+
+    def capture(self, **kwargs):
+        if not self.held:
+            return super().capture(**kwargs)
+        x, y = self.cursor
+        crop = self.pixels[y - 2:y + 2, x + 38:x + 42]
+        underneath = crop.copy()
+        crop[:] = self.held
+        try:
+            return super().capture(**kwargs)
+        finally:
+            crop[:] = underneath
+
+    def click(self, x, y, **kwargs):
+        super().click(x, y, **kwargs)
+        self.held = 144 if self.cursor == (-34, 10) else 0
+
+
+@pytest.mark.parametrize("failure", [
+    None, "occupied", "overlap", "blocked", "refilled", "held", "moved", "guard", "reference",
+])
+def test_drag_checks_cursor_and_both_slots_after_release(failure):
+    desktop = _TransferDesktop()
+    probe = _PROBE
+    if failure == "occupied":
+        desktop.pixels[8, 28] = 144
+    elif failure == "overlap":
+        probe = rect(21, 8)
+    elif failure == "blocked":
+        desktop.obstruction = (-10, 10)
+    release = desktop.mouse_up
+    move = desktop.move_to
+
+    def mouse_up(*, button):
+        release(button=button)
+        if failure == "refilled":
+            desktop.pixels[8, 4] = 1
+        elif failure == "held":
+            desktop.held = 144
+        elif failure == "guard":
+            desktop.pixels[0, 0] = 1
+        elif failure == "reference":
+            desktop.pixels[8, 20] = 1
+
+    def move_to(x, y, duration):
+        move(x, y, duration)
+        if failure == "moved" and x == -10:
+            desktop.cursor = (-11, y)
+
+    desktop.mouse_up = mouse_up
+    desktop.move_to = move_to
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        result, _ = await call("move_verified", frame_id=key, mode="drag", cursor_probe=probe, timeout_ms=0, **MOVE)
+        data = result["data"]
+        if failure in {"occupied", "overlap", "blocked"}:
+            assert result["error"] and not data["input_sent"] and not desktop.events
+            return
+        assert desktop.events == [("down", (-34, 10)), ("up", (-26, 10))]
+        assert data["input_sent"] and data["action_receipt"]["status"] == "COMPLETED"
+        if failure:
+            assert result["error"] and not data["effect_verified"] and not data["cursor_verified"]
+            assert data["last_confirmed_step"] == "input_sent"
+            if failure == "held":
+                assert data["observed"] == {"source": "empty", "destination": "item", "cursor": "item"}
+            elif failure == "refilled":
+                assert data["observed"]["source"] == "unknown"
+            elif failure == "moved":
+                assert result["error"] == "cursor_moved"
+            receipt, _ = await call("operation_status", frame_id=key, control_lease_token=desktop.token)
+            assert receipt["data"]["state"] == "sent_unverified"
+        else:
+            assert result["status"] == "ok" and data["effect_verified"] and data["cursor_verified"]
+            assert data["observed"] == {"source": "empty", "destination": "item", "cursor": "empty"}
+            assert data["cursor_state"] == "empty" and data["cursor_position"] == [30, 10]
+
+    run(desktop, scenario, "inventory")
+
+
+@pytest.mark.parametrize("failure", [
+    None, "lost_pick", "wrong_pick", "changed_probe", "omitted_probe", "lost_before_place", "lost_on_hover",
+    "unreleased", "refilled", "replacement",
+])
+def test_pick_and_place_require_cursor_sprite_to_follow_pointer(failure):
+    desktop = _TransferDesktop()
+    click = desktop.click
+    move = desktop.move_to
+
+    def click_item(x, y, **kwargs):
+        click(x, y, **kwargs)
+        if desktop.cursor == (-34, 10):
+            if failure == "lost_pick":
+                desktop.held = 0
+            elif failure == "wrong_pick":
+                desktop.held = 145
+        elif failure == "unreleased":
+            desktop.held = 144
+            desktop.pixels[8:12, 12:16] = 0
+        elif failure == "refilled":
+            desktop.pixels[8, 4] = 1
+        elif failure == "replacement":
+            desktop.pixels[8, 12] = 145
+
+    def move_to(x, y, duration):
+        move(x, y, duration)
+        if failure == "lost_on_hover" and x == -26:
+            desktop.held = 0
+
+    desktop.click = click_item
+    desktop.move_to = move_to
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        args = dict(MOVE, cursor_probe=_PROBE, timeout_ms=0)
+        result, content = await call("move_verified", frame_id=key, mode="pick", **args)
+        picked = result["data"]
+        assert desktop.events == [("click", (-34, 10))]
+        if failure in {"lost_pick", "wrong_pick"}:
+            assert result["error"] and "continuation_id" not in picked
+            assert not picked["effect_verified"] and not picked["cursor_verified"]
+            assert picked["observed"]["cursor"] == ("empty" if failure == "lost_pick" else "unknown")
+            return
+        assert picked["cursor_verified"] and picked["cursor_state"] == "item", result
+        assert picked["observed"] == {"source": "empty", "destination": "empty", "cursor": "item"}
+        assert desktop.cursor == (-10, 10)
+        with Image.open(io.BytesIO(base64.b64decode(content[0].data))) as image:
+            assert image.size == (12, 4)
+            assert [image.getpixel((x, 2))[0] for x in (2, 6, 10)] == [0, 0, 144]
+        if failure == "changed_probe":
+            args["cursor_probe"] = rect(32, 8)
+        elif failure == "omitted_probe":
+            del args["cursor_probe"]
+        elif failure == "lost_before_place":
+            desktop.held = 0
+        continuation = picked["continuation_id"]
+        result, _ = await call("move_verified", frame_id=continuation, mode="place", **args)
+        placed = result["data"]
+        if failure in {"changed_probe", "omitted_probe", "lost_before_place", "lost_on_hover"}:
+            assert result["error"] and not placed["input_sent"] and not placed["effect_verified"]
+            assert desktop.events == [("click", (-34, 10))]
+        else:
+            assert desktop.events == [("click", (-34, 10)), ("click", (-26, 10))]
+            assert placed["operation_id"] == picked["operation_id"] and placed["input_sent"]
+            if failure:
+                assert result["error"] and not placed["effect_verified"] and not placed["cursor_verified"]
+                if failure == "unreleased":
+                    assert placed["observed"] == {"source": "empty", "destination": "empty", "cursor": "item"}
+            else:
+                assert result["status"] == "ok" and placed["effect_verified"] and placed["cursor_verified"]
+                assert placed["last_confirmed_step"] == "placed" and placed["cursor_state"] == "empty"
+                assert placed["observed"] == {"source": "empty", "destination": "item", "cursor": "empty"}
+        replay, _ = await call("move_verified", frame_id=continuation, mode="place", **args)
+        assert replay["error"] == "stale_frame"
+
     run(desktop, scenario, "inventory")

@@ -50,7 +50,8 @@ class OperationHistory:
             "effect_verified": data["effect_verified"], "last_confirmed_step": data["last_confirmed_step"],
         }
         if "processed" in data:
-            fields.update(processed=data["processed"], next_index=data["next_index"], requested=data["requested"])
+            fields.update(start_index=data["start_index"], processed=data["processed"],
+                          next_index=data["next_index"], requested=data["requested"])
         self._entries[frame_id] = _Receipt(now + 300, sha256(token.encode()).digest(), fields)
 
     def lookup(self, token: str, frame_id: str) -> dict[str, Any]:

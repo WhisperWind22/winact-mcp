@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import sys
+
+import numpy as np
+import pytest
+
+from winact_mcp.core import item_evidence as evidence
+from winact_mcp.extensions.poe2 import parse_item
+
+
+_BOOTS = """Item Class: Boots
+Rarity: Rare
+Quiet Pace
+Laced Boots
+--------
+Quality: +10% (augmented)
+Evasion Rating: 105
+--------
+Requires: Level 32, 45 (unmet) Dex
+Item Level: 68
+--------
++22 to maximum Life
+-5% to Cold Resistance
+"""
+_VISIBLE = """QUIET PACE
+Laced Boots
+Quality: + 10 %
+Evasion Rating: 105
+Requires: Level 32, 45 Dex
++22 to maximum Life
+−5% to Cold Resistance"""
+_CROP = np.zeros((120, 280, 3), dtype=np.uint8)
+
+
+def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: _VISIBLE)
+    assert evidence.tooltip_matches(_CROP, parse_item(_BOOTS))
+
+
+@pytest.mark.parametrize("text", [
+    "", "Quiet Pace", "Quiet Pace\nLaced Boots\n32 45 10 105 22 5",
+    _VISIBLE.replace("QUIET PACE", "QUIET PACER"),
+    _VISIBLE.replace("Laced Boots", "Iron Boots"),
+    _VISIBLE.replace("105", "1050"),
+    _VISIBLE.replace("105", "22").replace("+22", "+105"),
+    _VISIBLE.replace("Life", "Mana"),
+    _VISIBLE.replace("+22 to maximum Life\n", ""),
+    _VISIBLE.replace("−5%", "+5%"),
+    _VISIBLE.replace("−5%", "−5"),
+    _VISIBLE.replace("45 Dex", "45 Str"),
+    _VISIBLE.replace("Level 32", "Level 23"),
+    _VISIBLE.replace("Requires: Level 32, 45 Dex", "Item Level: 32"),
+    _VISIBLE.replace("Requires: Level 32, 45 Dex", "Level: 32\nDex: 45"),
+    _VISIBLE + "\nItem Level: 64",
+    _VISIBLE + "\nEvasion Rating: 999",
+])
+def test_rejects_incomplete_or_contradictory_tooltips(monkeypatch, text):
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: text)
+    assert not evidence.tooltip_matches(_CROP, parse_item(_BOOTS))
+
+
+def test_requirement_heading_can_precede_the_actual_values(monkeypatch):
+    text = _VISIBLE.replace("Requires: Level 32, 45 Dex", "Requirements:\nLevel: 32\nDex: 45")
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: text)
+    assert evidence.tooltip_matches(_CROP, parse_item(_BOOTS))
+
+
+def test_one_ocr_line_cannot_prove_two_identical_properties(monkeypatch):
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: _VISIBLE)
+    assert not evidence.tooltip_matches(_CROP, parse_item(_BOOTS + "+22 to maximum Life"))
+
+
+def test_item_level_and_unlabelled_value_are_not_sufficient(monkeypatch):
+    item = parse_item("Class: Rings\nRarity: Normal\nRuby Ring\n--------\nItem Level: 50\n+15%")
+    monkeypatch.setattr(evidence, "_read_crop", lambda *_: "Ruby Ring\nItem Level: 50\n+15%")
+    assert not evidence.tooltip_matches(_CROP, item)
+
+
+def test_cyrillic_tooltip_with_numeric_range_decimal_and_abbreviations(monkeypatch):
+    item = parse_item("""Класс: Посохи
+Редкость: Редкий
+Северный ветер
+Посох
+--------
+Физический урон: 10-23
+Атак в секунду: 1,45
+Гнёзда: S S
+Требуется: Уровень 18, 17 Сила, 9 Инт
+Уровень предмета: 42""")
+    visible = """СЕВЕРНЫЙ ВЕТЕР Посох
+Физический урон: 10 – 23
+Атак в секунду: 1.45
+Требуется: Ур. 18, 17 Сил., 9 Интеллект
+Уровень предмета: 42"""
+    monkeypatch.setattr(evidence, "_read_crop", lambda _, russian: visible if russian else "")
+    assert evidence.tooltip_matches(_CROP, item)
+    visible = visible.replace("1.45", "145")
+    assert not evidence.tooltip_matches(_CROP, item)
+
+
+@pytest.mark.parametrize("pixels", [
+    None, np.zeros((20, 20), np.uint8), np.zeros((20, 20, 4), np.uint8),
+    np.zeros((20, 20, 3)), np.zeros((0, 1, 3), np.uint8), np.zeros((1537, 1, 3), np.uint8),
+])
+def test_rejects_invalid_rgb_before_starting_ocr(monkeypatch, pixels):
+    monkeypatch.setattr(evidence, "_command", lambda: pytest.fail("unexpected process"))
+    assert not evidence.tooltip_matches(pixels, parse_item(_BOOTS))
+
+
+def test_only_selected_noncontiguous_crop_goes_to_worker(monkeypatch):
+    frame = np.full((120, 280, 3), 255, np.uint8)
+    crop = frame[20:80, 15:95]
+    crop[:] = (80, 120, 20)
+    # A real pipe round-trip, without PowerShell or the Windows OCR language pack.
+    program = """
+import struct, sys
+data = sys.stdin.buffer.read()
+if data == struct.pack('<HHB', 80, 60, 0) + bytes([135]) * (80 * 60):
+    sys.stdout.buffer.write(b'Ruby Ring\\nRequires: Level 32')
+"""
+    monkeypatch.setattr(evidence, "_command", lambda: [sys.executable, "-I", "-c", program])
+    item = parse_item("Class: Rings\nRarity: Normal\nRuby Ring\n--------\nRequires: Level 32")
+    assert evidence.tooltip_matches(crop, item)
+    assert np.all(crop == (80, 120, 20))
+
+
+@pytest.mark.parametrize("program", [
+    "import sys; sys.stdin.buffer.read(); sys.stdout.buffer.write(b'\\xff')",
+    "import sys; sys.stdin.buffer.read(); print('Ruby Ring\\nRequires: Level 32'); sys.exit(1)",
+    "import time; time.sleep(10)",  # Never drains the input pipe.
+])
+def test_malformed_failed_or_stalled_worker_cannot_confirm(monkeypatch, program):
+    monkeypatch.setattr(evidence, "_command", lambda: [sys.executable, "-I", "-c", program])
+    monkeypatch.setattr(evidence, "_TIMEOUT", 0.25)
+    item = parse_item("Class: Rings\nRarity: Normal\nRuby Ring\n--------\nRequires: Level 32")
+    assert not evidence.tooltip_matches(np.zeros((700, 700, 3), np.uint8), item)

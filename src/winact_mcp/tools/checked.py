@@ -16,7 +16,7 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
-from winact_mcp.core.scan import ScanPoint, scan_point, validate_scan
+from winact_mcp.core.scan import ScanPoint, park_cursor, scan_point, validate_scan
 from winact_mcp.schemas import ImagePayload, ImageToolResultEnvelope, ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FRAME_TTL, FrameRefusal, FrameStore, Rectangle
@@ -186,7 +186,7 @@ class _Checked:
 
     async def _scan(self, tool: str, frame_id: str, token: str, points: list[ScanPoint],
                     guard: Rectangle, timeout: int, delay: int, columns: int, images: bool,
-                    allow_ownerless: bool = False) -> ImageToolResultEnvelope:
+                    allow_ownerless: bool = False, start_index: int = 0) -> ImageToolResultEnvelope:
         scan: Scan | None = None
         error = None
         sheet = None
@@ -197,7 +197,9 @@ class _Checked:
                 self._authorize(tool, token)
                 self.scans.require_idle()
                 frame = self.frames.consume(frame_id, continuation=False)
-                validate_scan(frame, points, guard, delay, columns)
+                validate_scan(frame, points, guard, delay, columns,
+                              limit=576 if tool == "inspect_many" else 20, start_index=start_index)
+                page = points[start_index:start_index + 20]
                 if not 0 <= timeout <= 5000:
                     raise FrameRefusal("invalid_timeout")
                 parse = None
@@ -209,9 +211,10 @@ class _Checked:
                     parse = poe2.parse_item
                 data["operation_id"] = frame_id
                 scan = self.scans.begin(frame_id, token, tool, len(points))
+                scan.start_index = start_index
                 op = CheckedAction(self.context, self.target, frame, token, timeout, data)
 
-            for index, point in enumerate(points):
+            for index, point in enumerate(page):
                 # No thread-affine capture backend or held input crosses a worker boundary.
                 if index:
                     await asyncio.sleep(0.01)
@@ -225,9 +228,16 @@ class _Checked:
                     op.frame.check_age()
                     scan_point(op, scan, point, guard, parse=parse, images=images, delay=delay,
                                allow_ownerless=allow_ownerless, retain_properties=self.compact)
-            data["effect_verified"] = all(row["status"] == "ok" and row.get("image_status", "ok") == "ok"
-                                          for row in scan.rows)
-            data["last_confirmed_step"] = "scan_completed"
+            more = start_index + len(page) < len(points)
+            if more:
+                with self.lease.operation():
+                    self._authorize(tool, token)
+                    if scan.cancelled:
+                        raise FrameRefusal("cancelled")
+                    park_cursor(op, guard)
+            data["effect_verified"] = all(row["status"] in {"ok", "tooltip_confirmed"}
+                                          and row.get("image_status", "ok") == "ok" for row in scan.rows)
+            data["last_confirmed_step"] = "page_completed" if more else "scan_completed"
         except asyncio.CancelledError:
             error = "cancelled"
             raise
@@ -250,16 +260,17 @@ class _Checked:
         if scan and scan.rows and (images or scan.images):
             from winact_mcp.core.tooltip import contact_sheet
 
-            sheet = contact_sheet([(p.id, scan.images.get(f"image:{p.id}")) for p in points], columns)
+            sheet = contact_sheet([(p.id, scan.images.get(f"image:{p.id}")) for p in page], columns)
         return _image(tool, data, sheet, error)
 
     async def inspect_many(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                            control_lease_token: str, timeout_ms: StrictInt = 800,
                            capture_tooltips: StrictBool = False, delay_ms: StrictInt = 250,
-                           columns: StrictInt = 3, allow_ownerless: StrictBool = True) -> ImageToolResultEnvelope:
+                           columns: StrictInt = 3, allow_ownerless: StrictBool = True,
+                           start_index: StrictInt = 0) -> ImageToolResultEnvelope:
         return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
                                 timeout_ms, delay_ms, columns, capture_tooltips,
-                                self._poe2_allow_ownerless and allow_ownerless)
+                                self._poe2_allow_ownerless and allow_ownerless, start_index)
 
     async def hover_scan(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                          control_lease_token: str, timeout_ms: StrictInt = 1500,
@@ -350,11 +361,11 @@ class _Checked:
     def move_verified(self, frame_id: str, mode: Literal["drag", "pick", "place"],
                       source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
                       guard: Rectangle, control_lease_token: str,
-                      timeout_ms: StrictInt = 1000) -> ImageToolResultEnvelope:
+                      timeout_ms: StrictInt = 1000, cursor_probe: Rectangle | None = None) -> ImageToolResultEnvelope:
         def move(op: CheckedAction) -> None:
             from winact_mcp.extensions.inventory import transfer
 
-            transfer(op, self.frames, mode, source, destination, empty_reference, guard)
+            transfer(op, self.frames, mode, source, destination, empty_reference, guard, cursor_probe)
 
         return self._run(
             "move_verified", frame_id, control_lease_token, timeout_ms, move,

@@ -18,6 +18,7 @@ class Scan:
     owner: bytes
     tool: str
     total: int
+    start_index: int = 0
     rows: list[dict[str, Any]] = field(default_factory=list)
     texts: dict[str, str] = field(default_factory=dict)
     images: dict[str, Any] = field(default_factory=dict)
@@ -28,8 +29,10 @@ class Scan:
     details: dict[str, Any] | None = None
 
     def progress(self) -> dict[str, Any]:
+        index = self.start_index + len(self.rows)
         return {"frame_id": self.frame_id, "tool": self.tool, "requested": self.total,
-                "processed": len(self.rows), "next_index": len(self.rows) if len(self.rows) < self.total else None}
+                "start_index": self.start_index, "processed": len(self.rows),
+                "next_index": index if index < self.total else None}
 
     def keep_image(self, key: str, crop: Any) -> bool:
         if self.image_bytes + crop.nbytes > 16 * 1024 * 1024:

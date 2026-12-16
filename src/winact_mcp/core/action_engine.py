@@ -530,7 +530,7 @@ class VerifiedActionEngine:
             # A checked delivery may refuse the frame before sending anything,
             # or after a pointer move. This is not a failed input backend.
             status = "TARGET_MISMATCH" if str(exc) in {
-                "guard_changed", "target_mismatch", "cursor_moved",
+                "guard_changed", "target_mismatch", "cursor_moved", "item_position_changed",
                 "window_or_display_changed", "stale_frame",
             } else "UNVERIFIED"
             evidence = {**_failed_action_evidence(evidence), "error": str(exc)}

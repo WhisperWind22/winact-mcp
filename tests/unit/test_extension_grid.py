@@ -1,6 +1,6 @@
 import pytest
 
-from winact_mcp.extensions.grid import Cell, Footprint, Grid, Request, plan_inventory
+from winact_mcp.extensions.grid import Cell, Footprint, Grid, Request, SortItem, plan_inventory
 from winact_mcp.extensions.grid_vision import scan_grid
 from winact_mcp.state.frames import Rectangle
 
@@ -70,3 +70,135 @@ def test_conflicting_evidence_returns_no_partial_plan_or_id(evidence, error):
     result = plan_inventory(GRID, [item], **evidence)
     assert result.error == error
     assert not result.data and "private-item" not in result.text
+
+
+def _item(name, x, y=1, width=1, height=1):
+    return Footprint(id=name, column=x, row=y, width=width, height=height)
+
+
+def _metadata(items):
+    return [SortItem(id=p.id, item_class=p.id, required_level=None) for p in items]
+
+
+def _replay(result, items, empty):
+    """Replay complete rectangles without allowing swaps, pickup overlap or unknowns."""
+    assert not result.error
+    plan = result.data["sort"]
+    free = {(c.column, c.row) for c in empty}
+    actual = {p.id: p.model_dump() for p in items}
+
+    def cells(target):
+        return {(target["column"] + dx, target["row"] + dy)
+                for dx in range(target["width"]) for dy in range(target["height"])}
+
+    for move in plan["moves"]:
+        source, dest = move["source"], move["destination"]
+        assert actual[move["id"]].items() <= source.items()
+        assert (dest["id"], dest["width"], dest["height"]) == (
+            move["id"], source["width"], source["height"],
+        )
+        assert cells(dest) <= free
+        free.difference_update(cells(dest))
+        free.update(cells(source))
+        actual[move["id"]] = dest
+    assert len(plan["targets"]) == len(actual)
+    assert [row["id"] for row in plan["targets"]] == [
+        p["id"] for p in sorted(actual.values(), key=lambda p: (p["row"], p["column"]))
+    ]
+    for target in plan["targets"]:
+        assert actual[target["id"]].items() <= target.items()
+    return plan
+
+
+def test_sort_by_class_then_required_level_null_last_and_scans_stay_in_original_order():
+    items = [_item("boots", 4), _item("ring", 1), _item("unknown", 2), _item("belt", 3)]
+    evidence = [
+        SortItem(id="unknown", item_class="Armour", required_level=None),
+        SortItem(id="belt", item_class="armour", required_level=21),
+        SortItem(id="boots", item_class="ARMOUR", required_level=3),
+        SortItem(id="ring", item_class="Rings", required_level=1),
+    ]
+    empty = [Cell(column=5, row=1)]
+    result = plan_inventory(GRID, items, empty, sort_items=evidence)
+    plan = _replay(result, items, empty)
+    assert [p["id"] for p in result.data["scan_targets"]] == ["ring", "unknown", "belt", "boots"]
+    assert [p["id"] for p in plan["targets"]] == ["boots", "belt", "unknown", "ring"]
+
+
+@pytest.mark.parametrize("size", [12, 24])
+def test_sort_can_leave_gaps_to_move_only_one_large_item(size):
+    grid = Grid(size=size, left=0, top=0, width=240, height=240)
+    items = [_item("z", 1, width=2, height=3), _item("a", 3), _item("b", 4)]
+    empty = [Cell(column=x, row=y) for x in (size - 1, size) for y in (1, 2, 3)]
+    result = plan_inventory(grid, items, empty, sort_items=_metadata(items))
+    plan = _replay(result, items, empty)
+    assert plan["move_count"] == plan["moved_items"] == 1
+    assert plan["moves"][0]["id"] == "z"
+    assert plan["moves"][0]["destination"]["column"] == size - 1
+    assert not plan["moves"][0]["temporary"]
+
+
+def test_sort_cycle_uses_confirmed_scratch_space_and_leaves_matching_tie_untouched():
+    items = [_item("b", 1), _item("a1", 2), _item("a2", 3), _item("c", 4), _item("d", 5)]
+    evidence = [SortItem(id=p.id, item_class=p.id[0], required_level=0) for p in items]
+    empty = [Cell(column=12, row=12)]
+    plan = _replay(plan_inventory(GRID, items, empty, sort_items=evidence), items, empty)
+    assert [p["id"] for p in plan["targets"]] == ["a2", "a1", "b", "c", "d"]
+    assert plan["move_count"] == 3 and plan["moved_items"] == 2
+    assert [m["temporary"] for m in plan["moves"]] == [True, False, False]
+    assert plan["moves"][0]["destination"]["row"] == 12
+
+
+def test_sort_stages_partially_overlapping_large_item_before_small_blocker():
+    items = [_item("b", 1, width=2), _item("a", 3), _item("c", 4), _item("d", 5), _item("e", 6)]
+    empty = [Cell(column=x, row=12) for x in (1, 2)]
+    plan = _replay(plan_inventory(GRID, items, empty, sort_items=_metadata(items)), items, empty)
+    assert [m["id"] for m in plan["moves"]] == ["b", "a", "b"]
+    assert plan["moves"][0]["temporary"]
+    assert plan["moves"][-1]["destination"]["column"] == 2
+
+
+def test_sort_keeps_already_sorted_mixed_shapes_and_gaps_without_free_cells():
+    items = [_item("b", 1, 9, 2, 3), _item("a", 3, 2)]
+    result = plan_inventory(GRID, items, sort_items=_metadata(items))
+    plan = _replay(result, items, [])
+    assert plan["moves"] == [] and plan["targets"] == result.data["scan_targets"]
+
+
+@pytest.mark.parametrize(("items", "empty", "reason"), [
+    ([_item("b", 1), _item("a", 2)], [], "no_confirmed_buffer"),
+    ([_item("b", 1), _item("a", 2, height=2)], [], "no_confirmed_sort_layout"),
+    # E can move to 9, but the remaining cycle needs a two-cell buffer.
+    ([_item("b", 1, width=2), _item("a", 3, width=2), _item("c", 5, width=2),
+      _item("e", 7), _item("d", 8)], [Cell(column=9, row=1)], "no_confirmed_buffer"),
+    ([_item("b", 1, width=2), _item("a", 3, width=2), _item("c", 5, width=2)],
+     [Cell(column=12, row=11), Cell(column=12, row=12)], "no_confirmed_buffer"),
+])
+def test_sort_cannot_rotate_use_unknown_space_or_return_partial_steps(items, empty, reason):
+    result = plan_inventory(GRID, items, empty, sort_items=_metadata(items))
+    assert result.error == reason
+    assert not result.data
+
+
+@pytest.mark.parametrize(("evidence", "requests", "reason"), [
+    ([], None, "sort_metadata_mismatch"),
+    ([_item("other", 1)], None, "sort_metadata_mismatch"),
+    ([_item("private", 1)] * 2, None, "duplicate_id"),
+    ([_item("private", 1)], [Request(id="new", width=1, height=1)], "sort_with_requests"),
+])
+def test_sort_requires_one_to_one_evidence_and_no_new_requests(evidence, requests, reason):
+    result = plan_inventory(GRID, [_item("private", 1)], requests=requests, sort_items=_metadata(evidence))
+    assert result.error == reason
+    assert not result.data and "private" not in result.text
+
+
+@pytest.mark.parametrize("entry", [
+    {"item_class": " ", "required_level": None},
+    {"item_class": "Ring", "required_level": -1},
+    {"item_class": "Ring", "required_level": True},
+    {"item_class": "Ring", "item_level": 42},
+])
+def test_sort_rejects_invalid_or_missing_required_level_or_class(entry):
+    result = plan_inventory(GRID, [_item("x", 1)], sort_items=[{"id": "x", **entry}])
+    assert result.error == "invalid_inventory_input"
+    assert not result.data

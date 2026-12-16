@@ -6990,7 +6990,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "rgb": {
               "anyOf": [
@@ -7168,7 +7168,7 @@
         }
       },
       {
-        "description": "Hover and send Ctrl+C once, replacing the clipboard. Read item and check owner_verified. A fresh copy with no owner is untrusted. Strict mode requires a matching PID or returns visual evidence only.",
+        "description": "Hover and overwrite clipboard via Ctrl+C. A matching tooltip can trigger a second copy. tooltip_confirmed is not PID verification; check owner_verified. Strict mode requires PID for text.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7224,7 +7224,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "timeout_ms": {
               "default": 800,
@@ -7375,7 +7375,7 @@
         }
       },
       {
-        "description": "Move one visual footprint to a matching empty slot. Drag once, or pick and explicitly confirm place with the returned continuation after checking the cursor. Requires matching pixels, not just occupancy. Never retry an uncertain move.",
+        "description": "Drag once or pick then confirm place with the continuation. Supply cursor_probe for visual held-item checks. Check both slots and cursor_verified. Never retry an uncertain move.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7418,6 +7418,18 @@
               "title": "Control Lease Token",
               "type": "string"
             },
+            "cursor_probe": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Separate empty footprint for visual cursor checks. Use the same probe for pick and place."
+            },
             "destination": {
               "$ref": "#/$defs/Rectangle",
               "description": "Same-size, non-overlapping frame-relative destination footprint."
@@ -7433,7 +7445,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "mode": {
               "description": "drag sends a single drag; pick stops before placement. Only call place after independently confirming the held item.",
@@ -7927,7 +7939,7 @@
         }
       },
       {
-        "description": "Plan scan centers and placements on a confirmed grid without input. Only explicitly empty cells are available. Inspect unplaced requests.",
+        "description": "Plan placements or sort known footprints by class and required level with sort_items. Offline only; unknown cells are unavailable.",
         "inputSchema": {
           "$defs": {
             "Cell": {
@@ -8078,6 +8090,44 @@
               ],
               "title": "Request",
               "type": "object"
+            },
+            "SortItem": {
+              "additionalProperties": false,
+              "description": "Sort evidence for one confirmed instance, not an item-level estimate.",
+              "properties": {
+                "id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^\\S+$",
+                  "title": "Id",
+                  "type": "string"
+                },
+                "item_class": {
+                  "maxLength": 512,
+                  "pattern": "\\S",
+                  "title": "Item Class",
+                  "type": "string"
+                },
+                "required_level": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Required Level"
+                }
+              },
+              "required": [
+                "id",
+                "item_class",
+                "required_level"
+              ],
+              "title": "SortItem",
+              "type": "object"
             }
           },
           "properties": {
@@ -8135,6 +8185,23 @@
               "default": null,
               "description": "New unique IDs and cell dimensions in placement order. No rotation or backtracking.",
               "title": "Requests"
+            },
+            "sort_items": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/SortItem"
+                  },
+                  "maxItems": 576,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Instead of requests: one id, item_class and required_level (integer or null) per footprint.",
+              "title": "Sort Items"
             }
           },
           "required": [
@@ -8933,7 +9000,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "points": {
               "description": "1–20 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
@@ -9386,7 +9453,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "landmarks": {
               "description": "Two distinct textured, non-overlapping frame rectangles, each 3–128 pixels per side and outside the guard.",
@@ -9551,7 +9618,7 @@
         }
       },
       {
-        "description": "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Check item, owner_verified, status, image_status and next_index. Only PID-verified copies yield text_ref. Direct calls only.",
+        "description": "Inspect up to 20 of 1–576 points per frame. Resume with start_index=next_index. Ctrl+C overwrites clipboard up to twice per item. tooltip_confirmed is not PID verification. Direct only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -9652,15 +9719,21 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "points": {
-              "description": "1–20 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
+              "description": "1–576 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
               "items": {
                 "$ref": "#/$defs/ScanPoint"
               },
               "title": "Points",
               "type": "array"
+            },
+            "start_index": {
+              "default": 0,
+              "description": "Zero-based index in the full list. Use next_index with a fresh matching observation after saving this page.",
+              "title": "Start Index",
+              "type": "integer"
             },
             "timeout_ms": {
               "default": 800,
@@ -26923,7 +26996,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "options": {
               "description": "See tool_help(name).",
@@ -27027,7 +27100,7 @@
         }
       },
       {
-        "description": "Hover and send Ctrl+C once, replacing the clipboard. Read item and check owner_verified. A fresh copy with no owner is untrusted. Strict mode requires a matching PID or returns visual evidence only.",
+        "description": "Hover and overwrite clipboard via Ctrl+C. A matching tooltip can trigger a second copy. tooltip_confirmed is not PID verification; check owner_verified. Strict mode requires PID for text.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -27071,7 +27144,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "options": {
               "description": "See tool_help(name).",
@@ -27149,7 +27222,7 @@
         }
       },
       {
-        "description": "Move one visual footprint to a matching empty slot. Drag once, or pick and explicitly confirm place with the returned continuation after checking the cursor. Requires matching pixels, not just occupancy. Never retry an uncertain move.",
+        "description": "Drag once or pick then confirm place with the continuation. Supply cursor_probe for visual held-item checks. Check both slots and cursor_verified. Never retry an uncertain move.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -27187,6 +27260,18 @@
               "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "type": "string"
             },
+            "cursor_probe": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Separate empty footprint for visual cursor checks. Use the same probe for pick and place."
+            },
             "destination": {
               "$ref": "#/$defs/Rectangle",
               "description": "Same-size, non-overlapping frame-relative destination footprint."
@@ -27201,7 +27286,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "mode": {
               "description": "drag sends a single drag; pick stops before placement. Only call place after independently confirming the held item.",
@@ -27538,7 +27623,7 @@
         }
       },
       {
-        "description": "Plan scan centers and placements on a confirmed grid without input. Only explicitly empty cells are available. Inspect unplaced requests.",
+        "description": "Plan placements or sort known footprints by class and required level with sort_items. Offline only; unknown cells are unavailable.",
         "inputSchema": {
           "$defs": {
             "Cell": {
@@ -27670,6 +27755,40 @@
                 "height"
               ],
               "type": "object"
+            },
+            "SortItem": {
+              "additionalProperties": false,
+              "description": "Sort evidence for one confirmed instance, not an item-level estimate.",
+              "properties": {
+                "id": {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "pattern": "^\\S+$",
+                  "type": "string"
+                },
+                "item_class": {
+                  "maxLength": 512,
+                  "pattern": "\\S",
+                  "type": "string"
+                },
+                "required_level": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "item_class",
+                "required_level"
+              ],
+              "type": "object"
             }
           },
           "additionalProperties": false,
@@ -27725,6 +27844,22 @@
               ],
               "default": null,
               "description": "New unique IDs and cell dimensions in placement order. No rotation or backtracking."
+            },
+            "sort_items": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/SortItem"
+                  },
+                  "maxItems": 576,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Instead of requests: one id, item_class and required_level (integer or null) per footprint."
             }
           },
           "required": [
@@ -28452,7 +28587,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "options": {
               "description": "See tool_help(name).",
@@ -28749,7 +28884,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "landmarks": {
               "description": "Two distinct textured, non-overlapping frame rectangles, each 3–128 pixels per side and outside the guard.",
@@ -28841,7 +28976,7 @@
         }
       },
       {
-        "description": "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Check item, owner_verified, status, image_status and next_index. Only PID-verified copies yield text_ref. Direct calls only.",
+        "description": "Inspect up to 20 of 1–576 points per frame. Resume with start_index=next_index. Ctrl+C overwrites clipboard up to twice per item. tooltip_confirmed is not PID verification. Direct only.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -28908,18 +29043,23 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle covering a stable panel or selected tab; its pixels must still match."
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
             "options": {
               "description": "See tool_help(name).",
               "type": "object"
             },
             "points": {
-              "description": "1–20 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
+              "description": "1–576 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
               "items": {
                 "$ref": "#/$defs/ScanPoint"
               },
               "type": "array"
+            },
+            "start_index": {
+              "default": 0,
+              "description": "Zero-based index in the full list. Use next_index with a fresh matching observation after saving this page.",
+              "type": "integer"
             }
           },
           "required": [

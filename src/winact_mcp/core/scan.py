@@ -29,8 +29,9 @@ class ScanPoint(BaseModel):
         return self.x, self.y
 
 
-def validate_scan(frame: Frame, points: list[ScanPoint], guard: Rectangle, delay: int, columns: int) -> None:
-    if not 1 <= len(points) <= 20 or len({p.id for p in points}) != len(points):
+def validate_scan(frame: Frame, points: list[ScanPoint], guard: Rectangle, delay: int, columns: int,
+                  *, limit: int, start_index: int) -> None:
+    if not 0 <= start_index < len(points) <= limit or len({p.id for p in points}) != len(points):
         raise FrameRefusal("invalid_scan_points")
     if not 0 <= delay <= 1500 or not 1 <= columns <= 5:
         raise FrameRefusal("invalid_scan_options")
@@ -74,26 +75,84 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle, baseline: 
     return None
 
 
+_LOCAL_FAILURES = {
+    "clipboard_not_updated": "no_update",
+    "clipboard_busy": "clipboard_busy",
+    "clipboard_text_unavailable": "clipboard_text_unavailable",
+    "clipboard_sequence_changed": "clipboard_sequence_changed",
+}
+
+
+def corroborate(op: CheckedAction, point: Point, guard: Rectangle, text: str,
+                item: dict[str, Any], hovered: Any, image: tuple[Rectangle, Any] | None) -> str:
+    if image is None:
+        return "tooltip_unavailable"
+    from winact_mcp.core.item_evidence import tooltip_matches
+
+    bounds, crop = image
+    if not tooltip_matches(crop, item):
+        return "tooltip_unconfirmed"
+    frame = op.frame
+    patch = frame.patch(*point)
+
+    def stable() -> bool:
+        pixels = _sample(op, point, guard)
+        return same_pixels(patch.crop(pixels), hovered) and same_pixels(bounds.crop(pixels), crop)
+
+    if not stable():
+        return "item_position_changed"
+    op.frame = replace(frame, cursor=frame.screen(point))
+    try:
+        repeated, _ = copy_at(op, point, guard, allow_ownerless=True, expected_hover=hovered)
+    except FrameRefusal as exc:
+        code = str(exc)
+        if code in _LOCAL_FAILURES or code == "clipboard_owner_unavailable":
+            return code
+        raise
+    if repeated.text != text:
+        return "copy_mismatch"
+    return "tooltip_confirmed" if stable() else "item_position_changed"
+
+
+def park_cursor(op: CheckedAction, guard: Rectangle) -> None:
+    # The guard is itself a validated target. No key or click is sent while
+    # the next item's patch is occluded. Never adopt the overlay as baseline.
+    op.execute(guard.center, (guard,), hover=True)
+    op.frame = replace(op.frame, cursor=op.frame.screen(guard.center))
+    inputs.sleep(op.context, 0.12)
+
+
 def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                parse: Callable[[str], dict[str, Any]] | None, images: bool, delay: int,
                allow_ownerless: bool = False, retain_properties: bool = False) -> None:
     row: dict[str, Any] = p.model_dump()
     frame = op.frame
-    # After point one the previous tooltip may still be visible. Never compare
-    # its replacement to the initial frame and mistake a stale card for a new one.
-    baseline = op.target.capture(frame.region) if scan.rows else frame.pixels
+    baseline = frame.pixels
+    if scan.rows:
+        patch = frame.patch(*p.point)
+        baseline = op.target.capture(frame.region)
+        if not same_pixels(patch.crop(baseline), patch.crop(frame.pixels)):
+            park_cursor(op, guard)
+            frame = op.frame
+            baseline = _sample(op, guard.center, guard)
+            for _ in range(min(op.timeout // 50, 8)):
+                if same_pixels(patch.crop(baseline), patch.crop(frame.pixels)):
+                    break
+                inputs.sleep(op.context, 0.05)
+                baseline = _sample(op, guard.center, guard)
+            # execute() still validates both regions immediately before input.
     update = None
     if parse is None:
         op.execute(p.point, (guard, frame.patch(*p.point)), hover=True)
     else:
         try:
-            update = copy_at(op, p.point, guard, allow_ownerless=allow_ownerless)
+            update, hovered = copy_at(op, p.point, guard, allow_ownerless=allow_ownerless)
         except FrameRefusal as exc:
             if str(exc) == "clipboard_owner_unavailable":
                 row["status"] = "clipboard_owner_unavailable"
                 images = True
-            elif str(exc) == "clipboard_not_updated":
-                row["status"] = "no_update"
+            elif str(exc) in _LOCAL_FAILURES:
+                row["status"] = _LOCAL_FAILURES[str(exc)]
             else:
                 raise
         if update is not None:
@@ -110,11 +169,19 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle, *,
                 else:
                     row.update(status="owner_unverified", owner_verified=False, item=item)
     image = None
-    if images:
+    candidate = row.get("status") == "owner_unverified"
+    if images or (candidate and op.timeout > delay):
         image = sample_tooltip(op, p.point, guard, baseline, delay)
+    if candidate:
+        assert update is not None
+        confirmation = corroborate(op, p.point, guard, update.text, row["item"], hovered, image)
+        row["confirmation"] = confirmation
+        if confirmation == "tooltip_confirmed":
+            row["status"] = confirmation
+    if images:
         row["image_status"] = "unverified"
     # Commit only a fully validated point. Never keep a full capture or invalid text.
-    if image is not None:
+    if images and image is not None:
         bounds, crop = image
         if scan.keep_image(f"image:{p.id}", crop):
             row.update(image_status="ok", image_ref=f"image:{p.id}", bounds=bounds.model_dump())

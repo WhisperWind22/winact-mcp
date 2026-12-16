@@ -218,7 +218,7 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_owner
     if not matches_process(op.frame.window.process):
         raise FrameRefusal("unsupported_process")
     try:
-        update = copy_at(op, point, guard, allow_ownerless=allow_ownerless)
+        update, hovered = copy_at(op, point, guard, allow_ownerless=allow_ownerless)
     except FrameRefusal as exc:
         if str(exc) != "clipboard_owner_unavailable" or not op.context.check_policy("screenshot", {}):
             raise
@@ -235,11 +235,21 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_owner
         item = parse_item(update.text)
     except ValueError:
         raise FrameRefusal("invalid_item_format") from None
-    op.data.update(item=item, fresh=True, owner_verified=update.owner_verified)
     if update.owner_verified:
         op.data.update(effect_verified=True, last_confirmed_step="verified")
     else:
-        op.data["text_status"] = "owner_unverified"
+        from winact_mcp.core.scan import corroborate, sample_tooltip
+
+        image = None
+        if op.timeout and op.context.check_policy("screenshot", {}):
+            image = sample_tooltip(op, point, guard, op.frame.pixels, 0)
+        confirmation = corroborate(op, point, guard, update.text, item, hovered, image)
+        confirmed = confirmation == "tooltip_confirmed"
+        op.data.update(confirmation=confirmation, effect_verified=confirmed,
+                       text_status=confirmation if confirmed else "owner_unverified")
+        if confirmed:
+            op.data["last_confirmed_step"] = confirmation
+    op.data.update(item=item, fresh=True, owner_verified=update.owner_verified)
 
 
 __all__ = ["inspect_at", "matches_process", "parse_item"]

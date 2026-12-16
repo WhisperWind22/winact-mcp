@@ -139,18 +139,18 @@ _BUILTINS = (
     BuiltinExtension(
         "inventory", includes=("checked",), policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("move_verified", "Move one visual footprint to a matching empty slot. Drag once, or pick and explicitly confirm place with the returned continuation after checking the cursor. Requires matching pixels, not just occupancy. Never retry an uncertain move.", 100008, image=True),
-            ExtensionTool("plan_inventory", "Plan scan centers and placements on a confirmed grid without input. Only explicitly empty cells are available. Inspect unplaced requests.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
+            ExtensionTool("move_verified", "Drag once or pick then confirm place with the continuation. Supply cursor_probe for visual held-item checks. Check both slots and cursor_verified. Never retry an uncertain move.", 100008, image=True),
+            ExtensionTool("plan_inventory", "Plan placements or sort known footprints by class and required level with sort_items. Offline only; unknown cells are unavailable.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
             ExtensionTool("grid_scan", "Read a 12x12 or 24x24 grid in an existing frame without consuming it. Only complete cell-aligned outlines yield scan points. Check unknown_cells.", 100020, "analysis", read_only=True),
         ),
     ),
     BuiltinExtension(
         "poe2", includes=("inventory",), policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("inspect_item", "Hover and send Ctrl+C once, replacing the clipboard. Read item and check owner_verified. A fresh copy with no owner is untrusted. Strict mode requires a matching PID or returns visual evidence only.", 100007, image=True),
+            ExtensionTool("inspect_item", "Hover and overwrite clipboard via Ctrl+C. A matching tooltip can trigger a second copy. tooltip_confirmed is not PID verification; check owner_verified. Strict mode requires PID for text.", 100007, image=True),
             ExtensionTool("compare_items", "Compare supplied PoE 2 item copies offline. Separate supported charge changes from stable differences. Equal properties alone cannot identify an instance.", 100013, "analysis", read_only=True, policy=_COMPARE_POLICY),
             ExtensionTool("compare_loadouts", "Compare supplied equipment, backpack, cursor and character observations offline. Inspect missing evidence and trade-offs; this never moves items.", 100014, "analysis", read_only=True, policy=_COMPARE_POLICY),
-            ExtensionTool("inspect_many", "Inspect 1–20 PoE 2 points. Each Ctrl+C replaces the clipboard. Check item, owner_verified, status, image_status and next_index. Only PID-verified copies yield text_ref. Direct calls only.", 100019, image=True),
+            ExtensionTool("inspect_many", "Inspect up to 20 of 1–576 points per frame. Resume with start_index=next_index. Ctrl+C overwrites clipboard up to twice per item. tooltip_confirmed is not PID verification. Direct only.", 100019, image=True),
         ),
     ),
 )

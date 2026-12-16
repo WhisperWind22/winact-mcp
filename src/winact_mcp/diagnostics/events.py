@@ -51,7 +51,7 @@ _ERROR_CODES = _ACTION_STATUSES | frozenset(value.lower() for value in _ACTION_S
     "invalid_hwnd", "hwnd_requires_coordinates",
     "uia_target_unavailable", "uia_unavailable", "uia_timeout", "unclassified_error",
     "verification_inconclusive",
-    "guard_changed", "cursor_moved", "stale_frame", "window_or_display_changed",
+    "guard_changed", "cursor_moved", "item_position_changed", "stale_frame", "window_or_display_changed",
     "capture_geometry_mismatch", "clipboard_owner_unavailable", "clipboard_owner_mismatch",
     "clipboard_not_updated", "clipboard_sequence_changed", "clipboard_sequence_unavailable",
     "clipboard_busy", "clipboard_read_failed", "clipboard_text_unavailable", "invalid_item_format",
