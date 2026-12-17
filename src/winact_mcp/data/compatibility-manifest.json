@@ -7081,7 +7081,7 @@
         }
       },
       {
-        "description": "Capture foreground window or crop. Single-use frame_id, 30s by default (max 120s); next observe replaces it. Use original pixels.",
+        "description": "Capture foreground window or crop. Up to four single-use IDs per window, 30s by default (max 120s). Use original pixels.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7375,9 +7375,27 @@
               "title": "Ctrl",
               "type": "boolean"
             },
+            "duration_ms": {
+              "default": 0,
+              "description": "Requested duration in milliseconds.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Duration Ms",
+              "type": "integer"
+            },
             "effect": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Frame-relative rectangle to check after clicking. Choose a small area that identifies the expected result."
+              "description": "Result rectangle relative to effect_space. Choose a small area that identifies the expected result."
+            },
+            "effect_space": {
+              "default": "frame",
+              "description": "frame uses image pixels. window uses the same foreground window's top left, even outside a crop.",
+              "enum": [
+                "frame",
+                "window"
+              ],
+              "title": "Effect Space",
+              "type": "string"
             },
             "frame_id": {
               "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
@@ -10586,7 +10604,7 @@
         }
       },
       {
-        "description": "Auto-calibrate a visible 12x12 or 24x24 grid from frame_id. Cell centers are geometry, not item evidence. Supply both reference and outline for footprint detection. No input.",
+        "description": "12x12 or 24x24 stash, or manual 12x5 inventory. Supply empty_reference and outline_rgb for occupancy. Pass changed_points to inspect_many.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -10634,7 +10652,7 @@
                 }
               ],
               "default": null,
-              "description": "For footprint detection only: one confirmed empty full cell in this frame. Requires outline_rgb."
+              "description": "One known-empty full cell. Returns an occupancy map; without outline_rgb, nonmatching cells are unknown."
             },
             "frame_id": {
               "description": "Current unused observation ID; this analysis does not consume it or send input.",
@@ -10679,6 +10697,32 @@
               "default": null,
               "description": "Omit for automatic visual calibration. Manual outer grid bounds require size."
             },
+            "rows": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Manual inventory only: use 5 with size 12 and region. Otherwise defaults to size.",
+              "title": "Rows"
+            },
+            "since_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Compare to a grid_scan snapshot_id with identical geometry; expires in 120 seconds. Does not validate item identity.",
+              "title": "Since Id"
+            },
             "size": {
               "anyOf": [
                 {
@@ -10691,6 +10735,12 @@
               "default": null,
               "description": "12 or 24. Omit to detect; when supplied without region, require this size.",
               "title": "Size"
+            },
+            "track_changes": {
+              "default": false,
+              "description": "Return a short-lived snapshot_id and changed_points usable by inspect_many.",
+              "title": "Track Changes",
+              "type": "boolean"
             }
           },
           "required": [
@@ -12460,7 +12510,7 @@
         }
       },
       {
-        "description": "1–12 UI steps in original frame coordinates. No combat, loops or replay. Check steps before continuing.",
+        "description": "1–12 UI steps. Set require_effect and per-step effect to verify application results. Delivery alone is not confirmation. No combat or replay.",
         "inputSchema": {
           "$defs": {
             "Click": {
@@ -12486,6 +12536,13 @@
                   "title": "Ctrl",
                   "type": "boolean"
                 },
+                "duration_ms": {
+                  "default": 0,
+                  "maximum": 5000,
+                  "minimum": 0,
+                  "title": "Duration Ms",
+                  "type": "integer"
+                },
                 "effect": {
                   "anyOf": [
                     {
@@ -12497,10 +12554,33 @@
                   ],
                   "default": null
                 },
+                "effect_space": {
+                  "default": "frame",
+                  "enum": [
+                    "frame",
+                    "window"
+                  ],
+                  "title": "Effect Space",
+                  "type": "string"
+                },
                 "shift": {
                   "default": false,
                   "title": "Shift",
                   "type": "boolean"
+                },
+                "timeout_ms": {
+                  "anyOf": [
+                    {
+                      "maximum": 5000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Timeout Ms"
                 },
                 "type": {
                   "const": "click",
@@ -12544,11 +12624,45 @@
                   "title": "Duration Ms",
                   "type": "integer"
                 },
+                "effect": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "effect_space": {
+                  "default": "frame",
+                  "enum": [
+                    "frame",
+                    "window"
+                  ],
+                  "title": "Effect Space",
+                  "type": "string"
+                },
                 "end": {
                   "$ref": "#/$defs/Position"
                 },
                 "start": {
                   "$ref": "#/$defs/Position"
+                },
+                "timeout_ms": {
+                  "anyOf": [
+                    {
+                      "maximum": 5000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Timeout Ms"
                 },
                 "type": {
                   "const": "drag",
@@ -12574,6 +12688,26 @@
                   "title": "Duration Ms",
                   "type": "integer"
                 },
+                "effect": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "effect_space": {
+                  "default": "frame",
+                  "enum": [
+                    "frame",
+                    "window"
+                  ],
+                  "title": "Effect Space",
+                  "type": "string"
+                },
                 "key": {
                   "title": "Key",
                   "type": "string"
@@ -12585,6 +12719,20 @@
                   "maxItems": 3,
                   "title": "Modifiers",
                   "type": "array"
+                },
+                "timeout_ms": {
+                  "anyOf": [
+                    {
+                      "maximum": 5000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Timeout Ms"
                 },
                 "type": {
                   "const": "keypress",
@@ -12669,6 +12817,26 @@
                   "title": "Direction",
                   "type": "string"
                 },
+                "effect": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "effect_space": {
+                  "default": "frame",
+                  "enum": [
+                    "frame",
+                    "window"
+                  ],
+                  "title": "Effect Space",
+                  "type": "string"
+                },
                 "interval_ms": {
                   "default": 60,
                   "maximum": 1000,
@@ -12687,6 +12855,20 @@
                   "minimum": 1,
                   "title": "Steps",
                   "type": "integer"
+                },
+                "timeout_ms": {
+                  "anyOf": [
+                    {
+                      "maximum": 5000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Timeout Ms"
                 },
                 "type": {
                   "const": "scroll",
@@ -12719,6 +12901,26 @@
                   "title": "Clear First",
                   "type": "boolean"
                 },
+                "effect": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "effect_space": {
+                  "default": "frame",
+                  "enum": [
+                    "frame",
+                    "window"
+                  ],
+                  "title": "Effect Space",
+                  "type": "string"
+                },
                 "force": {
                   "default": false,
                   "title": "Force",
@@ -12738,6 +12940,20 @@
                   "minLength": 1,
                   "title": "Text",
                   "type": "string"
+                },
+                "timeout_ms": {
+                  "anyOf": [
+                    {
+                      "maximum": 5000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Timeout Ms"
                 },
                 "type": {
                   "const": "type_text",
@@ -12873,6 +13089,12 @@
               "title": "Jpeg Quality",
               "type": "integer"
             },
+            "require_effect": {
+              "default": false,
+              "description": "Require effect on every input step before starting. Stop on the first unverified step, even with stop_on_error=false.",
+              "title": "Require Effect",
+              "type": "boolean"
+            },
             "return_frame": {
               "default": false,
               "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
@@ -12881,7 +13103,7 @@
             },
             "stop_on_error": {
               "default": true,
-              "description": "False may continue past an unmet visual effect, never a target change or uncertain delivery.",
+              "description": "False may continue past an unmet visual effect unless require_effect is set. Never ignores target loss.",
               "title": "Stop On Error",
               "type": "boolean"
             },
@@ -30731,7 +30953,7 @@
         }
       },
       {
-        "description": "Capture foreground window or crop. Single-use frame_id, 30s by default (max 120s); next observe replaces it. Use original pixels.",
+        "description": "Capture foreground window or crop. Up to four single-use IDs per window, 30s by default (max 120s). Use original pixels.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -30899,8 +31121,21 @@
               "default": false,
               "type": "boolean"
             },
+            "duration_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
             "effect": {
               "$ref": "#/$defs/Rectangle"
+            },
+            "effect_space": {
+              "default": "frame",
+              "enum": [
+                "frame",
+                "window"
+              ]
             },
             "frame_id": {
               "type": "string"
@@ -33125,7 +33360,7 @@
         }
       },
       {
-        "description": "Auto-calibrate a visible 12x12 or 24x24 grid from frame_id. Cell centers are geometry, not item evidence. Supply both reference and outline for footprint detection. No input.",
+        "description": "12x12 or 24x24 stash, or manual 12x5 inventory. Supply empty_reference and outline_rgb for occupancy. Pass changed_points to inspect_many.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -33205,6 +33440,26 @@
                 }
               ]
             },
+            "rows": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "since_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "size": {
               "anyOf": [
                 {
@@ -33214,6 +33469,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "track_changes": {
+              "default": false,
+              "type": "boolean"
             }
           },
           "required": [
@@ -34431,7 +34690,7 @@
         }
       },
       {
-        "description": "1–12 UI steps in original frame coordinates. No combat, loops or replay. Check steps before continuing.",
+        "description": "1–12 UI steps. Set require_effect and per-step effect to verify application results. Delivery alone is not confirmation. No combat or replay.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -34465,6 +34724,10 @@
             },
             "options": {
               "type": "object"
+            },
+            "require_effect": {
+              "default": false,
+              "type": "boolean"
             },
             "return_frame": {
               "default": false,

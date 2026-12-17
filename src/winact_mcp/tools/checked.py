@@ -1,4 +1,4 @@
-"""Opt-in operations on one short-lived, foreground-bound observation per app."""
+"""Opt-in operations on short-lived, foreground-bound observations."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pydantic import Field, StrictBool, StrictInt
 from winact_mcp.backends.capture import CaptureFrame
 from winact_mcp.core import gestures, input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
+from winact_mcp.core.effect import EffectSpace, EffectWatch
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
 from winact_mcp.core.scan import ScanPoint, layout_digest, revalidate_series, scan_point, validate_scan
@@ -109,6 +110,7 @@ class _Checked:
         self._poe2_allow_ownerless = not context.config.get("poe2_require_clipboard_owner", False)
         self.lease = inputs.lease(context)
         self.frames = FrameStore(self.lease)
+        self.grid_changes: Any = None
         self.history = OperationHistory()
         self.move_journal = MoveJournal()
         self.scans = ScanResults(self.lease)
@@ -118,15 +120,16 @@ class _Checked:
                 image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
                 compact: StrictBool = False) -> ImageToolResultEnvelope:
         with self.lease.operation():
+            key = None
             try:
                 if not self.context.check_policy("observe", {}) or not self.context.check_policy("screenshot", {}):
                     raise FrameRefusal("policy_denied")
                 self.scans.require_idle()
-                self.frames.discard()
                 frame = self.target.observe(hwnd, region, ttl_seconds=ttl_seconds)
                 window, scope = frame.window, frame.region
+                key = self.frames.issue(frame)
                 data = {
-                    "frame_id": self.frames.issue(frame), "expires_in_ms": ttl_seconds * 1000,
+                    "frame_id": key, "expires_in_ms": ttl_seconds * 1000,
                     "hwnd": hwnd, "process_id": window.pid, "process": window.process,
                     "title": window.title, "window_rect": window.bounds.as_monitor(), "region": scope.as_monitor(),
                     "topology_generation": window.generation, "scale": 1,
@@ -135,7 +138,8 @@ class _Checked:
                 return _image("observe", data, None if compact else frame.pixels,
                               image_format=image_format, jpeg_quality=jpeg_quality)
             except Exception as exc:
-                self.frames.discard()
+                # Fail closed on an untrusted capture; encoding failure only loses its own ID.
+                self.frames.discard(key)
                 code = str(exc) if isinstance(exc, FrameRefusal) else "observation_unavailable"
                 return _image("observe", {}, error=code)
 
@@ -368,9 +372,11 @@ class _Checked:
 
     def grid_scan(self, frame_id: str, region: Rectangle | None = None, size: StrictInt | None = None,
                   empty_reference: Rectangle | None = None,
-                  outline_rgb: tuple[StrictInt, StrictInt, StrictInt] | None = None) -> ToolResultEnvelope:
+                  outline_rgb: tuple[StrictInt, StrictInt, StrictInt] | None = None,
+                  rows: StrictInt | None = None, track_changes: StrictBool = False,
+                  since_id: str | None = None) -> ToolResultEnvelope:
         from winact_mcp.extensions.grid_calibration import calibrate
-        from winact_mcp.extensions.grid_vision import geometry, scan_grid
+        from winact_mcp.extensions.grid_vision import GridChanges, geometry, scan_grid
 
         tool = "grid_scan"
         with self.lease.operation():
@@ -379,16 +385,22 @@ class _Checked:
                     raise FrameRefusal("policy_denied")
                 frame = self.frames.observation(frame_id)
                 if region is None:
+                    if rows is not None:
+                        raise FrameRefusal("invalid_grid_size")
                     region, size = calibrate(frame.pixels, size)
-                elif size not in (12, 24) or min(region.width, region.height) < size * 5:
+                elif size is None:
                     raise FrameRefusal("invalid_grid_size")
                 region.crop(frame.pixels)
                 if empty_reference is None and outline_rgb is None:
-                    data = geometry(region, size)
-                elif empty_reference is not None and outline_rgb is not None:
-                    data = scan_grid(frame.pixels, region, size, empty_reference, outline_rgb)
+                    data = geometry(region, size, rows)
+                elif empty_reference is not None:
+                    data = scan_grid(frame.pixels, region, size, empty_reference, outline_rgb, rows)
                 else:
                     raise FrameRefusal("incomplete_grid_evidence")
+                if track_changes or since_id is not None:
+                    if self.grid_changes is None:
+                        self.grid_changes = GridChanges()
+                    self.grid_changes.compare(frame, region, size, rows, data, since_id)
                 frame.check_age()
                 return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
             except FrameRefusal as exc:
@@ -471,11 +483,19 @@ class _Checked:
                     timeout_ms: StrictInt = 1000, guard_mode: GuardMode = "strict",
                     ctrl: StrictBool = False, button: Button = "left", shift: StrictBool = False,
                     alt: StrictBool = False, return_frame: StrictBool = False, compact: StrictBool = False,
-                    image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
+                    image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
+                    duration_ms: Duration = 0, effect_space: EffectSpace = "frame") -> ImageToolResultEnvelope:
+        def click(op: CheckedAction) -> None:
+            watch = EffectWatch(op, effect, effect_space, rgb) if effect_space == "window" else None
+            cursor = op.frame.screen((x, y))
+            op.point_input((x, y), guard, guard_mode, effect=None if watch else effect, rgb=rgb, ctrl=ctrl,
+                           button=button, shift=shift, alt=alt, click=True, duration_ms=duration_ms,
+                           before_press=(lambda: watch.begin(cursor)) if watch else None)
+            if watch:
+                watch.verify(cursor)
+
         return self._run(
-            "act_checked", frame_id, control_lease_token, timeout_ms,
-            lambda op: op.point_input((x, y), guard, guard_mode, effect=effect, rgb=rgb, ctrl=ctrl,
-                                      button=button, shift=shift, alt=alt),
+            "act_checked", frame_id, control_lease_token, timeout_ms, click,
             guard_mode=guard_mode, ctrl=ctrl, button=button, shift=shift, alt=alt,
             return_frame=return_frame, compact=compact, image_format=image_format, jpeg_quality=jpeg_quality,
         )
@@ -531,12 +551,13 @@ class _Checked:
 
     def action_sequence(self, frame_id: str, actions: Actions, control_lease_token: str,
                         stop_on_error: StrictBool = True, guard: Rectangle | None = None,
+                        require_effect: StrictBool = False,
                         guard_mode: GuardMode = "strict", timeout_ms: StrictInt = 1000,
                         return_frame: StrictBool = False, compact: StrictBool = False,
                         image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
         return self._run(
             "action_sequence", frame_id, control_lease_token, timeout_ms,
-            lambda op: execute_sequence(op, actions, guard, guard_mode, stop_on_error),
+            lambda op: execute_sequence(op, actions, guard, guard_mode, stop_on_error, require_effect),
             guard_mode=guard_mode, return_frame=return_frame, compact=compact,
             image_format=image_format, jpeg_quality=jpeg_quality,
         )

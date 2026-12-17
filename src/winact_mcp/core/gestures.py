@@ -165,6 +165,9 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
                 op.data["pointer_moved"] = True
                 delivery.cursor = screen[0]
                 delivery.check(regions, mode, guard)
+            if op.before_gesture:
+                op.before_gesture()
+                delivery.check()
             op.data["input_sent"] = None
             send(delivery)
             op.data.update(input_sent=True, last_confirmed_step="input_sent")

@@ -2,56 +2,67 @@
 
 from __future__ import annotations
 
+from hashlib import blake2b
+import secrets
+import time
 from typing import Any
 
-from winact_mcp.extensions.grid import Cell, Footprint, Grid, plan_inventory
-from winact_mcp.state.frames import FrameRefusal, Rectangle
+from winact_mcp.extensions.grid import Footprint
+from winact_mcp.state.frames import Frame, FrameRefusal, Rectangle
 
 
-def geometry(region: Rectangle, size: int) -> dict[str, Any]:
+def geometry(region: Rectangle, size: int, rows: int | None = None) -> dict[str, Any]:
     """Partition exactly as plan_inventory does, including fractional pitches."""
+    rows = size if rows is None else rows
+    if (size, rows) not in {(12, 12), (24, 24), (12, 5)} or region.width < size * 5 or region.height < rows * 5:
+        raise FrameRefusal("invalid_grid_size")
     xs = [region.left + i * region.width // size for i in range(size + 1)]
-    ys = [region.top + i * region.height // size for i in range(size + 1)]
+    ys = [region.top + i * region.height // rows for i in range(rows + 1)]
+    shape = {"size": size} if size == rows else {"columns": size, "rows": rows}
     return {
-        "grid": {"size": size, **region.model_dump()},
-        "cell_width": region.width / size, "cell_height": region.height / size,
+        "grid": {**shape, **region.model_dump()},
+        "cell_width": region.width / size, "cell_height": region.height / rows,
         "x_edges": xs, "y_edges": ys,
         "cell_centers": [
             {"id": f"c{x+1}r{y+1}", "x": (xs[x] + xs[x+1]) // 2, "y": (ys[y] + ys[y+1]) // 2}
-            for y in range(size) for x in range(size)
+            for y in range(rows) for x in range(size)
         ],
     }
 
 
 def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectangle,
-              outline_rgb: tuple[int, int, int]) -> dict[str, Any]:
+              outline_rgb: tuple[int, int, int] | None, rows: int | None = None) -> dict[str, Any]:
     """Require complete borders, not identical icons or a failed clipboard read."""
     import numpy as np
 
     from winact_mcp.extensions.slot_vision import slot_match
 
-    if size not in (12, 24) or min(region.width, region.height) < size * 5:
-        raise FrameRefusal("invalid_grid_size")
-    if len(outline_rgb) != 3 or any(not 0 <= c <= 255 for c in outline_rgb):
+    rows = size if rows is None else rows
+    layout = geometry(region, size, rows)
+    if outline_rgb is not None and (len(outline_rgb) != 3 or any(not 0 <= c <= 255 for c in outline_rgb)):
         raise FrameRefusal("invalid_rgb")
     view = region.crop(pixels)
-    grid = Grid.model_validate({"size": size, **region.model_dump()})
     empty = empty_reference.crop(pixels)
-    xs = [x * region.width // size for x in range(size + 1)]
-    ys = [y * region.height // size for y in range(size + 1)]
+    xs = [x - region.left for x in layout["x_edges"]]
+    ys = [y - region.top for y in layout["y_edges"]]
     if empty_reference.width not in {xs[1], xs[-1] - xs[-2]} or empty_reference.height not in {ys[1], ys[-1] - ys[-2]}:
         raise FrameRefusal("invalid_empty_reference")
-    mask = np.ones(view.shape[:2], dtype=bool)
-    for channel, value in enumerate(outline_rgb):
-        plane = view[:, :, channel]
-        mask &= (plane >= max(0, value - 4)) & (plane <= min(255, value + 4))
+    mask = None
+    if outline_rgb:
+        mask = np.ones(view.shape[:2], dtype=bool)
+        for channel, value in enumerate(outline_rgb):
+            plane = view[:, :, channel]
+            mask &= (plane >= max(0, value - 4)) & (plane <= min(255, value + 4))
 
     # Each segment belongs to the inside edge of its cell. Do not join two
     # adjacent items when both have the same outline color and artwork.
     edges = {}
     unmarked = []
-    for y in range(size):
+    for y in range(rows):
         for x in range(size):
+            if mask is None:
+                unmarked.append((x, y))
+                continue
             stroke = mask[ys[y]:ys[y+1], xs[x]:xs[x+1]]
             sides = (stroke[:, 0], stroke[0], stroke[:, -1], stroke[-1])
             edges[x, y] = tuple(bool(side.all()) for side in sides)
@@ -80,11 +91,55 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
 
     # The centre of a large outline can be indistinguishable from the empty
     # reference. Give the complete footprint priority over its individual cells.
-    free = [Cell(column=x+1, row=y+1) for x, y in unmarked
-            if (x, y) not in occupied and slot_match(view[ys[y]:ys[y+1], xs[x]:xs[x+1]], empty)]
-    result = plan_inventory(grid, footprints=found, empty_cells=free)
-    if result.error:
-        raise FrameRefusal(result.error)
-    return {"grid": grid.model_dump(), "footprints": [item.model_dump() for item in found],
-            "empty_cells": [cell.model_dump() for cell in free], "unknown_cells": result.data["unknown_cells"],
-            "points": [{"id": row["id"], **row["center"]} for row in result.data["scan_targets"]]}
+    free = {(x, y) for x, y in unmarked
+            if (x, y) not in occupied and slot_match(view[ys[y]:ys[y+1], xs[x]:xs[x+1]], empty)}
+    occupancy = [["occupied" if (x, y) in occupied else "empty" if (x, y) in free else "unknown"
+                  for x in range(size)] for y in range(rows)]
+    def cells(state: str) -> list[dict[str, int]]:
+        return [{"column": x+1, "row": y+1} for y, line in enumerate(occupancy)
+                for x, value in enumerate(line) if value == state]
+
+    return {"grid": layout["grid"], "footprints": [item.model_dump() for item in found],
+            "empty_cells": cells("empty"), "unknown_cells": cells("unknown"), "occupancy": occupancy,
+            "points": [{"id": f.id, "x": region.left + (xs[f.column-1] + xs[f.column-1+f.width]) // 2,
+                        "y": region.top + (ys[f.row-1] + ys[f.row-1+f.height]) // 2} for f in found]}
+
+
+class GridChanges:
+    """Short-lived cell signatures, never pixels or authority to reuse item text."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, tuple[float, tuple[Any, ...], list[bytes]]] = {}
+
+    def compare(self, frame: Frame, region: Rectangle, size: int, rows: int | None,
+                data: dict[str, Any], since_id: str | None) -> None:
+        import numpy as np
+
+        now = time.monotonic()
+        self._entries = {k: v for k, v in self._entries.items() if v[0] > now}
+        layout = data if "cell_centers" in data else geometry(region, size, rows)
+        identity = (frame.window, frame.region, layout["grid"])
+        previous = self._entries.get(since_id) if since_id is not None else None
+        if since_id is not None and (previous is None or previous[1] != identity):
+            raise FrameRefusal("grid_snapshot_mismatch")
+        xs, ys = layout["x_edges"], layout["y_edges"]
+        digests = []
+        changed = []
+        points = []
+        occupancy = data.get("occupancy")
+        for index, point in enumerate(layout["cell_centers"]):
+            y, x = divmod(index, size)
+            tile = frame.pixels[ys[y]:ys[y+1], xs[x]:xs[x+1]]
+            digest = blake2b(np.ascontiguousarray(tile), digest_size=16).digest()
+            digests.append(digest)
+            if previous and previous[2][index] == digest:
+                continue
+            changed.append({"column": x+1, "row": y+1})
+            if occupancy is None or occupancy[y][x] != "empty":
+                points.append(point)
+        frame.check_age()
+        if len(self._entries) >= 4:
+            del self._entries[next(iter(self._entries))]
+        key = secrets.token_hex(16)
+        self._entries[key] = (now + 120, identity, digests)
+        data.update(snapshot_id=key, changed_cells=changed, changed_points=points)

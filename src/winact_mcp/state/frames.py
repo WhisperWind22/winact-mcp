@@ -14,6 +14,8 @@ from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.state.control_state import ControlLeaseManager
 
 FRAME_TTL = 30
+_MAX_FRAMES = 4
+_MAX_FRAME_BYTES = 128 * 1024 * 1024
 Point = tuple[int, int]
 
 
@@ -87,60 +89,83 @@ class Frame:
             raise FrameRefusal("stale_frame")
 
 
+@dataclass(slots=True)
+class _StoredFrame:
+    frame: Frame
+    size: int
+    timer: Timer
+
+
 class FrameStore:
     """Caller holds lease.operation() across frame consumption and delivery."""
 
     def __init__(self, lease: ControlLeaseManager) -> None:
         self._lease = lease
-        self._frame: Frame | None = None
-        self._key = ""
-        self._timer: Timer | None = None
+        self._frames: dict[str, _StoredFrame] = {}
 
-    def discard(self) -> None:
-        if self._timer:
-            self._timer.cancel()
-            self._timer = None
-        self._frame = None
-        self._key = ""
+    def discard(self, key: str | None = None) -> None:
+        if key is None:
+            for entry in self._frames.values():
+                entry.timer.cancel()
+            self._frames.clear()
+        elif removed := self._frames.pop(key, None):
+            removed.timer.cancel()
+
+    def _expire(self, key: str) -> None:
+        with self._lease.operation():
+            self.discard(key)
 
     def issue(self, frame: Frame) -> str:
-        self.discard()
+        frame.check_age()
+        # An RGB view can keep an entire RGBA or row-padded capture alive.
+        backing = getattr(frame.pixels, "base", None)
+        size = getattr(backing, "nbytes", frame.region.width * frame.region.height * 3)
+        if size > _MAX_FRAME_BYTES:
+            raise FrameRefusal("frame_too_large")
+
+        now = time.monotonic()
+        total = size
+        for old_key, entry in tuple(self._frames.items()):
+            old = entry.frame
+            if old.pending or frame.pending or old.window != frame.window or old.expires <= now:
+                self.discard(old_key)
+            else:
+                total += entry.size
+        while len(self._frames) >= _MAX_FRAMES or total > _MAX_FRAME_BYTES:
+            oldest = next(iter(self._frames))
+            total -= self._frames[oldest].size
+            self.discard(oldest)
+
         key = secrets.token_hex(16)
-        self._key, self._frame = key, frame
-
-        def expire() -> None:
-            with self._lease.operation():
-                if self._key == key:
-                    self.discard()
-
-        self._timer = Timer(max(0, frame.expires - time.monotonic()), expire)
-        self._timer.daemon = True
-        self._timer.start()
+        timer = Timer(frame.expires - now, self._expire, args=(key,))
+        timer.daemon = True
+        timer.start()
+        self._frames[key] = _StoredFrame(frame, size, timer)
         return key
 
-    def observation(self, key: str) -> Frame:
-        frame = self._frame
-        if frame is None or key != self._key or frame.pending:
+    def _get(self, key: str) -> Frame:
+        entry = self._frames.get(key)
+        if entry is None:
             raise FrameRefusal("stale_frame")
-        frame.check_age()
+        entry.frame.check_age()
+        return entry.frame
+
+    def observation(self, key: str) -> Frame:
+        frame = self._get(key)
+        if frame.pending:
+            raise FrameRefusal("stale_frame")
         return frame
 
     def inspect(self, key: str, token: str) -> Frame:
         """Peek at evidence without spending a pickup continuation."""
-        frame = self._frame
-        if frame is None or key != self._key:
-            raise FrameRefusal("stale_frame")
+        frame = self._get(key)
         if frame.pending and frame.pending.owner != token:
             raise FrameRefusal("invalid_continuation")
-        frame.check_age()
         return frame
 
     def consume(self, key: str, *, continuation: bool) -> Frame:
-        frame = self._frame
-        if frame is None or key != self._key:
-            raise FrameRefusal("stale_frame")
-        self.discard()
-        frame.check_age()
+        frame = self._get(key)
+        self.discard(key)
         if continuation != (frame.pending is not None):
             raise FrameRefusal("invalid_continuation")
         return frame

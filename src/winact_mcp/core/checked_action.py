@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from functools import partial
+import time
 from typing import Any, Literal
 
 from winact_mcp.core import input_service as inputs
@@ -12,6 +13,7 @@ from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.frame_target import FrameTarget, same_pixels
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
+from winact_mcp.state.input_state import OwnerScopedHeldInputRegistry
 from winact_mcp.tools.context import ToolContext
 
 
@@ -28,12 +30,14 @@ class CheckedAction:
         self.timeout = timeout
         self.data = data
         self.last: Any = None
+        self.before_gesture: Callable[[], None] | None = None
 
     def point_input(self, point: Point, guard: Rectangle | None, mode: GuardMode, *,
                     effect: Rectangle | None = None, rgb: tuple[int, int, int] | None = None,
                     point_id: str | None = None, ctrl: bool = False,
                     button: Literal["left", "right", "middle"] = "left",
-                    shift: bool = False, alt: bool = False, click: bool = False) -> None:
+                    shift: bool = False, alt: bool = False, click: bool = False,
+                    duration_ms: int = 0, before_press: Callable[[], None] | None = None) -> None:
         """Pixel policy for explicit clicks and hover scans only, never transfers."""
         from winact_mcp.core.scan_guard import _metrics
 
@@ -102,7 +106,8 @@ class CheckedAction:
 
         observe = None if effect is None else lambda: self.target.crop(self.frame, effect)
         self.execute(point, regions, hover=hover, pixel_match=match, baseline=baseline,
-                     ctrl=ctrl, shift=shift, alt=alt, button=button, observe=observe, condition=condition)
+                     ctrl=ctrl, shift=shift, alt=alt, button=button, observe=observe, condition=condition,
+                     duration_ms=duration_ms, before_press=before_press)
 
     def execute(self, point: Point, regions: tuple[Rectangle, ...], *,
                 endpoint: Point | None = None, baseline: Any = None,
@@ -112,7 +117,10 @@ class CheckedAction:
                 pixel_match: Callable[[Any, Any], bool] = same_pixels,
                 before_copy: Callable[[], None] | None = None, hover: bool = False,
                 ctrl: bool = False, button: Literal["left", "right", "middle"] = "left",
-                shift: bool = False, alt: bool = False) -> None:
+                shift: bool = False, alt: bool = False, duration_ms: int = 0,
+                before_press: Callable[[], None] | None = None) -> None:
+        if not 0 <= duration_ms <= 5000:
+            raise FrameRefusal("invalid_duration")
         context, frame = self.context, self.frame
         start = frame.screen(point)
         end = frame.screen(endpoint) if endpoint else None
@@ -148,7 +156,9 @@ class CheckedAction:
             raise FrameRefusal(prepared.error or "input_unavailable")
         name, backend = prepared
         chord: Callable[[], None] | None = None
-        if modifiers:
+        if duration_ms and name == "pyautogui":
+            raise FrameRefusal("sendinput_required")
+        if modifiers and not duration_ms:
             modified_click = getattr(backend, "modified_click", None)
             if callable(modified_click):
                 chord = partial(modified_click, button, modifiers)
@@ -163,11 +173,68 @@ class CheckedAction:
                           verification_timeout_ms=self.timeout, idempotent=False, max_retries=0)
         refusal: str | None = None
 
-        def validate(cursor: Point) -> None:
-            self.target.validate(frame, regions, points, cursor, references or {}, pixel_match=pixel_match)
-            inputs.lease(context).check_expiry()
+        lease = inputs.lease(context)
+        reference_regions = references or {}
 
-        def deliver(_: Any, held: Any) -> dict[str, Any] | None:
+        def validate(cursor: Point, checks: tuple[Rectangle, ...] = regions) -> None:
+            self.target.validate(frame, checks, points, cursor, reference_regions, pixel_match=pixel_match)
+            lease.check_expiry()
+            if (duration_ms or before_press is not None) and not lease.validate(token=self.token)["ok"]:
+                raise FrameRefusal("control_lease_required")
+
+        def prepare_press() -> None:
+            if before_press is not None:
+                before_press()
+                # Capture can take long enough to lose focus or the lease.
+                validate(start, ())
+
+        def timed_click(held: OwnerScopedHeldInputRegistry) -> dict[str, Any]:
+            counts = {"requested": 0, "inserted": 0}
+
+            def send(event: Callable[[], None], undo_down: Callable[[], bool] | None = None) -> None:
+                if not counts["requested"]:
+                    self.data["input_sent"] = None
+                try:
+                    inputs.deliver_counted(event, requested=1, aggregate=counts, stage="click")
+                except ActionDeliveryError as exc:
+                    # An uninserted down needs no synthetic up. Leave uncertain
+                    # downs and failed releases registered for engine cleanup.
+                    if undo_down is not None and exc.inserted == counts["inserted"]:
+                        undo_down()
+                    self.data["input_sent"] = exc.inserted > 0
+                    raise
+                self.data["input_sent"] = True
+
+            for index, key in enumerate(modifiers):
+                held.key_down(key, name)
+                send(partial(backend.key_down, key), partial(held.key_up, key, name))
+                validate(start, regions if index == len(modifiers) - 1 else ())
+
+            prepare_press()
+            held.mouse_down(button, name)
+            send(partial(backend.mouse_down, button=button), partial(held.mouse_up, button, name))
+            self.data["last_confirmed_step"] = "pressed"
+            # A press may legitimately change pixels. Continue checking the
+            # target, cursor and lease without replacing the effect baseline.
+            # Include time spent checking the window in the hold budget.
+            remaining = duration_ms / 1000
+            deadline = time.monotonic() + remaining
+            for elapsed in range(0, duration_ms, 50):
+                inputs.sleep(context, min(remaining, 0.05, (duration_ms - elapsed) / 1000))
+                validate(start, ())
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+            send(partial(backend.mouse_up, button=button))
+            held.mouse_up(button, name)
+            for key in reversed(modifiers):
+                send(partial(backend.key_up, key))
+                held.key_up(key, name)
+            self.data["last_confirmed_step"] = "input_sent"
+            validate(start, ())
+            return {"delivery": {**counts, "stage": "click"}}
+
+        def deliver(_: Any, held: OwnerScopedHeldInputRegistry) -> dict[str, Any] | None:
             nonlocal refusal
             receipt = None
             try:
@@ -202,6 +269,9 @@ class CheckedAction:
                         backend.move_to(*start, 0.0)
                         self.data["pointer_moved"] = True
                         validate(start)
+                    if duration_ms:
+                        return timed_click(held)
+                    prepare_press()
                     self.data["input_sent"] = None
                     for key in modifiers:
                         held.key_down(key, name)

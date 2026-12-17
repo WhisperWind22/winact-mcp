@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from winact_mcp.core import gestures, input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
+from winact_mcp.core.effect import EffectSpace, EffectWatch, scope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
 
@@ -34,16 +36,22 @@ class Position(_Model):
         return self.x, self.y
 
 
-class Click(Position):
+class _Verified(_Model):
+    effect: Rectangle | None = None
+    effect_space: EffectSpace = 'frame'
+    timeout_ms: Duration | None = None
+
+
+class Click(Position, _Verified):
     type: Literal['click']
     button: Button = 'left'
     ctrl: StrictBool = False
     shift: StrictBool = False
     alt: StrictBool = False
-    effect: Rectangle | None = None
+    duration_ms: Duration = 0
 
 
-class Scroll(Position):
+class Scroll(Position, _Verified):
     type: Literal['scroll']
     direction: Direction
     steps: Steps = 1
@@ -52,7 +60,7 @@ class Scroll(Position):
     shift: StrictBool = False
 
 
-class Drag(_Model):
+class Drag(_Verified):
     type: Literal['drag']
     start: Position
     end: Position
@@ -60,14 +68,14 @@ class Drag(_Model):
     duration_ms: Duration = 400
 
 
-class Keypress(_Model):
+class Keypress(_Verified):
     type: Literal['keypress']
     key: str
     modifiers: list[str] = Field(default_factory=list, max_length=3)
     duration_ms: Duration = 60
 
 
-class TypeText(_Model):
+class TypeText(_Verified):
     type: Literal['type_text']
     text: Text = Field(repr=False)
     method: Method = 'unicode'
@@ -84,14 +92,19 @@ Action = Annotated[Click | Scroll | Drag | Keypress | TypeText | Wait, Field(dis
 Actions = Annotated[list[Action], Field(min_length=1, max_length=12)]
 
 
-def _validate(op: CheckedAction, actions: list[Action]) -> None:
+def _validate(op: CheckedAction, actions: list[Action], require_effect: bool) -> None:
     # Reject bad later coordinates or keys before a first, possibly irreversible click.
     total_ms = 0
     for step in actions:
+        if not isinstance(step, Wait):
+            if step.effect:
+                scope(op, step.effect, step.effect_space)
+            elif require_effect or step.timeout_ms is not None or step.effect_space != 'frame':
+                raise FrameRefusal('effect_required')
         if isinstance(step, (Click, Scroll)):
             op.frame.screen(step.point)
-            if isinstance(step, Click) and step.effect:
-                step.effect.crop(op.frame.pixels)
+            if isinstance(step, Click):
+                total_ms += step.duration_ms
             if isinstance(step, Scroll):
                 total_ms += (step.steps - 1) * step.interval_ms
         elif isinstance(step, Drag):
@@ -113,17 +126,24 @@ def _validate(op: CheckedAction, actions: list[Action]) -> None:
 
 def _perform(op: CheckedAction, step: Action, guard: Rectangle | None, mode: GuardMode) -> Point:
     cursor = op.frame.cursor
+    watch = None
+    if isinstance(step, (Click, Scroll)):
+        cursor = op.frame.screen(step.point)
+    elif isinstance(step, Drag):
+        cursor = op.frame.screen(step.start.point)
+    if not isinstance(step, Wait) and step.effect:
+        watch = EffectWatch(op, step.effect, step.effect_space)
+        start = cursor
+        op.before_gesture = partial(watch.begin, start)
     if isinstance(step, Click):
         op.point_input(step.point, guard, mode, click=True, button=step.button, ctrl=step.ctrl,
-                       shift=step.shift, alt=step.alt, effect=step.effect)
-        return op.frame.screen(step.point)
-    if isinstance(step, Scroll):
+                       shift=step.shift, alt=step.alt, duration_ms=step.duration_ms, before_press=op.before_gesture)
+    elif isinstance(step, Scroll):
         gestures.scroll(op, step.point, step.direction, step.steps, step.interval_ms, step.ctrl, step.shift, guard, mode)
-        return op.frame.screen(step.point)
-    if isinstance(step, Drag):
+    elif isinstance(step, Drag):
         gestures.drag(op, step.start.point, step.end.point, step.button, step.duration_ms, guard, mode)
-        return op.frame.screen(step.end.point)
-    if isinstance(step, Keypress):
+        cursor = op.frame.screen(step.end.point)
+    elif isinstance(step, Keypress):
         gestures.keypress(op, step.key, step.modifiers, step.duration_ms, guard, mode)
     elif isinstance(step, TypeText):
         gestures.type_text(op, step.text, step.method, step.clear_first, guard, mode, force=step.force)
@@ -133,15 +153,18 @@ def _perform(op: CheckedAction, step: Action, guard: Rectangle | None, mode: Gua
             delay = min(remaining, 50)
             inputs.sleep(op.context, delay / 1000)
             op.target.validate(op.frame, (), (), cursor, {})
+            inputs.lease(op.context).check_expiry()
             remaining -= delay
+    if watch:
+        watch.verify(cursor)
     return cursor
 
 
 def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle | None,
-                     mode: GuardMode, stop_on_error: bool) -> None:
+                     mode: GuardMode, stop_on_error: bool, require_effect: bool) -> None:
     if guard:
         guard.crop(op.frame.pixels)
-    _validate(op, actions)
+    _validate(op, actions, require_effect)
     rows: list[dict[str, Any]] = []
     op.data['steps'] = rows
     first_error = None
@@ -149,7 +172,8 @@ def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle 
         row: dict[str, Any] = {'index': index, 'type': step.type, 'input_sent': False, 'effect_verified': False,
                'last_confirmed_step': 'none', 'status': 'error'}
         rows.append(row)
-        child = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, row)
+        timeout = step.timeout_ms if not isinstance(step, Wait) and step.timeout_ms is not None else op.timeout
+        child = CheckedAction(op.context, op.target, op.frame, op.token, timeout, row)
         try:
             inputs.lease(op.context).check_expiry()
             op.target.validate(op.frame, (), (), op.frame.cursor, {})
@@ -157,11 +181,15 @@ def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle 
                 cursor = _perform(child, step, guard, mode)
             except FrameRefusal as exc:
                 # Only a failed visual postcondition is safe to continue past.
-                if stop_on_error or not isinstance(step, Click) or str(exc) != 'verification_failed':
+                if stop_on_error or require_effect or str(exc) != 'verification_failed':
                     raise
                 first_error = str(exc)
                 row['error'] = first_error
-                cursor = op.frame.screen(step.point)
+                cursor = op.frame.cursor
+                if isinstance(step, (Click, Scroll)):
+                    cursor = op.frame.screen(step.point)
+                elif isinstance(step, Drag):
+                    cursor = op.frame.screen(step.end.point)
             op.target.validate(op.frame, (), (), cursor, {})
             inputs.lease(op.context).check_expiry()
             op.frame = replace(op.frame, cursor=cursor)
@@ -175,6 +203,11 @@ def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle 
             row['error'] = 'control_lease_expired'
             raise
         finally:
+            if child.last is not None:
+                op.last = child.last
+            if not isinstance(step, Wait):
+                row['confirmation'] = ('verified' if row['effect_verified'] else
+                                       'unverified' if row['input_sent'] is not False else 'not_sent')
             if row['input_sent'] is None or op.data['input_sent'] is False:
                 op.data['input_sent'] = row['input_sent']
             if row.get('pointer_moved'):
