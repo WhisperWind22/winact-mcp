@@ -79,6 +79,35 @@ def test_bright_scenery_touching_title_does_not_enlarge_card(side):
     assert find_tooltip(before, first, second, (280, 216)) == card
 
 
+@pytest.mark.parametrize("width", [590, 1098])
+def test_wide_side_card_ends_at_restored_pixels_not_a_bright_text_line(width):
+    before = np.full((720, 1600, 3), 65, dtype=np.uint8)
+    after = before.copy()
+    bounds = Rectangle(left=160, top=0, width=width, height=325)
+    card = bounds.crop(after)
+    card[:] = 8
+    card[0] = 220
+    card[10:20, 140:240] = 180
+    card[80:225:5, 100:-100:3] = 175
+    card[240:250, ::2] = 180
+    card[270:310:4, 60:-60:3] = 145
+    assert find_tooltip(before, after, after, (124, 200)) == bounds
+
+
+def test_card_above_item_does_not_end_at_a_bright_interior_rule():
+    before = np.full((720, 800, 3), 65, dtype=np.uint8)
+    after = before.copy()
+    bounds = Rectangle(left=40, top=30, width=480, height=342)
+    card = bounds.crop(after)
+    card[:] = 8
+    card[0] = 220
+    card[10:20, 140:240] = 180
+    card[80:210:5, 100:380:3] = 175
+    card[225:231, :300] = 180
+    card[270:320:4, 50:430:3] = 145
+    assert find_tooltip(before, after, after, (120, 410)) == bounds
+
+
 def test_side_card_ends_even_with_half_the_footer_obscured_by_shortcuts():
     before = np.full((400, 600, 3), 65, dtype=np.uint8)
     after = before.copy()

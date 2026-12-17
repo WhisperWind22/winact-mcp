@@ -8,7 +8,8 @@ from typing import Any
 from winact_mcp.state.frames import Rectangle
 
 _MIN_WIDTH, _MIN_HEIGHT = 8, 6
-_MAX_WIDTH, _MAX_HEIGHT = 1024, 1536
+_MAX_WIDTH, _MAX_HEIGHT = 1536, 1536
+_MAX_PLAIN_WIDTH = 1024
 _MAX_GAP = 96
 
 
@@ -142,7 +143,11 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             # A translucent card dims the underlying grid. Its footer is
             # where the scene returns, not necessarily the first bright rule
             # (e.g. a tab label visible through the middle of the panel).
-            if not left <= point[0] - x0 < right or not h or h < 160:
+            def revealed(edge: int) -> bool:
+                rows = np.s_[top + edge:top + edge + 5, left:right]
+                return bool(_changed(baseline[rows], image[rows], 6).mean() <= .75)
+
+            if not left <= point[0] - x0 < right or h < 160 or not revealed(h):
                 original = baseline[top:stop, left:right].max(axis=2)
                 dim = (original.astype(np.int16) - value > 4).mean(axis=1)
                 # The shortcut badges can cover part of the returning grid.
@@ -153,7 +158,12 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
                     if edge + 5 > len(dim):
                         continue
                     below = dim[edge:edge + 5].mean()
-                    if below < .56 and dim[edge-3:edge].mean() - below > .35:
+                    if below >= .56 or dim[edge-3:edge].mean() - below <= .35:
+                        continue
+                    # A bright line of text also ends the dimming, but does
+                    # not reveal the original pixels. Allow shortcut badges
+                    # and animated scenery to obscure part of the footer.
+                    if revealed(int(edge)):
                         h = int(edge)
                         break
             if not h:
@@ -187,6 +197,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
     """Find one new, stable panel around the pointer in observe pixels.
 
     Inputs are aligned HxWx3 uint8 frames. Only 8x6 through 1024x1536 panels
+    (up to 1536 wide with a verified decorated header and body)
     within 96 px (160 vertically for decorated cards) and covering at most
     40% of the observation qualify. This is not OCR: a visually identical
     new popup cannot be distinguished by role.
@@ -225,7 +236,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
     decorated = result is not None
     for x1, t, r, b in _panels(new):
         w, h = r - x1, b - t
-        if w > _MAX_WIDTH or h > _MAX_HEIGHT or w * h > 0.4 * width * height:
+        if w > _MAX_PLAIN_WIDTH or h > _MAX_HEIGHT or w * h > 0.4 * width * height:
             continue
         left, top, right, bottom = x1 + x0, t + y0, r + x0, b + y0
         candidate = Rectangle(left=left, top=top, width=w, height=h)

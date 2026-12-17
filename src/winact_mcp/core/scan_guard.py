@@ -219,7 +219,8 @@ def _shortcut_panel(frame: Frame, first: Any, second: Any, point: Point) -> Rect
     if scale < .4:
         return None
     # The first key starts just beyond the right side of the hovered item.
-    # Require stable newly drawn caps across three rows, not just darkening.
+    # Require stable newly drawn caps, not just darkening. Stackable
+    # currency can show just two rows, with a wider transfer shortcut.
     for offset in (35, 70):
         left, top = x + round(offset * scale), y
         width, height = round(224 * scale), round(88 * scale)
@@ -233,8 +234,21 @@ def _shortcut_panel(frame: Frame, first: Any, second: Any, point: Point) -> Rect
         bronze = (r >= 80) & (r > g) & (g - b >= 12) & (r - b < 80)
         bronze &= _changed(keys.crop(frame.pixels)[:, :badges.shape[1]], badges, 8)
         bronze &= ~_changed(keys.crop(first)[:, :badges.shape[1]], badges, 3)
-        if all(.23 < row.mean() < .9 for row in np.array_split(bronze, 3)):
+        rows = np.array_split(bronze, 3)
+        if not all(.23 < row.mean() < .9 for row in rows[:2]):
+            continue
+        if .23 < rows[2].mean() < .9:
             return keys
+        # The shorter panel has a wider second row. Bound it by the
+        # scaled key legend, not by motion in the scenery beyond the grid.
+        if rows[2].mean() > .05:
+            continue
+        bottom = top + round(58 * scale)
+        right = min(frame.region.width, left + round(266 * scale))
+        strip = np.s_[top + round(29 * scale):bottom, left:right]
+        changed = _changed(frame.pixels[strip], second[strip], 3)
+        if changed.mean() > .65 and (second[strip].max(axis=2) < 60).mean() > .55:
+            return Rectangle(left=left, top=top, width=right - left, height=bottom - top)
     return None
 
 

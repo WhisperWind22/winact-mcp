@@ -46,6 +46,26 @@ def test_shortcut_caps_require_stable_ink_not_static_scenery():
     assert _shortcut_panel(frame, original, first, (100, 100)) is None
 
 
+def test_two_shortcut_rows_cover_only_the_changed_strip():
+    from winact_mcp.backends.capture import CaptureRegion
+    from winact_mcp.core.scan_guard import _shortcut_panel
+    from winact_mcp.state.frames import Frame, FrameWindow, Rectangle
+
+    region = CaptureRegion(0, 0, 480, 320)
+    window = FrameWindow(1, 2, "PathOfExileSteam.exe", "Game", CaptureRegion(0, 0, 2560, 1440), 1)
+    original = np.full((320, 480, 3), 65, np.uint8)
+    frame = Frame(window, region, original, (0, 0), 0)
+    first = original.copy()
+    first[100:158, 170:436] = 9
+    for y in (105, 134):
+        first[y:y + 18, 175:207] = (173, 148, 107)
+    assert _shortcut_panel(frame, first, first, (100, 100)) == Rectangle(
+        left=170, top=100, width=266, height=58,
+    )
+    first[134:152, 175:207] = 9
+    assert _shortcut_panel(frame, first, first, (100, 100)) is None
+
+
 class Stash(Desktop):
     def __init__(self, change="none"):
         super().__init__()
