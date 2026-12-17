@@ -76,6 +76,24 @@ def portable_backend() -> tuple[Any, NativeInputSink]:
     return backend, sink
 
 
+def test_ctrl_click_is_one_native_batch_with_balanced_downs() -> None:
+    backend, sink = portable_backend()
+    batches = []
+
+    def send(events, *, stage):
+        batches.append(len(events))
+        sink.send(events, stage=stage)
+
+    backend._send = send
+    backend.ctrl_click()
+    assert batches == [4]
+    down, press, release, up = sink.events
+    assert down[1]["ki"][1:3] == (0x1D, 8)
+    assert press[1]["mi"][3] == 2 and release[1]["mi"][3] == 4
+    assert up[1]["ki"][1:3] == (0x1D, 10)
+    assert not sink.held and not sink.held_buttons
+
+
 @pytest.fixture(params=[False, True], ids=["direct", "engine"])
 def input_runtime(request: Any):
     backend, sink = portable_backend()

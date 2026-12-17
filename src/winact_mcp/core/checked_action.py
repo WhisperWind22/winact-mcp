@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Literal
 
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.action_engine import ActionPlan, CaptureObservation, bounded_action_receipt
+from winact_mcp.core.action_engine import ActionDeliveryError, ActionPlan, CaptureObservation, bounded_action_receipt
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.frame_target import FrameTarget, same_pixels
 from winact_mcp.schemas import ToolResultEnvelope
@@ -30,7 +30,7 @@ class CheckedAction:
 
     def point_input(self, point: Point, guard: Rectangle, mode: GuardMode, *,
                     effect: Rectangle | None = None, rgb: tuple[int, int, int] | None = None,
-                    point_id: str | None = None) -> None:
+                    point_id: str | None = None, ctrl: bool = False) -> None:
         """Pixel policy for explicit clicks and hover scans only, never transfers."""
         from winact_mcp.core.scan_guard import _metrics
 
@@ -89,7 +89,7 @@ class CheckedAction:
         if effect is None:
             self.execute(point, regions, hover=True, pixel_match=match)
         else:
-            self.execute(point, regions, pixel_match=match, baseline=baseline,
+            self.execute(point, regions, pixel_match=match, baseline=baseline, ctrl=ctrl,
                          observe=lambda: self.target.crop(self.frame, effect), condition=condition)
 
     def execute(self, point: Point, regions: tuple[Rectangle, ...], *,
@@ -98,7 +98,8 @@ class CheckedAction:
                 condition: dict[str, Any] | None = None,
                 references: Mapping[Rectangle, Rectangle] | None = None,
                 pixel_match: Callable[[Any, Any], bool] = same_pixels,
-                before_copy: Callable[[], None] | None = None, hover: bool = False) -> None:
+                before_copy: Callable[[], None] | None = None, hover: bool = False,
+                ctrl: bool = False) -> None:
         context, frame = self.context, self.frame
         start = frame.screen(point)
         end = frame.screen(endpoint) if endpoint else None
@@ -124,10 +125,16 @@ class CheckedAction:
             raise FrameRefusal(check.error or "input_refused")
         if inputs.action_engine(context) is None:
             raise FrameRefusal("action_engine_unavailable")
-        prepared = inputs.validated_backend(context, primitive, None, keys=keys, button=None if keys or hover else "left")
+        if ctrl and not context.check_policy("key_down", {"key": "ctrl"}):
+            raise FrameRefusal("policy_denied")
+        prepared = inputs.validated_backend(context, primitive, None, keys=["ctrl"] if ctrl else keys,
+                                             button=None if keys or hover else "left")
         if isinstance(prepared, ToolResultEnvelope):
             raise FrameRefusal(prepared.error or "input_unavailable")
         name, backend = prepared
+        chord = getattr(backend, "ctrl_click", None) if ctrl else None
+        if ctrl and not callable(chord):
+            raise FrameRefusal("atomic_click_unavailable")
         coords = tuple(CoordinateRequest("virtual_physical_px", *p) for p in points)
         plan = ActionPlan(tool=primitive, coordinates=coords[0], additional_coordinates=coords[1:],
                           expected_hwnd=frame.window.hwnd, fail_on_mismatch=True,
@@ -175,8 +182,24 @@ class CheckedAction:
                         self.data["pointer_moved"] = True
                         validate(start)
                     self.data["input_sent"] = None
+                    if chord is not None:
+                        held.key_down("ctrl", name)
                     held.mouse_down("left", name)
-                    backend.click(None, None, clicks=1, interval=0, button="left")
+                    if chord is not None:
+                        try:
+                            chord()
+                        except ActionDeliveryError as exc:
+                            # Retain only downs not paired by the inserted prefix.
+                            # The action engine releases those on every exit.
+                            if exc.inserted != 2:
+                                held.mouse_up("left", name)
+                            if not exc.inserted:
+                                held.key_up("ctrl", name)
+                            self.data["input_sent"] = exc.inserted > 0
+                            raise
+                        held.key_up("ctrl", name)
+                    else:
+                        backend.click(None, None, clicks=1, interval=0, button="left")
                     held.mouse_up("left", name)
                 self.data.update(input_sent=True, last_confirmed_step="copy_sent" if keys else "input_sent")
                 return receipt

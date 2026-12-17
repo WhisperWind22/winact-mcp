@@ -7271,7 +7271,7 @@
         }
       },
       {
-        "description": "Click once on the observed foreground window. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
+        "description": "Click once, optionally with ctrl=true for atomic Ctrl+left click. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7313,6 +7313,12 @@
               "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "title": "Control Lease Token",
               "type": "string"
+            },
+            "ctrl": {
+              "default": false,
+              "description": "True sends one atomic Ctrl+left click using SendInput. False is a plain click. Never retry a sent or uncertain click.",
+              "title": "Ctrl",
+              "type": "boolean"
             },
             "effect": {
               "$ref": "#/$defs/Rectangle",
@@ -29036,7 +29042,7 @@
         }
       },
       {
-        "description": "Click once on the observed foreground window. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
+        "description": "Click once, optionally with ctrl=true for atomic Ctrl+left click. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -29072,6 +29078,10 @@
           "properties": {
             "control_lease_token": {
               "type": "string"
+            },
+            "ctrl": {
+              "default": false,
+              "type": "boolean"
             },
             "effect": {
               "$ref": "#/$defs/Rectangle"

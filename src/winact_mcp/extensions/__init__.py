@@ -126,7 +126,7 @@ _BUILTINS = (
         "checked", policy=_FRAME_POLICY, desktop_install=True,
         tools=(
             ExtensionTool("observe", "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.", 100005, "capture", read_only=True, image=True),
-            ExtensionTool("act_checked", "Click once on the observed foreground window. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.", 100006, image=True),
+            ExtensionTool("act_checked", "Click once, optionally with ctrl=true for atomic Ctrl+left click. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.", 100006, image=True),
             ExtensionTool("observe_regions", "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.", 100009, "capture", read_only=True, image=True),
             ExtensionTool("operation_status", "Look up a finished checked action by its original frame ID under the same active lease. Unknown is never permission to replay.", 100010, "control", read_only=True),
             ExtensionTool("operation_history", "Read recent checked-action receipts for the current lease in this server instance, newest first. No images or item text.", 100011, "control", read_only=True),

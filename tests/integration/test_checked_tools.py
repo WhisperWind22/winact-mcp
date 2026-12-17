@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from contextlib import contextmanager
 import io
 
 import numpy as np
@@ -10,8 +11,8 @@ import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from winact_mcp.backends.capture import CaptureFrame
-from winact_mcp.backends.clipboard import ClipboardUpdate
-from winact_mcp.core.action_engine import TargetGuard, VerifiedActionEngine
+from winact_mcp.backends.clipboard import ClipboardUpdate, PyWin32ClipboardBackend
+from winact_mcp.core.action_engine import ActionDeliveryError, TargetGuard, VerifiedActionEngine
 from winact_mcp.core.display_topology import CoordinateResolver, DisplayTopologyService
 from winact_mcp.runtime import RuntimeConfig, RuntimePolicy, _action_engine_verify_fn
 from winact_mcp.server import AppConfig, create_app
@@ -156,6 +157,124 @@ def run(desktop, scenario, extension="checked"):
         asyncio.run(session())
     finally:
         desktop.lease.close()
+
+
+@pytest.mark.parametrize("case", ["null", "lookup", "stale", "missing_repeat", "hover", "strict", "server", "series"])
+def test_notification_requires_a_new_copy_without_sequence(case):
+    from tests.unit.test_clipboard_backend import FakeClipboardModule
+
+    desktop = Desktop()
+    desktop.response = "normal"
+    module = FakeClipboardModule(ITEM)  # Even the stale clipboard is an exact match.
+    module.sequence = 0
+    module.owner = None if case == "lookup" else 0
+    backend = PyWin32ClipboardBackend(platform_name="Windows", module=module)
+    desktop.sequence_number = backend.sequence_number
+    desktop.read_notified_text = backend.read_notified_text
+    desktop.config["poe2_require_clipboard_owner"] = case == "server"
+    opened, closed = [], []
+
+    @contextmanager
+    def watch():
+        start = len(desktop.events)
+        opened.append(start)
+        pending = True
+
+        def changed():
+            nonlocal pending
+            if case == "stale" or (case == "missing_repeat" and start) or (case == "series" and not start):
+                return False
+            if pending and (case == "hover" or len(desktop.events) > start):
+                pending = False
+                return True
+            return False
+
+        try:
+            yield changed
+        finally:
+            closed.append(start)
+
+    desktop.watch_updates = watch
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        if case == "series":
+            result, _ = await call("inspect_many", frame_id=key, timeout_ms=0, delay_ms=0,
+                                   points=[dict(id="a", x=6, y=10), dict(id="b", x=14, y=10)])
+            first, second = result["data"]["results"]
+            assert first["status"] == "no_update" and second["usable"] and second["text"] == ITEM
+            assert len(desktop.events) == 3
+            return
+        result, _ = await call("inspect_item", frame_id=key, x=6, y=10,
+                               timeout_ms=0, allow_ownerless=case != "strict")
+        data = result["data"]
+        if case in {"strict", "server", "hover"}:
+            assert not desktop.events and not module.calls
+            assert result["error"] == ("clipboard_sequence_changed" if case == "hover"
+                                       else "clipboard_sequence_unavailable")
+        elif case in {"missing_repeat", "stale"}:
+            assert not data["usable"] and "text_ref" not in data and "text" not in data
+            assert len(desktop.events) == (1 if case == "stale" else 2)
+            if case == "stale":
+                assert not module.calls
+        else:
+            assert data["fresh"] and data["freshness"] == "clipboard_update"
+            assert not data["owner_verified"] and data["usable"]
+            assert data["owner_status"] == ("owner_lookup_failed" if case == "lookup" else "null_owner")
+            assert data["confirmation"] == "repeat_copy_confirmed"
+            assert data["text"] == ITEM and data["text_ref"] == "text:item"
+            assert desktop.events == [("ctrl", "c")] * 2
+
+    run(desktop, scenario, "poe2")
+    assert opened == closed
+
+
+@pytest.mark.parametrize("case", ["stash", "inventory", "unsupported", "timeout", "popup", 0, 1, 2, 3, "exception"])
+def test_checked_ctrl_click_never_replays_or_leaves_input_held(case):
+    desktop = Desktop()
+    desktop.response = case
+    source, destination = (14, 6) if case == "inventory" else (6, 14)
+    desktop.pixels[10, source] = 144
+    desktop.pixels[10, destination] = 0
+    released = []
+    desktop.key_up = lambda key: released.append(key)
+    desktop.mouse_up = lambda *, button: released.append(button)
+
+    def chord():
+        desktop.events.append(("ctrl_click", desktop.cursor))
+        if isinstance(case, int):
+            raise ActionDeliveryError("INPUT_PARTIAL", requested=4, inserted=case, stage="ctrl_click")
+        if case == "exception":
+            raise OSError
+        if case != "timeout":
+            desktop.pixels[10, destination] = desktop.pixels[10, source]
+            desktop.pixels[10, source] = 0
+
+    if case != "unsupported":
+        desktop.ctrl_click = chord
+
+    async def scenario(observe, call):
+        result, _ = await call("act_checked", frame_id=(await observe())["frame_id"], x=source, y=10,
+                               ctrl=True, effect=rect(source-2, 8), timeout_ms=50)
+        data = result["data"]
+        if case in {"unsupported", "popup"}:
+            assert not desktop.events and data["input_sent"] is False
+            if case == "unsupported":
+                assert result["error"] == "atomic_click_unavailable" and desktop.cursor == (-39, 2)
+            return
+        assert desktop.events == [("ctrl_click", (source-40, 10))]
+        assert data["effect_verified"] is (case in {"stash", "inventory"})
+        if case in {"stash", "inventory"}:
+            assert data["input_sent"] and desktop.pixels[10, destination, 0] == 144
+        elif case == "timeout":
+            assert data["input_sent"] and not released
+        elif case == "exception":
+            assert data["input_sent"] is None and sorted(released) == ["ctrl", "left"]
+        else:
+            assert data["input_sent"] is bool(case)
+            assert sorted(released) == {0: [], 1: ["ctrl"], 2: ["ctrl", "left"], 3: ["ctrl"]}[case]
+
+    run(desktop, scenario, "poe2")
 
 
 def test_auto_grid_remeasures_on_resize_and_ui_scale_change():

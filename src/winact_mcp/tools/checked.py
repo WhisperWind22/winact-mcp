@@ -417,11 +417,12 @@ class _Checked:
     def act_checked(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                     effect: Rectangle, control_lease_token: str,
                     rgb: tuple[StrictInt, StrictInt, StrictInt] | None = None,
-                    timeout_ms: StrictInt = 1000, guard_mode: GuardMode = "strict") -> ImageToolResultEnvelope:
+                    timeout_ms: StrictInt = 1000, guard_mode: GuardMode = "strict",
+                    ctrl: StrictBool = False) -> ImageToolResultEnvelope:
         return self._run(
             "act_checked", frame_id, control_lease_token, timeout_ms,
-            lambda op: op.point_input((x, y), guard, guard_mode, effect=effect, rgb=rgb),
-            guard_mode=guard_mode,
+            lambda op: op.point_input((x, y), guard, guard_mode, effect=effect, rgb=rgb, ctrl=ctrl),
+            guard_mode=guard_mode, ctrl=ctrl,
         )
 
     def inspect_item(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,

@@ -149,6 +149,22 @@ def test_owner_failure_reason_does_not_authorize_text_access(clipboard, monkeypa
     assert module.calls == ["open", "owner", "close"]
 
 
+@pytest.mark.parametrize("events", [(True, True), (True, False, True)])
+def test_another_write_invalidates_the_notification(clipboard, events):
+    module, backend = clipboard
+    with pytest.raises(RuntimeError, match="clipboard_sequence_changed"):
+        backend.read_notified_text(iter(events).__next__, 123)
+    assert module.calls[-1] == "close"
+
+
+def test_notification_cannot_override_foreign_pid(clipboard):
+    module, backend = clipboard
+    module.owner = 43
+    with pytest.raises(RuntimeError, match="clipboard_owner_mismatch"):
+        backend.read_notified_text(iter([True, False]).__next__, 123)
+    assert ("get", 13) not in module.calls and module.calls[-1] == "close"
+
+
 def test_opt_in_requires_stable_null_owner_and_new_revision(clipboard, monkeypatch):
     module, backend = clipboard
     module.owner = 0

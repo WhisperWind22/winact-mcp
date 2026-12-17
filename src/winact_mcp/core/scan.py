@@ -199,8 +199,8 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
         except ValueError:
             row["status"] = "invalid_item_format"
         else:
-            row.update(fresh=True, owner_verified=update.owner_verified,
-                       owner_status="pid_matched" if update.owner_verified else "null_owner")
+            row.update(fresh=True, freshness=update.freshness, owner_verified=update.owner_verified,
+                       owner_status=update.owner_status or ("pid_matched" if update.owner_verified else "null_owner"))
             if images or (not update.owner_verified and op.timeout > delay):
                 image = sample_tooltip(op, point, guard, baseline, delay)
             if update.owner_verified:

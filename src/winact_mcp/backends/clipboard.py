@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache
 import importlib
@@ -18,6 +20,8 @@ _DWORD_MAX = 0xFFFFFFFF
 class ClipboardUpdate:
     text: str = field(repr=False)
     owner_verified: bool
+    owner_status: str | None = None
+    freshness: str = "sequence"
 
 
 class OwnerUnavailable(RuntimeError):
@@ -96,6 +100,56 @@ class PyWin32ClipboardBackend:
             raise RuntimeError("clipboard_sequence_unavailable")
         return value & _DWORD_MAX
 
+    @contextmanager
+    def watch_updates(self) -> Iterator[Callable[[], bool]]:
+        """One message-only window per copy, owned and drained by the calling thread."""
+        if sys.platform != "win32":
+            raise RuntimeError("clipboard_sequence_unavailable")
+        import ctypes
+        from ctypes import wintypes as wt
+
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        create = user.CreateWindowExW
+        create.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                           ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+        create.restype = wt.HWND
+        for func in (user.AddClipboardFormatListener, user.RemoveClipboardFormatListener, user.DestroyWindow):
+            func.argtypes = [wt.HWND]
+            func.restype = wt.BOOL
+        peek = user.PeekMessageW
+        peek.argtypes = [ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT, wt.UINT]
+        peek.restype = wt.BOOL
+        hwnd = create(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None)  # HWND_MESSAGE
+        if not hwnd:
+            raise RuntimeError("clipboard_sequence_unavailable")
+        try:
+            if not user.AddClipboardFormatListener(hwnd):
+                raise RuntimeError("clipboard_sequence_unavailable")
+            message = wt.MSG()
+
+            def changed() -> bool:
+                # WM_CLIPBOARDUPDATE, PM_REMOVE. Never pump unrelated UI messages.
+                if not peek(ctypes.byref(message), hwnd, 0x031D, 0x031D, 1):
+                    return False
+                if message.message != 0x031D:  # WM_QUIT bypasses message filters.
+                    user.PostQuitMessage(message.wParam)
+                    raise RuntimeError("clipboard_sequence_unavailable")
+                return True
+
+            try:
+                yield changed
+            finally:
+                user.RemoveClipboardFormatListener(hwnd)
+        finally:
+            user.DestroyWindow(hwnd)
+
+    def read_notified_text(self, changed: Callable[[], bool], expected_pid: int) -> ClipboardUpdate | None:
+        """Only for corroborated PoE reads when no revision counter is available."""
+        if not changed():
+            return None
+
+        return self._read_revision(expected_pid, True, changed, notified=True)
+
     def _verified_owner(self, expected_pid: int, allow_ownerless: bool) -> int:
         try:
             owner = self._get_owner()
@@ -135,24 +189,35 @@ class PyWin32ClipboardBackend:
         sequence = self.sequence_number()
         if sequence == previous:
             return None
+        return self._read_revision(expected_pid, allow_ownerless, lambda: self.sequence_number() != sequence)
+
+    def _read_revision(self, expected_pid: int, allow_ownerless: bool, changed: Callable[[], bool],
+                       *, notified: bool = False) -> ClipboardUpdate:
+        def identity() -> tuple[int, str | None]:
+            try:
+                return self._verified_owner(expected_pid, allow_ownerless), None
+            except OwnerUnavailable as exc:
+                if not notified:
+                    raise
+                return 0, exc.reason
 
         self._open()
         try:
             # Opening can block, and fetching delayed data can trigger rendering.
-            if self.sequence_number() != sequence:
+            if changed():
                 raise RuntimeError("clipboard_sequence_changed")
-            owner = self._verified_owner(expected_pid, allow_ownerless)
+            owner = identity()
             try:
                 text = self._read_open_text()
             except Exception:
                 raise RuntimeError("clipboard_read_failed") from None
             if text is None:
                 raise RuntimeError("clipboard_text_unavailable")
-            if self._verified_owner(expected_pid, allow_ownerless) != owner:
+            if identity() != owner:
                 raise RuntimeError("clipboard_owner_mismatch")
-            if self.sequence_number() != sequence:
+            if changed():
                 raise RuntimeError("clipboard_sequence_changed")
-            return ClipboardUpdate(text, owner != 0)
+            return ClipboardUpdate(text, bool(owner[0]), owner[1], "clipboard_update" if notified else "sequence")
         finally:
             try:
                 self._clipboard.CloseClipboard()

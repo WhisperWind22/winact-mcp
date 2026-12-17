@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
 import time
 from typing import Any
@@ -28,6 +30,12 @@ class OwnerRefusal(FrameRefusal):
 def copy_at(op: CheckedAction, point: Point, guard: ScanGuard, *,
             allow_ownerless: bool = False,
             expected_hover: Any = None) -> tuple[ClipboardUpdate, Any]:
+    with ExitStack() as stack:
+        return _copy(op, point, guard, allow_ownerless, expected_hover, stack)
+
+
+def _copy(op: CheckedAction, point: Point, guard: ScanGuard, allow_ownerless: bool,
+          expected_hover: Any, stack: ExitStack) -> tuple[ClipboardUpdate, Any]:
     context, frame = op.context, op.frame
     if not context.check_policy("get_clipboard", {}) or not context.check_policy("mouse_move_relative", {}):
         raise FrameRefusal("policy_denied")
@@ -37,11 +45,21 @@ def copy_at(op: CheckedAction, point: Point, guard: ScanGuard, *,
     patch = frame.patch(*point)
     hovered = expected_hover
 
-    def sequence() -> int:
+    changed: Callable[[], bool] | None = None
+
+    def sequence() -> int | None:
+        nonlocal changed
         try:
             return int(clipboard.sequence_number())
-        except RuntimeError:
+        except RuntimeError as exc:
+            if (str(exc) != "clipboard_sequence_unavailable" or not allow_ownerless
+                    or not hasattr(clipboard, "watch_updates")):
+                raise FrameRefusal("clipboard_sequence_unavailable") from None
+        try:
+            changed = stack.enter_context(clipboard.watch_updates())
+        except (RuntimeError, OSError, AttributeError):
             raise FrameRefusal("clipboard_sequence_unavailable") from None
+        return None
 
     def before_copy() -> None:
         nonlocal sent_at, hovered
@@ -53,7 +71,11 @@ def copy_at(op: CheckedAction, point: Point, guard: ScanGuard, *,
             if expected_hover is not None and not same_pixels(hovered, expected_hover):
                 raise FrameRefusal("item_position_changed")
         # A revision supplied during pointer movement isn't the result of Ctrl+C.
-        if sequence() != previous:
+        if previous is not None:
+            current = sequence()
+            if current is not None and current != previous:
+                raise FrameRefusal("clipboard_sequence_changed")
+        if changed is not None and changed():
             raise FrameRefusal("clipboard_sequence_changed")
         sent_at = time.monotonic()
 
@@ -64,9 +86,15 @@ def copy_at(op: CheckedAction, point: Point, guard: ScanGuard, *,
         guard.sample(point)
         try:
             fresh = time.monotonic() - sent_at <= 1.0
-            update: ClipboardUpdate | None = clipboard.read_updated_text(
-                previous, frame.window.pid, allow_ownerless=allow_ownerless is True and fresh,
-            )
+            update: ClipboardUpdate | None
+            if changed is not None:
+                if not fresh:
+                    raise OwnerRefusal("freshness_expired")
+                update = clipboard.read_notified_text(changed, frame.window.pid)
+            else:
+                update = clipboard.read_updated_text(
+                    previous, frame.window.pid, allow_ownerless=allow_ownerless is True and fresh,
+                )
         except RuntimeError as exc:
             code = str(exc)
             # A recoverable clipboard error must not hide focus or cursor loss.

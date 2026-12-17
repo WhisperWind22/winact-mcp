@@ -524,6 +524,16 @@ class SendInputBackend(CountAwareInputBackend):
     def key_up(self, key: str) -> None:
         self._send([self._key_input(key, key_up=True)], stage="key")
 
+    def ctrl_click(self) -> None:
+        """Submit the entire chord in one non-interleaved SendInput batch."""
+        down, up = self._button_flags("left")
+        self._send([
+            self._key_input("ctrl", key_up=False),
+            self._mouse_input(down),
+            self._mouse_input(up),
+            self._key_input("ctrl", key_up=True),
+        ], stage="ctrl_click")
+
     def hotkey(self, *keys: str) -> None:
         self._send(
             [self._key_input(key, key_up=False) for key in keys]

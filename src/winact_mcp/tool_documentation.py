@@ -190,6 +190,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "control_lease_token": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
         "guard": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips.",
         "guard_mode": "strict checks all pixels; relaxed warns on target patch changes but requires the guard; off skips pixel guards. Neither relocates the point. Window, hit and lease checks always apply.",
+        "ctrl": "True sends one atomic Ctrl+left click using SendInput. False is a plain click. Never retry a sent or uncertain click.",
         "x": "Zero-based horizontal pixel in the original observe image.",
         "y": "Zero-based vertical pixel in the original observe image.",
         "effect": "Frame-relative rectangle to check after clicking. Choose a small area that identifies the expected result.",
