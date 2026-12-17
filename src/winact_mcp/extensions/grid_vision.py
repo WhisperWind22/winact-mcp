@@ -30,6 +30,26 @@ def geometry(region: Rectangle, size: int, rows: int | None = None) -> dict[str,
     }
 
 
+def _inventory_hint(tile: Any, empty: Any) -> str:
+    """Read-only estimate for textured inventory cells, never a free-space proof."""
+    import numpy as np
+
+    h, w = min(tile.shape[0], empty.shape[0]), min(tile.shape[1], empty.shape[1])
+    if min(h, w) < 16:
+        return "unknown"
+    # Ignore rulings and the glow at the outer edge. A small texture shift
+    # can affect many pixels, but should not hide a high-contrast icon.
+    margin = max(2, min(h, w) // 14)
+    interior = np.s_[margin:h-margin, margin:w-margin]
+    delta = np.subtract(tile[interior], empty[interior], dtype=np.int16)
+    peak = np.abs(delta, out=delta).max(axis=2)
+    if np.count_nonzero(peak > 22) >= peak.size * 0.25:
+        return "occupied"
+    if peak.max() <= 20 and np.count_nonzero(peak > 8) <= peak.size * 0.05:
+        return "empty"
+    return "unknown"
+
+
 def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectangle,
               outline_rgb: tuple[int, int, int] | None, rows: int | None = None) -> dict[str, Any]:
     """Require complete borders, not identical icons or a failed clipboard read."""
@@ -95,12 +115,22 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
             if (x, y) not in occupied and slot_match(view[ys[y]:ys[y+1], xs[x]:xs[x+1]], empty)}
     occupancy = [["occupied" if (x, y) in occupied else "empty" if (x, y) in free else "unknown"
                   for x in range(size)] for y in range(rows)]
+
+    if rows == 5 and outline_rgb is None:
+        # Only the read-only backpack map may use estimates. Stash sorting
+        # and empty_cells retain their original strict evidence contract.
+        for x, y in unmarked:
+            if (x, y) not in free:
+                occupancy[y][x] = _inventory_hint(view[ys[y]:ys[y+1], xs[x]:xs[x+1]], empty)
+
     def cells(state: str) -> list[dict[str, int]]:
         return [{"column": x+1, "row": y+1} for y, line in enumerate(occupancy)
                 for x, value in enumerate(line) if value == state]
 
     return {"grid": layout["grid"], "footprints": [item.model_dump() for item in found],
-            "empty_cells": cells("empty"), "unknown_cells": cells("unknown"), "occupancy": occupancy,
+            "empty_cells": [{"column": x+1, "row": y+1} for x, y in unmarked if (x, y) in free],
+            "unknown_cells": cells("unknown"), "occupancy": occupancy,
+            "occupancy_estimated": rows == 5 and outline_rgb is None,
             "points": [{"id": f.id, "x": region.left + (xs[f.column-1] + xs[f.column-1+f.width]) // 2,
                         "y": region.top + (ys[f.row-1] + ys[f.row-1+f.height]) // 2} for f in found]}
 

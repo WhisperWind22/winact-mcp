@@ -10652,7 +10652,7 @@
                 }
               ],
               "default": null,
-              "description": "One known-empty full cell. Returns an occupancy map; without outline_rgb, nonmatching cells are unknown."
+              "description": "One known-empty full cell. The 12x5 map without outline_rgb is a visual estimate, not permission to move."
             },
             "frame_id": {
               "description": "Current unused observation ID; this analysis does not consume it or send input.",

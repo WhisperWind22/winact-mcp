@@ -274,7 +274,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "frame_id": "Current unused observation ID; this analysis does not consume it or send input.",
         "region": "Omit for automatic visual calibration. Manual outer grid bounds require size.",
         "size": "12 or 24. Omit to detect; when supplied without region, require this size.",
-        "empty_reference": "One known-empty full cell. Returns an occupancy map; without outline_rgb, nonmatching cells are unknown.",
+        "empty_reference": "One known-empty full cell. The 12x5 map without outline_rgb is a visual estimate, not permission to move.",
         "rows": "Manual inventory only: use 5 with size 12 and region. Otherwise defaults to size.",
         "track_changes": "Return a short-lived snapshot_id and changed_points usable by inspect_many.",
         "since_id": "Compare to a grid_scan snapshot_id with identical geometry; expires in 120 seconds. Does not validate item identity.",

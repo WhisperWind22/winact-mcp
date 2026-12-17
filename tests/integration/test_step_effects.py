@@ -87,6 +87,28 @@ def test_hover_alone_is_not_an_effect(kind):
     run(d, scenario)
 
 
+def test_backpack_map_distinguishes_dark_texture_tint_and_ambiguous_specks():
+    d = GestureDesktop()
+    d.window['rect'] = rect(-40, 0, 840, 350)
+    d.pixels = np.full((350, 840, 3), 5, dtype=np.uint8)
+    d.pixels[:70, 70:140:2] += 4
+    d.pixels[8, 79] = 20
+    d.pixels[:70, 140:210, 2] = 30
+    d.pixels[31, 242] = 90
+
+    async def scenario(observe, call):
+        frame = await observe()
+        result, _ = await call('grid_scan', frame_id=frame['frame_id'], region=rect(0, 0, 840, 350),
+                               size=12, rows=5, empty_reference=rect(0, 0, 70, 70))
+        data = result['data']
+        assert data['occupancy_estimated']
+        assert data['occupancy'][0][:4] == ['empty', 'empty', 'occupied', 'unknown']
+        assert dict(column=2, row=1) not in data['empty_cells']
+        assert data['unknown_cells'] == [dict(column=4, row=1)]
+
+    run(d, scenario, 'poe2')
+
+
 @pytest.mark.parametrize('size,rows', [(12, 5), (12, 12), (24, 24)])
 def test_only_changed_nonempty_cells_are_reinspected_after_consumption(size, rows):
     d = GestureDesktop()
