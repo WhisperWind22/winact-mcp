@@ -160,7 +160,7 @@ class GridChanges:
         for index, point in enumerate(layout["cell_centers"]):
             y, x = divmod(index, size)
             tile = frame.pixels[ys[y]:ys[y+1], xs[x]:xs[x+1]]
-            digest = blake2b(np.ascontiguousarray(tile), digest_size=16).digest()
+            digest = blake2b(np.ascontiguousarray(tile).data, digest_size=16).digest()
             digests.append(digest)
             if previous and previous[2][index] == digest:
                 continue

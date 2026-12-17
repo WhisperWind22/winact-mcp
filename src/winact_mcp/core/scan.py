@@ -50,16 +50,16 @@ def layout_digest(frame: Frame, points: list[ScanPoint], guard: ScanGuard, allow
     if strict:
         digest.update(repr((guard.controls, guard.grid)).encode())
         for region in guard.controls:
-            digest.update(np.ascontiguousarray(region.crop(frame.pixels)))
+            digest.update(np.ascontiguousarray(region.crop(frame.pixels)).data)
         if guard.grid is not None:
-            digest.update(np.ascontiguousarray(guard.grid.crop(frame.pixels)))
+            digest.update(np.ascontiguousarray(guard.grid.crop(frame.pixels)).data)
     else:
         # Without visual proof never rebind previous descriptions to a new lease.
         digest.update(sha256(guard.op.token.encode()).digest())
     for point in points:
         digest.update(point.model_dump_json().encode())
         if strict:
-            digest.update(np.ascontiguousarray(frame.patch(*point.point).crop(frame.pixels)))
+            digest.update(np.ascontiguousarray(frame.patch(*point.point).crop(frame.pixels)).data)
     return digest.digest()
 
 
