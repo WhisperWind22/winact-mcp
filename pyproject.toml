@@ -68,7 +68,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-pythonpath = ["src", "scripts"]
+pythonpath = ["src", "scripts", "."]
 
 [tool.mypy]
 mypy_path = ["src", "scripts"]
