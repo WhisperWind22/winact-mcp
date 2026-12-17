@@ -519,12 +519,7 @@ def test_click_output_schema_unchanged_by_engine_evidence_fields() -> None:
     spec = get_tool_spec("click")
     assert spec.output_schema_status not in {"binary_payload_explicit", "mcp_image_explicit"}
     assert set(TOOL_RESULT_OUTPUT_SCHEMA["properties"]) == {
-        "status",
-        "tool",
-        "text",
-        "data",
-        "error",
-        "compatibility",
+        "status", "tool", "text", "data", "error", "compatibility", "lease_remaining_ms",
     }
 
 

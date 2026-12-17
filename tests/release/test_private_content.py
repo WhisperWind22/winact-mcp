@@ -239,6 +239,23 @@ def test_artifacts_reject_internal_workflow_files(tmp_path: Path, internal_direc
     assert all(f"/{internal_directory}/" in finding.path for finding in findings)
 
 
+def test_portable_checks_nested_modules_and_modified_vendor_files(tmp_path: Path) -> None:
+    artifact = tmp_path / "WinAct-0.1.1-windows-x64.zip"
+    library = io.BytesIO()
+    with zipfile.ZipFile(library, "w", compression=zipfile.ZIP_DEFLATED) as nested:
+        nested.writestr("ntpath.pyc", b"ordinary module")
+        nested.writestr("other.pyc", b"/home/fixture-account/project")
+    with zipfile.ZipFile(artifact, "w") as archive:
+        archive.writestr("WinAct/_internal/base_library.zip", library.getvalue())
+        archive.writestr("WinAct/_internal/cryptography/hazmat/bindings/_rust.pyd", b"/Users/alice/private")
+        archive.writestr("WinAct/_internal/other.zip", b"unexpected")
+    findings = release_checks.check_artifacts([artifact], None, [])
+    assert {f.path.split(":")[-1] for f in findings} == {
+        "other.pyc", "WinAct/_internal/cryptography/hazmat/bindings/_rust.pyd", "WinAct/_internal/other.zip",
+    }
+    assert all("fixture-account" not in f.render() for f in findings)
+
+
 def test_artifacts_scan_large_members_for_private_paths(tmp_path: Path) -> None:
     artifact = tmp_path / "example.whl"
     with zipfile.ZipFile(artifact, "w") as archive:

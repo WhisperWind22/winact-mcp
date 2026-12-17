@@ -444,7 +444,8 @@ def screenshot(
         media_type, payload, _ = _png_or_raw_payload(frame)
         if len(payload) > _MAX_BINARY_BYTES:
             raise ValueError("payload_too_large")
-        meta = _frame_metadata(context, frame) | {"media_type": media_type}
+        meta = _frame_metadata(context, frame)
+        meta["media_type"] = media_type
         envelope = ImageToolResultEnvelope(
             status="ok",
             tool="screenshot",

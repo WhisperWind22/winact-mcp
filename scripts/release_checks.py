@@ -9,6 +9,7 @@ import codecs
 import fnmatch
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -485,6 +486,41 @@ def archive_members(path: Path) -> list[tuple[str, bytes]]:
     raise ReleaseGateError(f"unsupported artifact type: {path}")
 
 
+# Upstream Windows wheels embed GitHub-hosted Rust and delvewheel build paths.
+# Match the reviewed *member bytes* as well as the name. Re-review on upgrade.
+_WINDOWS_VENDOR_SHA256 = {
+    "cryptography/hazmat/bindings/_rust.pyd": "2ae1a27cbab160132751b03aea62b83a397ba1c050e17e786204c1061dc3468b",  # pragma: allowlist secret
+    "pydantic_core/_pydantic_core.cp312-win_amd64.pyd": "4e5d4f530f6b453112b1d27186c94710c275d19cf765c1f212d9285d032ed2a4",  # pragma: allowlist secret
+    "rpds/rpds.cp312-win_amd64.pyd": "f2151350525864528ac0664f461ea49444b787834f05a0c96f34fb3ac2690046",  # pragma: allowlist secret
+    "numpy-2.5.5.dist-info/DELVEWHEEL": "cc37620df30a7d0a7b9b48d47bd91f589f42cf40fe69703a769d5df1f8576ea5",  # pragma: allowlist secret
+}
+_FROZEN_LIB = "WinAct/_internal/base_library.zip"
+
+
+def _portable_text(name: str, data: bytes, text: str) -> str:
+    prefix = "WinAct/_internal/"
+    if name.startswith(prefix):
+        expected = _WINDOWS_VENDOR_SHA256.get(name[len(prefix):])
+        if expected and hashlib.sha256(data).hexdigest() == expected:
+            return ""
+    if name in {prefix + "python312.dll", _FROZEN_LIB, _FROZEN_LIB + ":ntpath.pyc"}:
+        # CPython 3.12 ntpath.splitroot's literal docstring example, not a build path.
+        example = "splitroot('C:/{0}') == ('C:', '/', '{0}')".format("Users/Barney")
+        return text.replace(example, "")
+    return text
+
+
+def _portable_members(name: str, data: bytes) -> Iterable[tuple[str, bytes]]:
+    if name == _FROZEN_LIB:
+        with zipfile.ZipFile(io.BytesIO(data)) as library:
+            for entry in library.infolist():
+                validate_archive_member(entry.filename)
+                if not entry.filename.endswith(".pyc"):
+                    raise ReleaseGateError("unexpected frozen standard library member")
+                yield f"{name}:{entry.filename}", library.read(entry)
+    yield name, data
+
+
 def check_artifacts(artifacts: Sequence[Path], denylist: Path | None, must_not: Sequence[str]) -> list[Finding]:
     patterns = deny_patterns_from_markdown(denylist) if denylist else []
     content_markers = {
@@ -504,12 +540,20 @@ def check_artifacts(artifacts: Sequence[Path], denylist: Path | None, must_not: 
             if artifact.name.endswith(suffix):
                 source_root = artifact.name.removesuffix(suffix) + "/"
                 break
-        for name, data in archive_members(artifact):
+        portable = artifact.name.startswith("WinAct-") and artifact.name.endswith("-windows-x64.zip")
+        members = archive_members(artifact)
+        entries = (entry for member in members for entry in _portable_members(*member)) if portable else iter(members)
+        for name, data in entries:
             text = _decode_content(data, f"{artifact.name}:{name}")
             for marker in must_not:
                 if marker in name or (marker in content_markers and text and marker in text):
                     findings.append(Finding(f"{artifact.name}:{name}", "artifact contains denied marker", "custom deny rule [redacted]"))
+            if portable:
+                text = _portable_text(name, data, text)
             for pattern in simplified_pattern_hits(name, text, name_patterns):
+                if portable and ((name == _FROZEN_LIB and pattern == "**/*.zip")
+                                 or (name.startswith(_FROZEN_LIB + ":") and pattern == "**/*.pyc")):
+                    continue
                 findings.append(Finding(f"{artifact.name}:{name}", "artifact denylist pattern matched", pattern))
             # An sdist adds exactly one distribution root. A directory merely
             # named tests deeper in docs or runtime packages is not a fixture.

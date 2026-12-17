@@ -16,7 +16,6 @@ from winact_mcp.core.verification import ActionTimer, should_retry
 from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.state.input_state import release_owner_unblocked
 from winact_mcp.state.control_state import ControlLeaseExpiredError
-from winact_mcp.state.frames import FrameRefusal
 
 
 _SAFE_INTEGRITY_BANDS = frozenset(
@@ -496,6 +495,9 @@ class VerifiedActionEngine:
         releases held state and preserves failed releases (Pitfall 4) --
         cleanup runs even when the try body raised or returned early.
         """
+        # Importing pure semantic primitives must not load the frame models.
+        from winact_mcp.state.frames import FrameRefusal
+
         timer = ActionTimer(clock=self._clock)
         status = "COMPLETED"
         # These describe calls at our backend boundary, not application-level
