@@ -21,6 +21,7 @@ from winact_mcp.backends.capture import (
     adapt_capture_frame,
     select_capture_backend,
 )
+from winact_mcp.backends.input import InputValidationError, validate_input_sequence
 from winact_mcp.core.safe_output import (
     OutputMode,
     SafeOutputError,
@@ -278,7 +279,60 @@ def _execute_pending_external_providers(context: ToolContext) -> None:
             executions += 1
 
 
-def server_info(context: ToolContext) -> ToolResultEnvelope:
+def _input_capabilities(
+    context: ToolContext, tools: tuple[str, ...], enabled: bool,
+) -> dict[str, bool]:
+    """Report supported operations, not a guarantee of lease or target readiness."""
+    backend = context.backends.get("input")
+    if backend is None:
+        backend = context.backends.get("input_backend")
+
+    def available(tool: str, *methods: str, primitive: str | None = None) -> bool:
+        return (
+            enabled and tool in tools
+            and all(callable(getattr(backend, method, None)) for method in methods)
+            and context.check_policy(tool, {})
+            and (primitive is None or context.check_policy(primitive, {}))
+        )
+
+    def button_supported(button: str) -> bool:
+        try:
+            validate_input_sequence(backend, button=button)
+        except InputValidationError:
+            return False
+        return True
+
+    clicks = available("click", "click") or available("act_checked", "click", "move_to", primitive="click")
+    drag_methods = ("move_to", "mouse_down", "mouse_up")
+    drag = (
+        available("drag", *drag_methods)
+        or available("wow_drag_drop", *drag_methods)
+        or available("drag_checked", *drag_methods, primitive="drag")
+    )
+    left = (clicks or drag) and button_supported("left")
+    return {
+        "left_click": clicks and left,
+        "right_click": clicks and button_supported("right"),
+        "middle_click": clicks and button_supported("middle"),
+        "scroll": (
+            available("scroll", "scroll")
+            or available("scroll_checked", "move_to", "wheel_step", primitive="scroll")
+        ),
+        "keyboard": (
+            available("tap", "key_down", "key_up")
+            or available("hotkey", "hotkey")
+            or (available("keypress_checked", "key_down", "key_up", primitive="tap")
+                and context.check_policy("key_down", {}))
+        ),
+        "unicode": (
+            available("type_text", "type_text")
+            or available("type_text_checked", "type_text", primitive="type_text")
+        ) and getattr(backend, "unicode_available", False) is True,
+        "drag": drag and left,
+    }
+
+
+def server_info(context: ToolContext, *, available_tools: tuple[str, ...] = ()) -> ToolResultEnvelope:
     """Return public package/runtime details without machine-local paths."""
     _execute_pending_external_providers(context)
     from winact_mcp.provenance import build_identity, source_identity
@@ -287,11 +341,19 @@ def server_info(context: ToolContext) -> ToolResultEnvelope:
         sdk_version = version("mcp")
     except PackageNotFoundError:
         sdk_version = "unavailable"
+    policy_enabled = getattr(context.policy, "input_enabled", None)
+    input_config = context.config.get("input")
+    configured = input_config.get("enabled") if isinstance(input_config, dict) else None
+    input_enabled = (configured is True or policy_enabled is True) and (
+        configured is not False and policy_enabled is not False
+    )
     data = {
         "server_version": __version__,
         "mcp_sdk_version": sdk_version,
         "initialize_implementation_version_source": "initialize.result.serverInfo.version",
         "advertised_tools_source": "tools/list",
+        "available_tools": list(available_tools),
+        "input_capabilities": _input_capabilities(context, available_tools, input_enabled),
         "mcp_protocol": {
             "supported_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
             # ToolContext is shared; only initialize has the per-session answer.
@@ -333,10 +395,7 @@ def server_info(context: ToolContext) -> ToolResultEnvelope:
             "window_backend_injected": "windows" in context.backends,
             "input_backend_injected": "input" in context.backends,
             "input_backend_factory_injected": "input_backend_factory" in context.backends,
-            "input_enabled": bool(
-                getattr(context.policy, "input_enabled", False)
-                or (isinstance(context.config.get("input"), dict) and context.config["input"].get("enabled"))
-            ),
+            "input_enabled": input_enabled,
         },
         "backend_statuses": _public_backend_statuses(context),
         "desktop_security": (

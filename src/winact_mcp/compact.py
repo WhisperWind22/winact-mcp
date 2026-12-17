@@ -24,6 +24,7 @@ _ADVANCED = frozenset({
     "hold_before", "hold_after", "move_steps", "interval", "tick_ms", "tag",
     "element_name", "control_type", "activate", "foreground", "method", "backend",
     "verify_region", "expect_region", "verify_condition", "compact",
+    "require_tooltip_match", "image_format", "jpeg_quality", "ttl_seconds",
 })
 _EXAMPLES: dict[str, dict[str, Any]] = {
     "inspect_many": {"capture_tooltips": True, "delay_ms": 350},
@@ -40,10 +41,14 @@ def _schema(value: Any, *, brief: bool = False) -> Any:
         return [_schema(item, brief=brief) for item in value]
     if not isinstance(value, dict):
         return value
-    # Keep safety guidance and the route to full help even on large frame schemas.
-    return {key: _schema(item, brief=brief and key not in {"guard", "guards", "options"})
+    # The compact projection omits prose and redundant schema annotations,
+    # never validation rules. Full field descriptions remain in tool_help.
+    return {key: _schema(item, brief=brief)
             for key, item in value.items()
-            if not (isinstance(item, str) and (key == "title" or brief and key == "description"))}
+            if not (isinstance(item, str) and (key == "title" or brief and key == "description"))
+            and not (brief and key == "default" and item is None)
+            and not (brief and key == "type" and item == "string" and "enum" in value
+                     and all(isinstance(v, str) for v in value["enum"]))}
 
 
 def _reply(result: ToolResultEnvelope | CallToolResult) -> CallToolResult:
@@ -127,8 +132,9 @@ class CompactMCP(LeaseMCP):
 
     _compact = True
 
-    def __init__(self, *, config: dict[str, Any], **kwargs: Any) -> None:
+    def __init__(self, *, config: dict[str, Any], profile: str = "", **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        self._brief = profile == "poe2"
         self._defaults: dict[str, dict[str, Any]] = config.get("compact", {})
         self._strict_owner = config.get("poe2_require_clipboard_owner", False)
         self._help: dict[str, dict[str, Any]] = {}
@@ -157,6 +163,10 @@ class CompactMCP(LeaseMCP):
                 schema = tool.inputSchema
                 properties = schema["properties"]
                 advanced = (properties.keys() & _ADVANCED) - set(schema.get("required", ()))
+                if tool.name == "type_text_checked":
+                    advanced.discard("method")
+                if tool.name == "inspect_many" and "limit" in properties:
+                    advanced.add("limit")
                 defaults = self._defaults.get(tool.name, {})
                 visible = {k: v for k, v in properties.items() if k not in advanced}
                 documented = {**schema, "properties": dict(visible), "additionalProperties": False}
@@ -176,8 +186,16 @@ class CompactMCP(LeaseMCP):
                         details["example"] = {"options": example}
                     visible["options"] = {"type": "object", "description": "See tool_help(name)."}
                 self._help[tool.name] = details
-                projected = _schema({**documented, "properties": visible},
-                                    brief=tool.name == "plan_inventory" or "frame_id" in visible)
+                projection = {**documented, "properties": visible}
+                if tool.name == "action_sequence":
+                    # Keep the full discriminated union in tool_help. Sending
+                    # every nested action schema on each discovery is costly.
+                    projection.pop("$defs", None)
+                    visible["actions"] = {"type": "array", "minItems": 1, "maxItems": 12,
+                                          "items": {"type": "object"}, "description": "See tool_help(name)."}
+                    if "guard" in visible:
+                        visible["guard"] = {"type": ["object", "null"]}
+                projected = _schema(projection, brief=self._brief)
                 self._visible[tool.name] = tool.model_copy(update={
                     "inputSchema": projected, "outputSchema": _schema(tool.outputSchema),
                 })

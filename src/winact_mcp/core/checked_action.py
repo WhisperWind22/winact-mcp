@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from functools import partial
 from typing import Any, Literal
 
 from winact_mcp.core import input_service as inputs
@@ -28,15 +29,23 @@ class CheckedAction:
         self.data = data
         self.last: Any = None
 
-    def point_input(self, point: Point, guard: Rectangle, mode: GuardMode, *,
+    def point_input(self, point: Point, guard: Rectangle | None, mode: GuardMode, *,
                     effect: Rectangle | None = None, rgb: tuple[int, int, int] | None = None,
-                    point_id: str | None = None, ctrl: bool = False) -> None:
+                    point_id: str | None = None, ctrl: bool = False,
+                    button: Literal["left", "right", "middle"] = "left",
+                    shift: bool = False, alt: bool = False, click: bool = False) -> None:
         """Pixel policy for explicit clicks and hover scans only, never transfers."""
         from winact_mcp.core.scan_guard import _metrics
 
-        guard.crop(self.frame.pixels)
-        patch = self.frame.patch(*point)
-        regions: tuple[Rectangle, ...] = () if mode == "off" else (guard, patch)
+        hover = effect is None and not click
+        regions: tuple[Rectangle, ...] = ()
+        if guard is not None:
+            guard.crop(self.frame.pixels)
+            if mode != "off":
+                regions = (guard,)
+        patch_slot = len(regions)
+        if mode != "off":
+            regions += (self.frame.patch(*point),)
         baseline: Any = None
         condition: dict[str, Any] | None = None
         if effect is not None:
@@ -73,24 +82,27 @@ class CheckedAction:
                 return True
             if same_pixels(new, old):
                 return True
-            reason = ("control_changed", "item_patch_changed", "effect_changed")[slot]
+            if slot < patch_slot:
+                reason = "control_changed"
+            elif slot == patch_slot:
+                reason = "item_patch_changed"
+            else:
+                reason = "effect_changed"
             detail = _metrics(slot, old, new, reason)
             detail["region"] = regions[slot].model_dump()
             if point_id is not None:
                 detail["point_id"] = point_id
-            if mode == "relaxed" and slot == 1:
+            if mode == "relaxed" and (not hover or slot == patch_slot):
                 warnings = self.data.setdefault("warnings", [])
-                if not warnings or warnings[-1] != detail:
+                if detail not in warnings:
                     warnings.append(detail)
                 return True
             self.data.update(detail)
             return False
 
-        if effect is None:
-            self.execute(point, regions, hover=True, pixel_match=match)
-        else:
-            self.execute(point, regions, pixel_match=match, baseline=baseline, ctrl=ctrl,
-                         observe=lambda: self.target.crop(self.frame, effect), condition=condition)
+        observe = None if effect is None else lambda: self.target.crop(self.frame, effect)
+        self.execute(point, regions, hover=hover, pixel_match=match, baseline=baseline,
+                     ctrl=ctrl, shift=shift, alt=alt, button=button, observe=observe, condition=condition)
 
     def execute(self, point: Point, regions: tuple[Rectangle, ...], *,
                 endpoint: Point | None = None, baseline: Any = None,
@@ -99,7 +111,8 @@ class CheckedAction:
                 references: Mapping[Rectangle, Rectangle] | None = None,
                 pixel_match: Callable[[Any, Any], bool] = same_pixels,
                 before_copy: Callable[[], None] | None = None, hover: bool = False,
-                ctrl: bool = False) -> None:
+                ctrl: bool = False, button: Literal["left", "right", "middle"] = "left",
+                shift: bool = False, alt: bool = False) -> None:
         context, frame = self.context, self.frame
         start = frame.screen(point)
         end = frame.screen(endpoint) if endpoint else None
@@ -117,7 +130,7 @@ class CheckedAction:
         elif end:
             args = {"button": "left", "start_x": start[0], "start_y": start[1], "end_x": end[0], "end_y": end[1]}
         else:
-            args = {"button": "left", "x": start[0], "y": start[1], "clicks": 1, "force": False}
+            args = {"button": button, "x": start[0], "y": start[1], "clicks": 1, "force": False}
         check = inputs.preflight(context, primitive, args, x=start[0], y=start[1],
                                  expected_hwnd=frame.window.hwnd, fail_on_mismatch=True,
                                  require_control_lease=True, control_lease_token=self.token)
@@ -125,16 +138,24 @@ class CheckedAction:
             raise FrameRefusal(check.error or "input_refused")
         if inputs.action_engine(context) is None:
             raise FrameRefusal("action_engine_unavailable")
-        if ctrl and not context.check_policy("key_down", {"key": "ctrl"}):
-            raise FrameRefusal("policy_denied")
-        prepared = inputs.validated_backend(context, primitive, None, keys=["ctrl"] if ctrl else keys,
-                                             button=None if keys or hover else "left")
+        modifiers = tuple(key for key, active in (("ctrl", ctrl), ("shift", shift), ("alt", alt)) if active)
+        for key in modifiers:
+            if not context.check_policy("key_down", {"key": key}):
+                raise FrameRefusal("policy_denied")
+        prepared = inputs.validated_backend(context, primitive, None, keys=modifiers or keys,
+                                             button=None if keys or hover else button)
         if isinstance(prepared, ToolResultEnvelope):
             raise FrameRefusal(prepared.error or "input_unavailable")
         name, backend = prepared
-        chord = getattr(backend, "ctrl_click", None) if ctrl else None
-        if ctrl and not callable(chord):
-            raise FrameRefusal("atomic_click_unavailable")
+        chord: Callable[[], None] | None = None
+        if modifiers:
+            modified_click = getattr(backend, "modified_click", None)
+            if callable(modified_click):
+                chord = partial(modified_click, button, modifiers)
+            elif button == "left" and modifiers == ("ctrl",):
+                chord = getattr(backend, "ctrl_click", None)
+            if not callable(chord):
+                raise FrameRefusal("atomic_click_unavailable")
         coords = tuple(CoordinateRequest("virtual_physical_px", *p) for p in points)
         plan = ActionPlan(tool=primitive, coordinates=coords[0], additional_coordinates=coords[1:],
                           expected_hwnd=frame.window.hwnd, fail_on_mismatch=True,
@@ -182,25 +203,27 @@ class CheckedAction:
                         self.data["pointer_moved"] = True
                         validate(start)
                     self.data["input_sent"] = None
-                    if chord is not None:
-                        held.key_down("ctrl", name)
-                    held.mouse_down("left", name)
-                    if chord is not None:
-                        try:
+                    for key in modifiers:
+                        held.key_down(key, name)
+                    held.mouse_down(button, name)
+                    try:
+                        if chord is not None:
                             chord()
-                        except ActionDeliveryError as exc:
-                            # Retain only downs not paired by the inserted prefix.
-                            # The action engine releases those on every exit.
-                            if exc.inserted != 2:
-                                held.mouse_up("left", name)
-                            if not exc.inserted:
-                                held.key_up("ctrl", name)
-                            self.data["input_sent"] = exc.inserted > 0
-                            raise
-                        held.key_up("ctrl", name)
-                    else:
-                        backend.click(None, None, clicks=1, interval=0, button="left")
-                    held.mouse_up("left", name)
+                        else:
+                            backend.click(None, None, clicks=1, interval=0, button=button)
+                    except ActionDeliveryError as exc:
+                        # Downs, button pair, reversed ups: retain only unmatched
+                        # downs in the inserted prefix for action-engine cleanup.
+                        if exc.inserted != len(modifiers) + 1:
+                            held.mouse_up(button, name)
+                        for index, key in enumerate(modifiers):
+                            if exc.inserted <= index or exc.inserted >= exc.requested - index:
+                                held.key_up(key, name)
+                        self.data["input_sent"] = exc.inserted > 0
+                        raise
+                    held.mouse_up(button, name)
+                    for key in reversed(modifiers):
+                        held.key_up(key, name)
                 self.data.update(input_sent=True, last_confirmed_step="copy_sent" if keys else "input_sent")
                 return receipt
             except FrameRefusal as exc:

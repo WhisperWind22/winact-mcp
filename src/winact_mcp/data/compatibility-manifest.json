@@ -1,9 +1,9 @@
 {
-  "expected_tool_count": 76,
+  "expected_tool_count": 81,
   "exposure_modes": {
     "all": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -7081,7 +7081,7 @@
         }
       },
       {
-        "description": "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.",
+        "description": "Capture foreground window or crop. Single-use frame_id, 30s by default (max 120s); next observe replaces it. Use original pixels.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7119,9 +7119,33 @@
             }
           },
           "properties": {
+            "compact": {
+              "default": false,
+              "description": "Return the frame ID and geometry without transferring an image.",
+              "title": "Compact",
+              "type": "boolean"
+            },
             "hwnd": {
               "description": "Required foreground handle from active_window. The tool never activates another window.",
               "title": "Hwnd",
+              "type": "integer"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG. Verification always uses the original pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
               "type": "integer"
             },
             "region": {
@@ -7135,6 +7159,14 @@
               ],
               "default": null,
               "description": "Optional window-relative rectangle in physical pixels. Defaults to the visible window bounds."
+            },
+            "ttl_seconds": {
+              "default": 30,
+              "description": "Single-use lifetime, 1–120 seconds. Does not extend a control lease.",
+              "maximum": 120,
+              "minimum": 1,
+              "title": "Ttl Seconds",
+              "type": "integer"
             }
           },
           "required": [
@@ -7271,7 +7303,7 @@
         }
       },
       {
-        "description": "Click once, optionally with ctrl=true for atomic Ctrl+left click. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
+        "description": "Click once with optional modifiers. Check input_sent separately from effect_verified. Never replay on timeout.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -7309,6 +7341,29 @@
             }
           },
           "properties": {
+            "alt": {
+              "default": false,
+              "description": "Include Alt in the native click batch.",
+              "title": "Alt",
+              "type": "boolean"
+            },
+            "button": {
+              "default": "left",
+              "description": "Mouse button: left, right or middle.",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ],
+              "title": "Button",
+              "type": "string"
+            },
+            "compact": {
+              "default": false,
+              "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
+              "title": "Compact",
+              "type": "boolean"
+            },
             "control_lease_token": {
               "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "title": "Control Lease Token",
@@ -7316,7 +7371,7 @@
             },
             "ctrl": {
               "default": false,
-              "description": "True sends one atomic Ctrl+left click using SendInput. False is a plain click. Never retry a sent or uncertain click.",
+              "description": "Include Ctrl in the native mouse input batch.",
               "title": "Ctrl",
               "type": "boolean"
             },
@@ -7335,7 +7390,7 @@
             },
             "guard_mode": {
               "default": "strict",
-              "description": "strict checks all pixels; relaxed warns on target patch changes but requires the guard; off skips pixel guards. Neither relocates the point. Window, hit and lease checks always apply.",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
               "enum": [
                 "strict",
                 "relaxed",
@@ -7343,6 +7398,30 @@
               ],
               "title": "Guard Mode",
               "type": "string"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG for returned evidence, not guard pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
+              "type": "integer"
+            },
+            "return_frame": {
+              "default": false,
+              "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
+              "title": "Return Frame",
+              "type": "boolean"
             },
             "rgb": {
               "anyOf": [
@@ -7369,6 +7448,12 @@
               "default": null,
               "description": "Optional expected RGB at the effect rectangle center. Otherwise require a visible change in that rectangle.",
               "title": "Rgb"
+            },
+            "shift": {
+              "default": false,
+              "description": "Include Shift in the native mouse input batch.",
+              "title": "Shift",
+              "type": "boolean"
             },
             "timeout_ms": {
               "default": 1000,
@@ -7570,6 +7655,12 @@
               "title": "Allow Ownerless",
               "type": "boolean"
             },
+            "compact": {
+              "default": false,
+              "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
+              "title": "Compact",
+              "type": "boolean"
+            },
             "control_lease_token": {
               "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "title": "Control Lease Token",
@@ -7583,6 +7674,17 @@
             "guard": {
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
             },
             "guards": {
               "anyOf": [
@@ -7599,6 +7701,36 @@
               "default": null,
               "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid.",
               "title": "Guards"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG for returned evidence, not guard pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
+              "type": "integer"
+            },
+            "require_tooltip_match": {
+              "default": true,
+              "description": "False allows fresh parsed text without OCR or a repeat. Foreign owners and strict server policy still block.",
+              "title": "Require Tooltip Match",
+              "type": "boolean"
+            },
+            "return_frame": {
+              "default": false,
+              "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
+              "title": "Return Frame",
+              "type": "boolean"
             },
             "timeout_ms": {
               "default": 800,
@@ -9462,7 +9594,7 @@
             },
             "guard_mode": {
               "default": "strict",
-              "description": "strict checks all pixels; relaxed warns on target patch changes but requires the guard; off skips pixel guards. Neither relocates the point. Window, hit and lease checks always apply.",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
               "enum": [
                 "strict",
                 "relaxed",
@@ -9935,7 +10067,7 @@
               "type": "string"
             },
             "end": {
-              "description": "Drag end [x, y] in original frame pixels. The actual view displacement is measured separately.",
+              "description": "Drag end [x,y] in frame pixels.",
               "maxItems": 2,
               "minItems": 2,
               "prefixItems": [
@@ -9967,7 +10099,7 @@
               "type": "array"
             },
             "start": {
-              "description": "Drag start [x, y] in original frame pixels.",
+              "description": "Drag start [x,y] in frame pixels.",
               "maxItems": 2,
               "minItems": 2,
               "prefixItems": [
@@ -10127,7 +10259,7 @@
         }
       },
       {
-        "description": "Direct only. Read up to 20 of 1–576 points. Ctrl+C overwrites clipboard up to twice per item. Check usable, text_ref, retry_indices. Resume with fresh frame and resume_id.",
+        "description": "Ctrl+C at 1–576 points, 20 per page (max 50). Check usable and retry_indices. Resume with fresh frame and resume_id.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -10236,6 +10368,17 @@
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
+            },
             "guards": {
               "anyOf": [
                 {
@@ -10252,6 +10395,14 @@
               "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid.",
               "title": "Guards"
             },
+            "limit": {
+              "default": 20,
+              "description": "Points in one page, 1–50 (default 20).",
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
             "points": {
               "description": "1–576 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
               "items": {
@@ -10259,6 +10410,12 @@
               },
               "title": "Points",
               "type": "array"
+            },
+            "require_tooltip_match": {
+              "default": true,
+              "description": "False allows fresh parsed text without OCR or a repeat. Foreign owners and strict server policy still block.",
+              "title": "Require Tooltip Match",
+              "type": "boolean"
             },
             "resume_id": {
               "anyOf": [
@@ -11193,11 +11350,1687 @@
           "title": "ToolResultEnvelope",
           "type": "object"
         }
+      },
+      {
+        "description": "Move to x,y and send wheel notches. No replay.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "compact": {
+              "default": false,
+              "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
+              "title": "Compact",
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "ctrl": {
+              "default": false,
+              "description": "Include Ctrl in the native mouse input batch.",
+              "title": "Ctrl",
+              "type": "boolean"
+            },
+            "direction": {
+              "description": "Wheel direction: up, down, left or right.",
+              "enum": [
+                "up",
+                "down",
+                "left",
+                "right"
+              ],
+              "title": "Direction",
+              "type": "string"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG for returned evidence, not guard pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "interval_ms": {
+              "default": 60,
+              "description": "Delay between wheel notches, 0–1000 ms.",
+              "maximum": 1000,
+              "minimum": 0,
+              "title": "Interval Ms",
+              "type": "integer"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
+              "type": "integer"
+            },
+            "return_frame": {
+              "default": false,
+              "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
+              "title": "Return Frame",
+              "type": "boolean"
+            },
+            "shift": {
+              "default": false,
+              "description": "Include Shift in the native mouse input batch.",
+              "title": "Shift",
+              "type": "boolean"
+            },
+            "steps": {
+              "default": 1,
+              "description": "1–30 wheel notches.",
+              "maximum": 30,
+              "minimum": 1,
+              "title": "Steps",
+              "type": "integer"
+            },
+            "x": {
+              "description": "Zero-based horizontal pixel in the original observe image.",
+              "title": "X",
+              "type": "integer"
+            },
+            "y": {
+              "description": "Zero-based vertical pixel in the original observe image.",
+              "title": "Y",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "x",
+            "y",
+            "direction",
+            "control_lease_token"
+          ],
+          "title": "scroll_checkedArguments",
+          "type": "object"
+        },
+        "name": "scroll_checked",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Lease Remaining Ms",
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Press a physical scan-code key with optional modifiers in the foreground window.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "compact": {
+              "default": false,
+              "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
+              "title": "Compact",
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "duration_ms": {
+              "default": 60,
+              "description": "Requested duration in milliseconds.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Duration Ms",
+              "type": "integer"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG for returned evidence, not guard pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
+              "type": "integer"
+            },
+            "key": {
+              "description": "Physical scan code: letter, digit, F1–F12, Esc, Enter, Tab, Space, Backspace, Delete, arrows, Home, End, PageUp or PageDown.",
+              "title": "Key",
+              "type": "string"
+            },
+            "modifiers": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Distinct modifiers: ctrl, shift, alt.",
+              "title": "Modifiers"
+            },
+            "return_frame": {
+              "default": false,
+              "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
+              "title": "Return Frame",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "frame_id",
+            "key",
+            "control_lease_token"
+          ],
+          "title": "keypress_checkedArguments",
+          "type": "object"
+        },
+        "name": "keypress_checked",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Lease Remaining Ms",
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Type one line in the focused field. Clipboard mode overwrites the clipboard. Never sends Enter.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "clear_first": {
+              "default": false,
+              "description": "Select existing content with Ctrl+A before typing. No Enter is appended.",
+              "title": "Clear First",
+              "type": "boolean"
+            },
+            "compact": {
+              "default": false,
+              "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
+              "title": "Compact",
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "force": {
+              "default": false,
+              "description": "Explicit request allowed only by configured policy; it does not grant missing input permission, a lease, or access to an incorrect explicit hwnd.",
+              "title": "Force",
+              "type": "boolean"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG for returned evidence, not guard pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
+              "type": "integer"
+            },
+            "method": {
+              "default": "unicode",
+              "description": "unicode sends UTF-16 directly. clipboard overwrites the clipboard and sends Ctrl+V.",
+              "enum": [
+                "unicode",
+                "clipboard"
+              ],
+              "title": "Method",
+              "type": "string"
+            },
+            "return_frame": {
+              "default": false,
+              "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
+              "title": "Return Frame",
+              "type": "boolean"
+            },
+            "text": {
+              "description": "One line, up to 4096 characters; never enter secrets.",
+              "maxLength": 4096,
+              "minLength": 1,
+              "title": "Text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "frame_id",
+            "text",
+            "control_lease_token"
+          ],
+          "title": "type_text_checkedArguments",
+          "type": "object"
+        },
+        "name": "type_text_checked",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Lease Remaining Ms",
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Drag once between frame points. Use move_verified for items.",
+        "inputSchema": {
+          "$defs": {
+            "Position": {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "title": "Position",
+              "type": "object"
+            },
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "button": {
+              "default": "left",
+              "description": "Mouse button: left, right or middle.",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ],
+              "title": "Button",
+              "type": "string"
+            },
+            "compact": {
+              "default": false,
+              "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
+              "title": "Compact",
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "duration_ms": {
+              "default": 400,
+              "description": "Requested duration in milliseconds.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Duration Ms",
+              "type": "integer"
+            },
+            "end": {
+              "$ref": "#/$defs/Position",
+              "description": "End point {x,y} in frame pixels."
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG for returned evidence, not guard pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
+              "type": "integer"
+            },
+            "return_frame": {
+              "default": false,
+              "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
+              "title": "Return Frame",
+              "type": "boolean"
+            },
+            "start": {
+              "$ref": "#/$defs/Position",
+              "description": "Start point {x,y} in frame pixels."
+            }
+          },
+          "required": [
+            "frame_id",
+            "start",
+            "end",
+            "control_lease_token"
+          ],
+          "title": "drag_checkedArguments",
+          "type": "object"
+        },
+        "name": "drag_checked",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Lease Remaining Ms",
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "1–12 UI steps in original frame coordinates. No combat, loops or replay. Check steps before continuing.",
+        "inputSchema": {
+          "$defs": {
+            "Click": {
+              "additionalProperties": false,
+              "properties": {
+                "alt": {
+                  "default": false,
+                  "title": "Alt",
+                  "type": "boolean"
+                },
+                "button": {
+                  "default": "left",
+                  "enum": [
+                    "left",
+                    "right",
+                    "middle"
+                  ],
+                  "title": "Button",
+                  "type": "string"
+                },
+                "ctrl": {
+                  "default": false,
+                  "title": "Ctrl",
+                  "type": "boolean"
+                },
+                "effect": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "shift": {
+                  "default": false,
+                  "title": "Shift",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "click",
+                  "title": "Type",
+                  "type": "string"
+                },
+                "x": {
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "type"
+              ],
+              "title": "Click",
+              "type": "object"
+            },
+            "Drag": {
+              "additionalProperties": false,
+              "properties": {
+                "button": {
+                  "default": "left",
+                  "enum": [
+                    "left",
+                    "right",
+                    "middle"
+                  ],
+                  "title": "Button",
+                  "type": "string"
+                },
+                "duration_ms": {
+                  "default": 400,
+                  "maximum": 5000,
+                  "minimum": 0,
+                  "title": "Duration Ms",
+                  "type": "integer"
+                },
+                "end": {
+                  "$ref": "#/$defs/Position"
+                },
+                "start": {
+                  "$ref": "#/$defs/Position"
+                },
+                "type": {
+                  "const": "drag",
+                  "title": "Type",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "start",
+                "end"
+              ],
+              "title": "Drag",
+              "type": "object"
+            },
+            "Keypress": {
+              "additionalProperties": false,
+              "properties": {
+                "duration_ms": {
+                  "default": 60,
+                  "maximum": 5000,
+                  "minimum": 0,
+                  "title": "Duration Ms",
+                  "type": "integer"
+                },
+                "key": {
+                  "title": "Key",
+                  "type": "string"
+                },
+                "modifiers": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 3,
+                  "title": "Modifiers",
+                  "type": "array"
+                },
+                "type": {
+                  "const": "keypress",
+                  "title": "Type",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "key"
+              ],
+              "title": "Keypress",
+              "type": "object"
+            },
+            "Position": {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "title": "Position",
+              "type": "object"
+            },
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            },
+            "Scroll": {
+              "additionalProperties": false,
+              "properties": {
+                "ctrl": {
+                  "default": false,
+                  "title": "Ctrl",
+                  "type": "boolean"
+                },
+                "direction": {
+                  "enum": [
+                    "up",
+                    "down",
+                    "left",
+                    "right"
+                  ],
+                  "title": "Direction",
+                  "type": "string"
+                },
+                "interval_ms": {
+                  "default": 60,
+                  "maximum": 1000,
+                  "minimum": 0,
+                  "title": "Interval Ms",
+                  "type": "integer"
+                },
+                "shift": {
+                  "default": false,
+                  "title": "Shift",
+                  "type": "boolean"
+                },
+                "steps": {
+                  "default": 1,
+                  "maximum": 30,
+                  "minimum": 1,
+                  "title": "Steps",
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "scroll",
+                  "title": "Type",
+                  "type": "string"
+                },
+                "x": {
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "type",
+                "direction"
+              ],
+              "title": "Scroll",
+              "type": "object"
+            },
+            "TypeText": {
+              "additionalProperties": false,
+              "properties": {
+                "clear_first": {
+                  "default": false,
+                  "title": "Clear First",
+                  "type": "boolean"
+                },
+                "force": {
+                  "default": false,
+                  "title": "Force",
+                  "type": "boolean"
+                },
+                "method": {
+                  "default": "unicode",
+                  "enum": [
+                    "unicode",
+                    "clipboard"
+                  ],
+                  "title": "Method",
+                  "type": "string"
+                },
+                "text": {
+                  "maxLength": 4096,
+                  "minLength": 1,
+                  "title": "Text",
+                  "type": "string"
+                },
+                "type": {
+                  "const": "type_text",
+                  "title": "Type",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "text"
+              ],
+              "title": "TypeText",
+              "type": "object"
+            },
+            "Wait": {
+              "additionalProperties": false,
+              "properties": {
+                "ms": {
+                  "maximum": 5000,
+                  "minimum": 0,
+                  "title": "Ms",
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "wait",
+                  "title": "Type",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "ms"
+              ],
+              "title": "Wait",
+              "type": "object"
+            }
+          },
+          "properties": {
+            "actions": {
+              "description": "1–12 click, wait, scroll, keypress, type_text or drag objects. No combat. No automatic retries.",
+              "items": {
+                "discriminator": {
+                  "mapping": {
+                    "click": "#/$defs/Click",
+                    "drag": "#/$defs/Drag",
+                    "keypress": "#/$defs/Keypress",
+                    "scroll": "#/$defs/Scroll",
+                    "type_text": "#/$defs/TypeText",
+                    "wait": "#/$defs/Wait"
+                  },
+                  "propertyName": "type"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/Click"
+                  },
+                  {
+                    "$ref": "#/$defs/Scroll"
+                  },
+                  {
+                    "$ref": "#/$defs/Drag"
+                  },
+                  {
+                    "$ref": "#/$defs/Keypress"
+                  },
+                  {
+                    "$ref": "#/$defs/TypeText"
+                  },
+                  {
+                    "$ref": "#/$defs/Wait"
+                  }
+                ]
+              },
+              "maxItems": 12,
+              "minItems": 1,
+              "title": "Actions",
+              "type": "array"
+            },
+            "compact": {
+              "default": false,
+              "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
+              "title": "Compact",
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
+              "title": "Control Lease Token",
+              "type": "string"
+            },
+            "frame_id": {
+              "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
+              "title": "Frame Id",
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+            },
+            "guard_mode": {
+              "default": "strict",
+              "description": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ],
+              "title": "Guard Mode",
+              "type": "string"
+            },
+            "image_format": {
+              "default": "png",
+              "description": "PNG or JPEG for returned evidence, not guard pixels.",
+              "enum": [
+                "png",
+                "jpeg"
+              ],
+              "title": "Image Format",
+              "type": "string"
+            },
+            "jpeg_quality": {
+              "default": 85,
+              "description": "JPEG encoding quality, 1–100.",
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Jpeg Quality",
+              "type": "integer"
+            },
+            "return_frame": {
+              "default": false,
+              "description": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
+              "title": "Return Frame",
+              "type": "boolean"
+            },
+            "stop_on_error": {
+              "default": true,
+              "description": "False may continue past an unmet visual effect, never a target change or uncertain delivery.",
+              "title": "Stop On Error",
+              "type": "boolean"
+            },
+            "timeout_ms": {
+              "default": 1000,
+              "description": "Observation budget in milliseconds (0–5000). Never retries input.",
+              "title": "Timeout Ms",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "actions",
+            "control_lease_token"
+          ],
+          "title": "action_sequenceArguments",
+          "type": "object"
+        },
+        "name": "action_sequence",
+        "outputSchema": {
+          "$defs": {
+            "ImagePayload": {
+              "additionalProperties": false,
+              "description": "Explicit image metadata when a tool returns an MCP Image content block.",
+              "properties": {
+                "bytes": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Bytes"
+                },
+                "height": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Height"
+                },
+                "media_type": {
+                  "default": "image/png",
+                  "title": "Media Type",
+                  "type": "string"
+                },
+                "width": {
+                  "anyOf": [
+                    {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Width"
+                }
+              },
+              "title": "ImagePayload",
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "description": "Envelope accompanying tools whose primary MCP result is an Image block.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ImagePayload"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Lease Remaining Ms",
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
       }
     ],
     "default": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -17618,7 +19451,7 @@
     ],
     "desktop": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {},
@@ -20168,7 +22001,7 @@
     ],
     "diagnostics": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {},
@@ -20854,7 +22687,7 @@
     ],
     "native": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -27275,7 +29108,7 @@
     ],
     "observe": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -28111,7 +29944,7 @@
     ],
     "poe2": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {},
@@ -28253,13 +30086,10 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private."
+              ]
             },
             "duration_ms": {
               "default": 0,
-              "description": "Requested duration in milliseconds.",
               "type": "integer"
             },
             "expected_app": {
@@ -28270,9 +30100,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Expected application name for target checking; use fail_on_mismatch when a mismatch must stop input."
+              ]
             },
             "expected_window": {
               "anyOf": [
@@ -28282,26 +30110,20 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Expected window-title text for target checking; use fail_on_mismatch when a mismatch must stop input."
+              ]
             },
             "fail_on_mismatch": {
               "default": false,
-              "description": "Refuse an application/title mismatch instead of only reporting it, subject to the explicit force policy.",
               "type": "boolean"
             },
             "force": {
               "default": false,
-              "description": "Explicit request allowed only by configured policy; it does not grant missing input permission, a lease, or access to an incorrect explicit hwnd.",
               "type": "boolean"
             },
             "key": {
-              "description": "One supported key name, such as enter, escape, ctrl or a.",
               "type": "string"
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
             }
           },
@@ -28439,12 +30261,10 @@
           "additionalProperties": false,
           "properties": {
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
             },
             "release_common": {
               "default": true,
-              "description": "Also send releases for common keys/buttons, even if not tracked; false limits cleanup to tracked input.",
               "type": "boolean"
             }
           },
@@ -28515,21 +30335,17 @@
           "properties": {
             "force": {
               "default": false,
-              "description": "Request replacing an existing lease. Requires permission and successful cleanup.",
               "type": "boolean"
             },
             "owner": {
               "default": "agent",
-              "description": "Human-readable lease owner label; authorization uses the token, not this label.",
               "type": "string"
             },
             "renew_token": {
-              "description": "Extend this active lease without replacing it. Never combine with force.",
               "type": "string"
             },
             "ttl_ms": {
               "default": 30000,
-              "description": "Requested control-lease lifetime in milliseconds; acquire a new lease after expiry.",
               "type": "integer"
             }
           },
@@ -28600,7 +30416,6 @@
           "properties": {
             "force": {
               "default": false,
-              "description": "Request the explicit policy-controlled release path without a matching token; cleanup must still succeed.",
               "type": "boolean"
             },
             "owner": {
@@ -28611,9 +30426,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Legacy descriptive label; it is ignored for authorization. Supply token or use the explicitly permitted force path."
+              ]
             },
             "token": {
               "anyOf": [
@@ -28623,9 +30436,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Private authorization token returned by control_lease_acquire."
+              ]
             }
           },
           "type": "object"
@@ -28766,18 +30577,14 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Application-name filter for window discovery; omit to leave it unrestricted."
+              ]
             },
             "limit": {
               "default": 80,
-              "description": "Maximum number of returned entries; the tool also applies its own bounded limit.",
               "type": "integer"
             },
             "visible_only": {
               "default": true,
-              "description": "Limit discovery to visible windows when true.",
               "type": "boolean"
             },
             "window_title": {
@@ -28788,9 +30595,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Window-title filter for discovery; omit to leave it unrestricted."
+              ]
             }
           },
           "type": "object"
@@ -28859,7 +30664,6 @@
           "additionalProperties": false,
           "properties": {
             "hwnd": {
-              "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "type": "integer"
             }
           },
@@ -28927,7 +30731,7 @@
         }
       },
       {
-        "description": "Capture a visible foreground window or window-relative crop. Returns a single-use frame_id valid for 30 seconds; the next observe replaces it. Use original image pixels, not preview pixels.",
+        "description": "Capture foreground window or crop. Single-use frame_id, 30s by default (max 120s); next observe replaces it. Use original pixels.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -28962,8 +30766,10 @@
           "additionalProperties": false,
           "properties": {
             "hwnd": {
-              "description": "Required foreground handle from active_window. The tool never activates another window.",
               "type": "integer"
+            },
+            "options": {
+              "type": "object"
             },
             "region": {
               "anyOf": [
@@ -28973,9 +30779,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Optional window-relative rectangle in physical pixels. Defaults to the visible window bounds."
+              ]
             }
           },
           "required": [
@@ -29042,7 +30846,7 @@
         }
       },
       {
-        "description": "Click once, optionally with ctrl=true for atomic Ctrl+left click. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check input_sent separately from effect_verified; never replay on timeout.",
+        "description": "Click once with optional modifiers. Check input_sent separately from effect_verified. Never replay on timeout.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -29076,6 +30880,18 @@
           },
           "additionalProperties": false,
           "properties": {
+            "alt": {
+              "default": false,
+              "type": "boolean"
+            },
+            "button": {
+              "default": "left",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ]
+            },
             "control_lease_token": {
               "type": "string"
             },
@@ -29090,8 +30906,7 @@
               "type": "string"
             },
             "guard": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+              "$ref": "#/$defs/Rectangle"
             },
             "guard_mode": {
               "default": "strict",
@@ -29099,12 +30914,14 @@
                 "strict",
                 "relaxed",
                 "off"
-              ],
-              "type": "string"
+              ]
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
+            },
+            "return_frame": {
+              "default": false,
+              "type": "boolean"
             },
             "rgb": {
               "anyOf": [
@@ -29127,8 +30944,11 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
+            },
+            "shift": {
+              "default": false,
+              "type": "boolean"
             },
             "x": {
               "type": "integer"
@@ -29247,8 +31067,15 @@
               "type": "string"
             },
             "guard": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+              "$ref": "#/$defs/Rectangle"
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
             },
             "guards": {
               "anyOf": [
@@ -29261,13 +31088,14 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid."
+              ]
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
+            },
+            "return_frame": {
+              "default": false,
+              "type": "boolean"
             },
             "x": {
               "type": "integer"
@@ -29389,8 +31217,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "destination": {
               "$ref": "#/$defs/Rectangle"
@@ -29406,15 +31233,13 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "frame_id": {
               "type": "string"
             },
             "guard": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+              "$ref": "#/$defs/Rectangle"
             },
             "mode": {
               "enum": [
@@ -29423,11 +31248,9 @@
                 "place",
                 "poe2",
                 "recover"
-              ],
-              "type": "string"
+              ]
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
             },
             "source": {
@@ -29544,11 +31367,9 @@
           "additionalProperties": false,
           "properties": {
             "hwnd": {
-              "description": "Exact foreground window handle. No activation or input is attempted.",
               "type": "integer"
             },
             "regions": {
-              "description": "One to 16 rectangles with unique id, left, top, width and height in original window-relative pixels.",
               "items": {
                 "$ref": "#/$defs/NamedRegion"
               },
@@ -29701,7 +31522,6 @@
           "additionalProperties": false,
           "properties": {
             "control_lease_token": {
-              "description": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
               "type": "string"
             }
           },
@@ -29912,8 +31732,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "id": {
                   "maxLength": 64,
@@ -29935,8 +31754,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 }
               },
               "required": [
@@ -29964,8 +31782,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "footprints": {
               "anyOf": [
@@ -29979,8 +31796,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "grid": {
               "$ref": "#/$defs/Grid"
@@ -29997,8 +31813,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "sort_items": {
               "anyOf": [
@@ -30012,8 +31827,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             }
           },
           "required": [
@@ -30091,11 +31905,9 @@
                     "equipment",
                     "backpack",
                     "stash"
-                  ],
-                  "type": "string"
+                  ]
                 },
                 "index": {
-                  "description": "Zero-based slot or row-major cell.",
                   "exclusiveMaximum": 576,
                   "minimum": 0,
                   "type": "integer"
@@ -30117,7 +31929,6 @@
           "additionalProperties": false,
           "properties": {
             "after": {
-              "description": "Second complete English or Russian item copy.",
               "maxLength": 16384,
               "type": "string"
             },
@@ -30129,12 +31940,9 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Second observed slot, if known."
+              ]
             },
             "before": {
-              "description": "First complete English or Russian item copy.",
               "maxLength": 16384,
               "type": "string"
             },
@@ -30146,9 +31954,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "First observed slot, if known."
+              ]
             },
             "movement_history": {
               "anyOf": [
@@ -30162,9 +31968,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Ordered observed positions; not proof of a move."
+              ]
             }
           },
           "required": [
@@ -30273,11 +32077,9 @@
                     "equipment",
                     "backpack",
                     "stash"
-                  ],
-                  "type": "string"
+                  ]
                 },
                 "index": {
-                  "description": "Zero-based slot or row-major cell.",
                   "exclusiveMaximum": 576,
                   "minimum": 0,
                   "type": "integer"
@@ -30306,8 +32108,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "cursor": {
                   "default": "unknown",
@@ -30315,8 +32116,7 @@
                     "empty",
                     "occupied",
                     "unknown"
-                  ],
-                  "type": "string"
+                  ]
                 },
                 "equipped": {
                   "anyOf": [
@@ -30326,8 +32126,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "reserved_return": {
                   "anyOf": [
@@ -30337,8 +32136,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "set_1": {
                   "$ref": "#/$defs/SetStats"
@@ -30351,7 +32149,6 @@
             },
             "SetStats": {
               "additionalProperties": false,
-              "description": "Observed values for one weapon set. Omitted values are unknown, not zero.",
               "properties": {
                 "armour": {
                   "anyOf": [
@@ -30363,8 +32160,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "attack_speed": {
                   "anyOf": [
@@ -30376,8 +32172,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "block_pct": {
                   "anyOf": [
@@ -30389,8 +32184,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "cast_speed": {
                   "anyOf": [
@@ -30402,8 +32196,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "chaos_resistance_pct": {
                   "anyOf": [
@@ -30415,8 +32208,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "cold_resistance_pct": {
                   "anyOf": [
@@ -30428,8 +32220,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "dps": {
                   "anyOf": [
@@ -30441,8 +32232,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "energy_shield": {
                   "anyOf": [
@@ -30454,8 +32244,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "evasion": {
                   "anyOf": [
@@ -30467,8 +32256,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "fire_resistance_pct": {
                   "anyOf": [
@@ -30480,8 +32268,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "gems": {
                   "anyOf": [
@@ -30495,8 +32282,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "life": {
                   "anyOf": [
@@ -30508,8 +32294,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "lightning_resistance_pct": {
                   "anyOf": [
@@ -30521,8 +32306,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "mana": {
                   "anyOf": [
@@ -30534,8 +32318,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "movement_speed_pct": {
                   "anyOf": [
@@ -30547,8 +32330,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "reserved_spirit": {
                   "anyOf": [
@@ -30560,8 +32342,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "spirit": {
                   "anyOf": [
@@ -30573,8 +32354,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 }
               },
               "type": "object"
@@ -30591,8 +32371,7 @@
                     "item",
                     "empty",
                     "unknown"
-                  ],
-                  "type": "string"
+                  ]
                 },
                 "text": {
                   "anyOf": [
@@ -30603,8 +32382,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 }
               },
               "required": [
@@ -30616,12 +32394,10 @@
           "additionalProperties": false,
           "properties": {
             "after": {
-              "$ref": "#/$defs/LoadoutSnapshot",
-              "description": "Re-observe the same slots, cursor and both weapon sets after the exchange."
+              "$ref": "#/$defs/LoadoutSnapshot"
             },
             "before": {
-              "$ref": "#/$defs/LoadoutSnapshot",
-              "description": "Pre-exchange slots, reserved return space, cursor and both weapon sets."
+              "$ref": "#/$defs/LoadoutSnapshot"
             }
           },
           "required": [
@@ -30753,8 +32529,7 @@
               "type": "string"
             },
             "guard": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+              "$ref": "#/$defs/Rectangle"
             },
             "guard_mode": {
               "default": "strict",
@@ -30762,11 +32537,9 @@
                 "strict",
                 "relaxed",
                 "off"
-              ],
-              "type": "string"
+              ]
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
             },
             "points": {
@@ -30941,8 +32714,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "refs": {
               "anyOf": [
@@ -30955,8 +32727,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             }
           },
           "required": [
@@ -31078,8 +32849,7 @@
               "type": "string"
             },
             "guard": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+              "$ref": "#/$defs/Rectangle"
             },
             "landmarks": {
               "items": {
@@ -31088,7 +32858,6 @@
               "type": "array"
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
             },
             "start": {
@@ -31174,7 +32943,7 @@
         }
       },
       {
-        "description": "Direct only. Read up to 20 of 1–576 points. Ctrl+C overwrites clipboard up to twice per item. Check usable, text_ref, retry_indices. Resume with fresh frame and resume_id.",
+        "description": "Ctrl+C at 1–576 points, 20 per page (max 50). Check usable and retry_indices. Resume with fresh frame and resume_id.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -31238,8 +33007,15 @@
               "type": "string"
             },
             "guard": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+              "$ref": "#/$defs/Rectangle"
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
             },
             "guards": {
               "anyOf": [
@@ -31252,12 +33028,9 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null,
-              "description": "Up to seven extra independent stable rectangles. Include the selected tab and a noninteractive heading outside the grid."
+              ]
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
             },
             "points": {
@@ -31274,8 +33047,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "retry_only": {
               "default": false,
@@ -31395,8 +33167,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "frame_id": {
               "type": "string"
@@ -31422,8 +33193,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "region": {
               "anyOf": [
@@ -31433,8 +33203,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "size": {
               "anyOf": [
@@ -31444,8 +33213,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             }
           },
           "required": [
@@ -31557,8 +33325,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "frame_id": {
               "type": "string"
@@ -31571,8 +33338,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             }
           },
           "required": [
@@ -31784,8 +33550,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 },
                 "id": {
                   "maxLength": 64,
@@ -31807,8 +33572,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": null
+                  ]
                 }
               },
               "required": [
@@ -31838,8 +33602,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "empty_reference": {
               "$ref": "#/$defs/Rectangle"
@@ -31857,11 +33620,9 @@
               "$ref": "#/$defs/Grid"
             },
             "guard": {
-              "$ref": "#/$defs/Rectangle",
-              "description": "Stable noninteractive evidence of the selected tab, outside the grid."
+              "$ref": "#/$defs/Rectangle"
             },
             "options": {
-              "description": "See tool_help(name).",
               "type": "object"
             },
             "resume_id": {
@@ -31872,8 +33633,7 @@
                 {
                   "type": "null"
                 }
-              ],
-              "default": null
+              ]
             },
             "sort_items": {
               "items": {
@@ -31957,12 +33717,10 @@
           "additionalProperties": false,
           "properties": {
             "control_lease_token": {
-              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
               "type": "string"
             },
             "offset": {
               "default": 0,
-              "description": "Zero-based offset in this lease's movement journal.",
               "type": "integer"
             }
           },
@@ -31972,6 +33730,759 @@
           "type": "object"
         },
         "name": "inventory_move_journal",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Move to x,y and send wheel notches. No replay.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "ctrl": {
+              "default": false,
+              "type": "boolean"
+            },
+            "direction": {
+              "enum": [
+                "up",
+                "down",
+                "left",
+                "right"
+              ]
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "interval_ms": {
+              "default": 60,
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "options": {
+              "type": "object"
+            },
+            "return_frame": {
+              "default": false,
+              "type": "boolean"
+            },
+            "shift": {
+              "default": false,
+              "type": "boolean"
+            },
+            "steps": {
+              "default": 1,
+              "maximum": 30,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "x",
+            "y",
+            "direction",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "scroll_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Press a physical scan-code key with optional modifiers in the foreground window.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "default": 60,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "key": {
+              "type": "string"
+            },
+            "modifiers": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "return_frame": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "frame_id",
+            "key",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "keypress_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Type one line in the focused field. Clipboard mode overwrites the clipboard. Never sends Enter.",
+        "inputSchema": {
+          "$defs": {
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "clear_first": {
+              "default": false,
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "force": {
+              "default": false,
+              "type": "boolean"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "method": {
+              "default": "unicode",
+              "enum": [
+                "unicode",
+                "clipboard"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "return_frame": {
+              "default": false,
+              "type": "boolean"
+            },
+            "text": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "frame_id",
+            "text",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "type_text_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Drag once between frame points. Use move_verified for items.",
+        "inputSchema": {
+          "$defs": {
+            "Position": {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "type": "integer"
+                },
+                "y": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            }
+          },
+          "additionalProperties": false,
+          "properties": {
+            "button": {
+              "default": "left",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ]
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "default": 400,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "end": {
+              "$ref": "#/$defs/Position"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "return_frame": {
+              "default": false,
+              "type": "boolean"
+            },
+            "start": {
+              "$ref": "#/$defs/Position"
+            }
+          },
+          "required": [
+            "frame_id",
+            "start",
+            "end",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "drag_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "1–12 UI steps in original frame coordinates. No combat, loops or replay. Check steps before continuing.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "actions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 12,
+              "minItems": 1,
+              "type": "array"
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "return_frame": {
+              "default": false,
+              "type": "boolean"
+            },
+            "stop_on_error": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "frame_id",
+            "actions",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "action_sequence",
         "outputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -32104,7 +34615,7 @@
     ],
     "semantic_stdio": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -33269,7 +35780,7 @@
     ],
     "ufo": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -39793,7 +42304,7 @@
     ],
     "unguarded": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -45322,7 +47833,7 @@
     ],
     "wow": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "properties": {},
           "title": "server_infoArguments",
@@ -52299,7 +54810,7 @@
     ],
     "wow_profile": [
       {
-        "description": "Read server version, configured capabilities and backend availability. Availability is not proof that a desktop action succeeded.",
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {},
@@ -55892,6 +58403,86 @@
       "name": "inventory_move_journal",
       "order": 100023,
       "output_schema_status": "structured_content_v1",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "scroll_checked",
+      "order": 100024,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "keypress_checked",
+      "order": 100025,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "type_text_checked",
+      "order": 100026,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "drag_checked",
+      "order": 100027,
+      "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "checked",
+      "name": "action_sequence",
+      "order": 100028,
+      "output_schema_status": "mcp_image_explicit",
       "security_gate": "explicit opt-in; foreground window; input requires lease and single-use frame"
     }
   ]

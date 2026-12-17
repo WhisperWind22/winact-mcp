@@ -54,7 +54,7 @@ class FrameTarget:
             raise FrameRefusal("capture_geometry_mismatch")
         return capture_frame_to_rgb_array(raw)
 
-    def observe(self, hwnd: int, region: Rectangle | None) -> Frame:
+    def observe(self, hwnd: int, region: Rectangle | None, *, ttl_seconds: int = FRAME_TTL) -> Frame:
         window, (vl, vt, vr, vb) = self._window(hwnd)
         rect = window.bounds
         left, top = max(vl, rect.left), max(vt, rect.top)
@@ -66,7 +66,7 @@ class FrameTarget:
             scope = CaptureRegion(x, y, region.width, region.height)
         else:
             scope = CaptureRegion(left, top, right - left, bottom - top)
-        frame = Frame(window, scope, self.capture(scope), self.cursor(), time.monotonic() + FRAME_TTL)
+        frame = Frame(window, scope, self.capture(scope), self.cursor(), time.monotonic() + ttl_seconds)
         self.check(frame)
         return frame
 

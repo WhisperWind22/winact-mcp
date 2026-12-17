@@ -42,6 +42,11 @@ INPUT_ACTION_TOOLS = frozenset(
         "click",
         "drag",
         "act_checked",
+        "scroll_checked",
+        "keypress_checked",
+        "type_text_checked",
+        "drag_checked",
+        "action_sequence",
         "hover_scan",
         "inspect_many",
         "pan_checked",
@@ -85,10 +90,10 @@ def _compact_defaults(value: Any) -> dict[str, dict[str, Any]]:
     # target, force flag or other action argument.
     allowed = {
         "inspect_item": {"timeout_ms", "allow_ownerless"},
-        "inspect_many": {"timeout_ms", "delay_ms", "columns", "capture_tooltips", "allow_ownerless"},
+        "inspect_many": {"timeout_ms", "delay_ms", "columns", "capture_tooltips", "allow_ownerless", "limit"},
         "hover_scan": {"timeout_ms", "delay_ms", "columns"},
     }
-    limits = {"timeout_ms": (0, 5000), "delay_ms": (0, 1500), "columns": (1, 5)}
+    limits = {"timeout_ms": (0, 5000), "delay_ms": (0, 1500), "columns": (1, 5), "limit": (1, 50)}
     if not isinstance(value, dict) or value.keys() - allowed.keys():
         raise ValueError("compact_tool_invalid")
     for tool, options in value.items():

@@ -165,7 +165,14 @@ _MOUSEEVENTF_RIGHTUP = 0x0010
 _MOUSEEVENTF_MIDDLEDOWN = 0x0020
 _MOUSEEVENTF_MIDDLEUP = 0x0040
 _MOUSEEVENTF_WHEEL = 0x0800
+_MOUSEEVENTF_HWHEEL = 0x1000
 _WHEEL_DELTA = 120
+_WHEEL_STEPS = {
+    "up": (_MOUSEEVENTF_WHEEL, _WHEEL_DELTA),
+    "down": (_MOUSEEVENTF_WHEEL, -_WHEEL_DELTA),
+    "left": (_MOUSEEVENTF_HWHEEL, -_WHEEL_DELTA),
+    "right": (_MOUSEEVENTF_HWHEEL, _WHEEL_DELTA),
+}
 _MOUSE_BUTTON_FLAGS = {
     "left": (_MOUSEEVENTF_LEFTDOWN, _MOUSEEVENTF_LEFTUP),
     "right": (_MOUSEEVENTF_RIGHTDOWN, _MOUSEEVENTF_RIGHTUP),
@@ -524,15 +531,27 @@ class SendInputBackend(CountAwareInputBackend):
     def key_up(self, key: str) -> None:
         self._send([self._key_input(key, key_up=True)], stage="key")
 
-    def ctrl_click(self) -> None:
+    def _modified_mouse(self, modifiers: tuple[str, ...], *events: Any, stage: str) -> None:
         """Submit the entire chord in one non-interleaved SendInput batch."""
-        down, up = self._button_flags("left")
-        self._send([
-            self._key_input("ctrl", key_up=False),
-            self._mouse_input(down),
-            self._mouse_input(up),
-            self._key_input("ctrl", key_up=True),
-        ], stage="ctrl_click")
+        inputs = [self._key_input(key, key_up=False) for key in modifiers]
+        inputs.extend(events)
+        inputs.extend(self._key_input(key, key_up=True) for key in reversed(modifiers))
+        self._send(inputs, stage=stage)
+
+    def modified_click(self, button: str, modifiers: tuple[str, ...]) -> None:
+        down, up = self._button_flags(button)
+        stage = "ctrl_click" if button == "left" and modifiers == ("ctrl",) else "modified_click"
+        self._modified_mouse(modifiers, self._mouse_input(down), self._mouse_input(up), stage=stage)
+
+    def ctrl_click(self) -> None:
+        self.modified_click("left", ("ctrl",))
+
+    def wheel_step(self, direction: str, modifiers: tuple[str, ...]) -> None:
+        try:
+            flags, delta = _WHEEL_STEPS[direction]
+        except KeyError:
+            raise ValueError(f"unsupported wheel direction: {direction!r}") from None
+        self._modified_mouse(modifiers, self._mouse_input(flags, data=delta), stage="wheel")
 
     def hotkey(self, *keys: str) -> None:
         self._send(

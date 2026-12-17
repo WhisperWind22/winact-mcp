@@ -289,7 +289,7 @@ def test_sheet_rejects_invalid_labels(label):
         contact_sheet([(label, None)], 1)
 
 
-@pytest.mark.parametrize("count,columns", [(0, 1), (21, 1), (1, 0), (1, 6)])
+@pytest.mark.parametrize("count,columns", [(0, 1), (51, 1), (1, 0), (1, 6)])
 def test_sheet_rejects_out_of_bounds_layout(count, columns):
     with pytest.raises(ValueError):
         contact_sheet([(str(i), None) for i in range(count)], columns)

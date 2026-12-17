@@ -233,6 +233,9 @@ def test_unicode_code_units_preserve_bmp_and_supplementary_values() -> None:
 
 
 class _FakeInputType:
+    def __call__(self, kind: int, values: Any) -> Any:
+        return kind, values
+
     def __mul__(self, _count: int) -> Any:
         return lambda *inputs: list(inputs)
 
@@ -264,6 +267,9 @@ def _portable_sendinput_backend(
 
     backend = object.__new__(SendInputBackend)
     backend._input_type = _FakeInputType()
+    backend._keyboard_input_type = lambda *values: values
+    backend._mouse_input_type = lambda *values: values
+    backend._input_union_type = lambda **values: values
     backend._ctypes = _FakeCtypes()
     backend._user32 = _FakeSendInput(sent)
     backend._integrity_probe = lambda _window: integrity or {
@@ -272,6 +278,47 @@ def _portable_sendinput_backend(
         "verdict": "unavailable",
     }
     return backend
+
+
+@pytest.mark.parametrize(("button", "flags"), [("left", (2, 4)), ("right", (8, 16)), ("middle", (32, 64))])
+def test_modified_click_is_one_balanced_batch(button: str, flags: tuple[int, int]) -> None:
+    backend = _portable_sendinput_backend(sent=8)
+    backend.modified_click(button, ("ctrl", "shift", "alt"))
+    [(count, events, _)] = backend._user32.calls
+    assert count == 8
+    assert [payload["ki"][1:3] for kind, payload in events if kind == 1] == [
+        (0x1D, 8), (0x2A, 8), (0x38, 8), (0x38, 10), (0x2A, 10), (0x1D, 10),
+    ]
+    assert (events[3][1]["mi"][3], events[4][1]["mi"][3]) == flags
+
+
+@pytest.mark.parametrize(("direction", "flags", "delta"), [
+    ("up", 0x0800, 120), ("down", 0x0800, -120),
+    ("left", 0x1000, -120), ("right", 0x1000, 120),
+])
+def test_wheel_step_is_one_signed_notch_inside_modifiers(direction: str, flags: int, delta: int) -> None:
+    backend = _portable_sendinput_backend(sent=5)
+    backend.wheel_step(direction, ("shift", "alt"))
+    [(count, events, _)] = backend._user32.calls
+    assert count == 5
+    assert events[2][1]["mi"][2:4] == (delta & 0xFFFFFFFF, flags)
+    assert [payload["ki"][1:3] for kind, payload in events if kind == 1] == [
+        (0x2A, 8), (0x38, 8), (0x38, 10), (0x2A, 10),
+    ]
+
+
+@pytest.mark.parametrize(("stage", "requested"), [("modified_click", 6), ("wheel", 5)])
+def test_partial_chord_reports_native_counts_without_retry(stage: str, requested: int) -> None:
+    for inserted in range(requested):
+        backend = _portable_sendinput_backend(sent=inserted)
+        with pytest.raises(ActionDeliveryError) as caught:
+            if stage == "wheel":
+                backend.wheel_step("right", ("ctrl", "shift"))
+            else:
+                backend.modified_click("right", ("ctrl", "shift"))
+        error = caught.value
+        assert (error.stage, error.requested, error.inserted) == (stage, requested, inserted)
+        assert len(backend._user32.calls) == 1
 
 
 @pytest.mark.parametrize("sent", [3])

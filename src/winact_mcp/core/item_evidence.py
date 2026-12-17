@@ -473,7 +473,7 @@ def tooltip_verdict(pixels: Any, item: dict[str, Any]) -> _Verdict:
                 or pixels.ndim != 3 or pixels.shape[2] != 3
                 or not 0 < pixels.shape[0] <= _MAX_HEIGHT or not 0 < pixels.shape[1] <= _MAX_WIDTH):
             return "unknown"
-        russian = bool(re.search("[а-яё]", item["rarity"], re.IGNORECASE))
+        russian = bool(re.search("[а-яё]", item["rarity"] or item["name"], re.IGNORECASE))
         gray = pixels.max(axis=2)
         spaced = _spaced_card(gray)
         with ocr_session():

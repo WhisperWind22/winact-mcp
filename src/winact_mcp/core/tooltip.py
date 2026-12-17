@@ -266,7 +266,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
 
 
 def contact_sheet(entries: list[tuple[str, Any | None]], columns: int) -> Any:
-    """Tile 1–20 labelled RGB crops in order, never substituting a source frame.
+    """Tile 1–50 labelled RGB crops in order, never substituting a source frame.
 
     Accept 1–5 columns and 1–32 printable ASCII characters per ID. None keeps
     its labelled slot. Crops shrink proportionally, never enlarge; the RGB
@@ -275,7 +275,7 @@ def contact_sheet(entries: list[tuple[str, Any | None]], columns: int) -> Any:
     import numpy as np
     from PIL import Image, ImageDraw, ImageFont
 
-    if not 1 <= len(entries) <= 20 or not 1 <= columns <= 5:
+    if not 1 <= len(entries) <= 50 or not 1 <= columns <= 5:
         raise ValueError("invalid_sheet_size")
     font = ImageFont.load_default()
     columns = min(columns, len(entries))

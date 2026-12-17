@@ -222,7 +222,7 @@ Notes:
 - `[observe].output_roots` and `[runtime].output_roots` are accepted. File-backed capture/template outputs must stay under these roots.
 - `[native]` is stored in `RuntimeConfig.native`; sidecar helpers accept `enabled`, `executable`, `probe_timeout`, and `startup_timeout`.
 - `[poe2].require_clipboard_owner = true` requires a matching clipboard owner PID for item text, even if a client requests `allow_ownerless=true`. The default `false` permits [fresh ownerless item copies](usage.md#checked-operations) on direct calls only.
-- Compact PoE 2 defaults: `timeout_ms` (0–5000) for `inspect_item`, `inspect_many` and `hover_scan`; `delay_ms` (0–1500) and `columns` (1–5) for both scans; `capture_tooltips` for `inspect_many`; `allow_ownerless` for both inspection tools. Put them under `[compact.<tool>]`. Per-call `options` override these defaults, never server policy. Unknown settings and incorrect types are rejected.
+- Compact PoE 2 defaults: `timeout_ms` (0–5000) for `inspect_item`, `inspect_many` and `hover_scan`; `delay_ms` (0–1500) and `columns` (1–5) for both scans; `capture_tooltips` and `limit` (1–50) for `inspect_many`; `allow_ownerless` for both inspection tools. Put them under `[compact.<tool>]`. Per-call `options` override these defaults, never server policy. Unknown settings and incorrect types are rejected.
 - CLI `--tool-profile` and `--extension` control exposure, not TOML. `poe2` and `wow` profiles opt into their respective extensions.
 - `auth_enabled` and `tls_enabled` are validation placeholders only; remote HTTP mode is still unsupported in `0.1.1`.
 

@@ -11,7 +11,6 @@ from typing import Any
 from winact_mcp.backends.clipboard import ClipboardUpdate, OwnerUnavailable
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
-from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.scan_guard import ScanGuard
 from winact_mcp.state.frames import FrameRefusal, Point
 
@@ -42,8 +41,10 @@ def _copy(op: CheckedAction, point: Point, guard: ScanGuard, allow_ownerless: bo
     start = frame.screen(point)
     clipboard = context.backends["clipboard"]
     sent_at: float
-    patch = frame.patch(*point)
     hovered = expected_hover
+    need_hover = allow_ownerless and guard.require_tooltip_match and guard.guard_mode != "off"
+    read_fresh = (getattr(clipboard, "read_fresh_text", None)
+                  if allow_ownerless and not guard.require_tooltip_match else None)
 
     changed: Callable[[], bool] | None = None
 
@@ -66,9 +67,9 @@ def _copy(op: CheckedAction, point: Point, guard: ScanGuard, allow_ownerless: bo
         op.frame = replace(frame, cursor=start)
         inputs.sleep(context, 0.12)
         pixels = guard.sample(point)
-        if allow_ownerless:
-            hovered = patch.crop(pixels)
-            if expected_hover is not None and not same_pixels(hovered, expected_hover):
+        if need_hover:
+            hovered = frame.patch(*point).crop(pixels)
+            if expected_hover is not None and not guard.stable(expected_hover, hovered):
                 raise FrameRefusal("item_position_changed")
         # A revision supplied during pointer movement isn't the result of Ctrl+C.
         if previous is not None:
@@ -91,6 +92,8 @@ def _copy(op: CheckedAction, point: Point, guard: ScanGuard, allow_ownerless: bo
                 if not fresh:
                     raise OwnerRefusal("freshness_expired")
                 update = clipboard.read_notified_text(changed, frame.window.pid)
+            elif fresh and read_fresh is not None:
+                update = read_fresh(previous, frame.window.pid)
             else:
                 update = clipboard.read_updated_text(
                     previous, frame.window.pid, allow_ownerless=allow_ownerless is True and fresh,

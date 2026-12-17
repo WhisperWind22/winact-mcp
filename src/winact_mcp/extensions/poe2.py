@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from winact_mcp.core.checked_action import CheckedAction
+    from winact_mcp.core.checked_action import CheckedAction, GuardMode
     from winact_mcp.state.frames import Point, Rectangle
 
 _EXECUTABLES = {
@@ -33,6 +33,17 @@ _RARITIES = {
         "гадальная карта", "задание",
     },
 }
+_UNCUT = re.compile(
+    r"(?:Uncut (?:Skill|Support|Spirit) Gem|"
+    r"(?:Необработанный|Неогран[её]нный) камень (?:умения|умений|поддержки|духа))"
+    r"(?: (?P<level>\((?:Level|Уровень|Ур\.?)\s*:?\s*[1-9][0-9]?\)|"
+    r"[1-9][0-9]?(?:-го уровня)?|I{1,3}|IV|V))?", re.IGNORECASE,
+)
+_GEM_DETAIL = re.compile(
+    r"(?:Level|Уровень|Ур\.?)\s*:?\s*[1-9][0-9]?|"
+    r"(?:Right[- ]click|Щ[её]лкните правой кнопкой|Нажмите правой кнопкой)\b.*",
+    re.IGNORECASE,
+)
 _REQUIREMENTS = {"requires", "requirements", "требуется", "требования"}
 _ATTRIBUTES = {
     "level": "level", "уровень": "level", "ур": "level",
@@ -79,25 +90,34 @@ def _add_requirement(requirements: dict[str, int], token: str) -> None:
     requirements[key] = _number(amount, 100 if key == "level" else 9999)
 
 
-def parse_item(text: str) -> dict[str, Any]:
-    """Parse one bounded English or Russian item copy without guessing missing levels."""
-    if not isinstance(text, str) or not 0 < len(text) <= _MAX_CHARS:
+def _header(lines: list[str], standard_only: bool) -> tuple[str | None, str | None, list[str], int, bool]:
+    """Uncut gems can omit either label. Never manufacture class or rarity."""
+    index = 0
+    item_class = rarity = None
+    label, value = _field(lines[index])
+    if label in _CLASS_LABELS:
+        if not value or ":" in value:
+            raise ValueError(_INVALID)
+        item_class = value
+        index += 1
+    if index < len(lines):
+        rarity_label, value = _field(lines[index])
+        if rarity_label in _RARITIES:
+            if item_class and (rarity_label == "редкость") != label.startswith("класс"):
+                raise ValueError(_INVALID)
+            if value.casefold() not in _RARITIES[rarity_label]:
+                raise ValueError(_INVALID)
+            rarity = value
+            index += 1
+    if index >= len(lines):
         raise ValueError(_INVALID)
-    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text):
-        raise ValueError(_INVALID)
-    lines = text.removeprefix("\ufeff").strip().splitlines()
-    if not 5 <= len(lines) <= _MAX_LINES or any(len(line) > _MAX_LINE_CHARS for line in lines):
-        raise ValueError(_INVALID)
-    class_label, item_class = _field(lines[0])
-    rarity_label, rarity = _field(lines[1])
-    expected_rarity = "редкость" if class_label.startswith("класс") else "rarity"
-    if (
-        class_label not in _CLASS_LABELS
-        or not item_class
-        or ":" in item_class
-        or rarity_label != expected_rarity
-        or rarity.casefold() not in _RARITIES[expected_rarity]
-    ):
+    name = lines[index].strip()
+    gem = None if standard_only else _UNCUT.fullmatch(name)
+    if gem:
+        # Some copies put the gem level in the title, others on its own line.
+        evidence = bool(gem["level"]) or any(_GEM_DETAIL.fullmatch(line.strip()) for line in lines[index + 1:])
+        return item_class, rarity, [name], index + 1, evidence
+    if index != 2 or len(lines) < 5:
         raise ValueError(_INVALID)
     divider = 3 if lines[3].strip() == _DIVIDER else 4
     names = [line.strip() for line in lines[2:divider]]
@@ -105,13 +125,24 @@ def parse_item(text: str) -> dict[str, Any]:
         not name or ":" in name or name == _DIVIDER for name in names
     ):
         raise ValueError(_INVALID)
+    return item_class, rarity, names, divider + 1, False
 
+
+def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
+    """Parse one bounded English or Russian item copy without guessing missing levels."""
+    if not isinstance(text, str) or not 0 < len(text) <= _MAX_CHARS:
+        raise ValueError(_INVALID)
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text):
+        raise ValueError(_INVALID)
+    lines = text.removeprefix("\ufeff").strip().splitlines()
+    if not lines or len(lines) > _MAX_LINES or any(len(line) > _MAX_LINE_CHARS for line in lines):
+        raise ValueError(_INVALID)
+    item_class, rarity, names, body, has_stat = _header(lines, standard_only)
     requirements: dict[str, int] = {}
     properties: list[str] = []
     item_level = None
     multiline = False
-    has_stat = False
-    for raw in lines[divider + 1:]:
+    for raw in lines[body:]:
         line = raw.strip()
         if not line or line == _DIVIDER:
             if multiline and not requirements:
@@ -179,7 +210,7 @@ class _ItemCopy:
 
 
 def _validated_copy(text: str) -> _ItemCopy:
-    item = parse_item(text)
+    item = parse_item(text, standard_only=True)
     # Preserve whitespace and separators, including section boundaries. Only
     # the platform-specific newline encoding is irrelevant to stable identity.
     raw_lines = text.splitlines()
@@ -212,18 +243,17 @@ def _validated_copy(text: str) -> _ItemCopy:
 
 
 def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_ownerless: bool = False,
-               guards: list[Rectangle] | None = None) -> None:
+               guards: list[Rectangle] | None = None, guard_mode: GuardMode = "strict",
+               require_tooltip_match: bool = True) -> None:
     from winact_mcp.core.scan import inspect_point
     from winact_mcp.core.scan_guard import ScanGuard
     from winact_mcp.state.frames import FrameRefusal
 
     if not matches_process(op.frame.window.process):
         raise FrameRefusal("unsupported_process")
-    tracker = ScanGuard(op, guard, guards)
+    tracker = ScanGuard(op, guard, guards, guard_mode=guard_mode, require_tooltip_match=require_tooltip_match)
     row, image = inspect_point(op, point, tracker, allow_ownerless=allow_ownerless,
                                images=False, delay=0, ref="text:item")
-    if image is not None or row.get("owner_verified") is False:
-        tracker.park()
     op.data.update(row, effect_verified=row["usable"], text_status=row["status"])
     if row["usable"]:
         op.data["last_confirmed_step"] = row["confirmation"]

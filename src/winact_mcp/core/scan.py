@@ -44,15 +44,22 @@ def layout_digest(frame: Frame, points: list[ScanPoint], guard: ScanGuard, allow
     """Bind a series to the policy, controls, calibrated lattice and ordered points."""
     import numpy as np
 
-    digest = sha256(repr((frame.window, frame.region, allow_ownerless, guard.grid)).encode())
-    for region in guard.controls:
-        digest.update(region.model_dump_json().encode())
-        digest.update(np.ascontiguousarray(region.crop(frame.pixels)))
-    if guard.grid is not None:
-        digest.update(np.ascontiguousarray(guard.grid.crop(frame.pixels)))
+    strict = guard.guard_mode == "strict"
+    digest = sha256(repr((frame.window, frame.region, allow_ownerless, guard.require_tooltip_match,
+                          guard.guard_mode, guard.explicit)).encode())
+    if strict:
+        digest.update(repr((guard.controls, guard.grid)).encode())
+        for region in guard.controls:
+            digest.update(np.ascontiguousarray(region.crop(frame.pixels)))
+        if guard.grid is not None:
+            digest.update(np.ascontiguousarray(guard.grid.crop(frame.pixels)))
+    else:
+        # Without visual proof never rebind previous descriptions to a new lease.
+        digest.update(sha256(guard.op.token.encode()).digest())
     for point in points:
         digest.update(point.model_dump_json().encode())
-        digest.update(np.ascontiguousarray(frame.patch(*point.point).crop(frame.pixels)))
+        if strict:
+            digest.update(np.ascontiguousarray(frame.patch(*point.point).crop(frame.pixels)))
     return digest.digest()
 
 
@@ -62,20 +69,23 @@ def revalidate_series(op: CheckedAction, points: list[ScanPoint], guard: ScanGua
     frame = op.frame
     target = op.target
     point = frame.screen(points[0].point)
-    target.check(frame, point)
-    current = target.capture(frame.region)
-    target.check(frame, point)
-    if target.cursor() != frame.cursor:
-        raise FrameRefusal("cursor_moved")
-    if layout_digest(replace(frame, pixels=current), points, guard, allow_ownerless) != layout:
-        raise FrameRefusal("scan_context_changed")
+    if guard.guard_mode == "strict":
+        target.check(frame, point)
+        current = target.capture(frame.region)
+        target.check(frame, point)
+        if target.cursor() != frame.cursor:
+            raise FrameRefusal("cursor_moved")
+        if layout_digest(replace(frame, pixels=current), points, guard, allow_ownerless) != layout:
+            raise FrameRefusal("scan_context_changed")
+    else:
+        target.validate(frame, (), (point,), frame.cursor, {})
     inputs.lease(op.context).check_expiry()
     frame.check_age()
 
 
 def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard | None) -> Any:
     if isinstance(guard, ScanGuard):
-        return guard.sample(point)
+        return guard.sample(point, tooltip=True)
     target, frame = op.target, op.frame
     cursor = frame.screen(point)
     target.check(frame, cursor)
@@ -146,15 +156,18 @@ def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
                 item: dict[str, Any], hovered: Any, image: tuple[Rectangle, Any] | None) -> str:
     from winact_mcp.core.item_evidence import tooltip_verdict
 
-    patch = op.frame.patch(*point)
     verdict = tooltip_verdict(image[1], item) if image else "unknown"
     if verdict == "contradiction":
         return "tooltip_mismatch"
 
     def stable() -> bool:
+        if guard.guard_mode == "off":
+            return True
         pixels = guard.sample(point)
-        return same_pixels(patch.crop(pixels), hovered) and (
-            verdict != "match" or image is not None and _same_card(image[1], image[0].crop(pixels))
+        return guard.stable(hovered, op.frame.patch(*point).crop(pixels)) and (
+            verdict != "match" or image is not None and guard.stable(
+                image[1], image[0].crop(pixels), "tooltip_changed"
+            )
         )
 
     if verdict == "match":
@@ -176,8 +189,9 @@ def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
 
 def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ownerless: bool,
                   images: bool, delay: int, ref: str,
-                  capture_fallback: bool = True) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
-    from winact_mcp.extensions.poe2 import parse_item
+                  capture_fallback: bool = True,
+                  transfer: bool = False) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
+    from winact_mcp.extensions.poe2 import _MAX_CHARS, parse_item
 
     baseline = guard.begin(point)
     row: dict[str, Any] = {"usable": False, "fresh": False}
@@ -194,16 +208,25 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
         else:
             raise
     else:
+        row.update(fresh=True, clipboard_changed=True, freshness=update.freshness,
+                   owner_verified=update.owner_verified,
+                   owner_status=update.owner_status or ("pid_matched" if update.owner_verified else "null_owner"))
         try:
-            item = parse_item(update.text)
+            item = parse_item(update.text, standard_only=transfer)
         except ValueError:
-            row["status"] = "invalid_item_format"
+            if transfer:
+                row["status"] = "invalid_item_format"
+            else:
+                row.update(status="unparsed", format_valid=False, raw_text=update.text[:_MAX_CHARS])
+                if len(update.text) > _MAX_CHARS:
+                    row["raw_text_truncated"] = True
         else:
-            row.update(fresh=True, freshness=update.freshness, owner_verified=update.owner_verified,
-                       owner_status=update.owner_status or ("pid_matched" if update.owner_verified else "null_owner"))
-            if images or (not update.owner_verified and op.timeout > delay):
+            row["format_valid"] = True
+            if images or (guard.require_tooltip_match and not update.owner_verified and op.timeout > delay):
                 image = sample_tooltip(op, point, guard, baseline, delay)
-            if update.owner_verified:
+            if not guard.require_tooltip_match:
+                confirmation = "pid_matched" if update.owner_verified else "fresh_copy"
+            elif update.owner_verified:
                 confirmation = "pid_matched"
                 if image:
                     from winact_mcp.core.item_evidence import tooltip_verdict
@@ -213,7 +236,7 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
             else:
                 confirmation = corroborate(op, point, guard, update.text, item, hovered, image)
             row["confirmation"] = confirmation
-            if confirmation in {"pid_matched", "tooltip_confirmed", "repeat_copy_confirmed"}:
+            if confirmation in {"pid_matched", "fresh_copy", "tooltip_confirmed", "repeat_copy_confirmed"}:
                 row.update(status="ok", usable=True, item=item, text=update.text, text_ref=ref,
                            fingerprint=sha256(update.text.encode()).hexdigest())
             elif confirmation in {"copy_mismatch", "tooltip_mismatch", "item_position_changed"}:
@@ -231,7 +254,7 @@ def read_confirmed(op: CheckedAction, point: Point, guard: Rectangle) -> str:
     tracker = ScanGuard(op, guard)
     row, _ = inspect_point(op, point, tracker, images=False, delay=0,
                            allow_ownerless=not op.context.config.get("poe2_require_clipboard_owner", False),
-                           ref="text:item")
+                           ref="text:item", transfer=True)
     if not row["usable"]:
         raise FrameRefusal(row["status"])
     return str(row["text"])
@@ -290,7 +313,7 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | S
         image = _hover(op, scan, p, guard, delay, guard_mode)
     if images:
         row["image_status"] = "unverified"
-    # Commit only a fully validated point. Never keep a full capture or invalid text.
+    # Unparsed previews stay in this row, never in the resumable text index.
     if images and image is not None:
         bounds, crop = image
         if scan.keep_image(f"image:{p.id}", crop):

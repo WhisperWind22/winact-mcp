@@ -24,14 +24,16 @@ class Checkpoint:
     texts: dict[str, str] = field(default_factory=dict)
     key: str = field(default_factory=lambda: secrets.token_hex(16))
 
-    def page(self, total: int, retry_only: bool) -> list[int]:
+    def page(self, total: int, retry_only: bool, limit: int = 20) -> list[int]:
+        if not 1 <= limit <= 50:
+            raise FrameRefusal("invalid_scan_options")
         if retry_only:
             # Failed retries go to the back so a stubborn first page cannot
             # starve later misses.
             from itertools import islice
 
-            return list(islice(self.retry, 20))
-        return list(range(self.next_index, min(total, self.next_index + 20)))
+            return list(islice(self.retry, limit))
+        return list(range(self.next_index, min(total, self.next_index + limit)))
 
     def advance(self, index: int, row: dict[str, Any]) -> None:
         self.retry.pop(index, None)

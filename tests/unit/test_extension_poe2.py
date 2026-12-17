@@ -142,6 +142,25 @@ def test_currency_does_not_need_equipment_levels() -> None:
     assert item["properties"] == ["Размер стопки: 2/10"]
 
 
+@pytest.mark.parametrize(("header", "name", "stats"), [
+    ("", "Uncut Skill Gem", "Level: 7"),
+    ("", "Uncut Support Gem", "Right click to engrave a Support Gem."),
+    ("", "Необработанный камень духа", "Уровень 9"),
+    ("", "Необработанный камень умения", "Уровень: 6"),
+    ("Rarity: Gem\n", "Uncut Spirit Gem (Level 14)", "Right click to engrave a Spirit Gem."),
+    ("Класс предмета: Камни поддержки\n", "Необработанный камень поддержки II", "Выберите камень."),
+])
+def test_uncut_gems_do_not_require_both_header_labels(header: str, name: str, stats: str) -> None:
+    text = f"{header}{name}\n--------\n{stats}"
+    item = parse_item(text)
+    assert item["name"] == name and item["properties"] == [stats]
+    assert item["required_level"] is item["item_level"] is None
+    if not header:
+        assert item["item_class"] is item["rarity"] is None
+    with pytest.raises(ValueError, match="invalid_item_format"):
+        parse_item(text, standard_only=True)
+
+
 _HEADER = "Item Class: Gloves\nRarity: Normal\nGloves\n--------\n"
 
 
@@ -150,6 +169,10 @@ _HEADER = "Item Class: Gloves\nRarity: Normal\nGloves\n--------\n"
     [
         "",
         "private clipboard contents",
+        "Uncut Skill Gem\n--------\nprivate note",
+        "Rarity: Unknown\nUncut Skill Gem\n--------\nLevel: 2",
+        "Uncut Skill Gem\n--------\nLevel: 2\nRarity: Rare",
+        "Uncut Skill Gem imitation\n--------\nLevel: 4",
         "Rarity: Rare\nGloves\n--------\nItem Level: 3",
         "Item Class: Gloves\nRarity: Unknown\nGloves\n--------\nItem Level: 4",
         "Item Class: Gloves\nRarity: Normal\n--------\nItem Level: 4",

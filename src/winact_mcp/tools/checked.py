@@ -8,18 +8,21 @@ from collections.abc import Callable
 from dataclasses import replace
 import secrets
 import time
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from mcp.types import CallToolResult, ImageContent
-from pydantic import StrictBool, StrictInt
+from pydantic import Field, StrictBool, StrictInt
 
 from winact_mcp.backends.capture import CaptureFrame
-from winact_mcp.core import input_service as inputs
+from winact_mcp.core import gestures, input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
 from winact_mcp.core.scan import ScanPoint, layout_digest, revalidate_series, scan_point, validate_scan
 from winact_mcp.core.scan_guard import ScanGuard
+from winact_mcp.core.sequence import (
+    Actions, Button, Direction, Duration, Interval, Method, Position, Steps, Text, execute_sequence,
+)
 from winact_mcp.schemas import ImagePayload, ImageToolResultEnvelope, ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FRAME_TTL, FrameRefusal, FrameStore, Rectangle
@@ -28,23 +31,41 @@ from winact_mcp.state.operation_history import OperationHistory
 from winact_mcp.state.scan_results import Checkpoint, Scan, ScanResults
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
-from winact_mcp.tools.observe import _capture_frame, _json, _png_or_raw_payload
+from winact_mcp.tools.observe import _MAX_BINARY_BYTES, _MAX_FRAME_PIXELS, _capture_frame, _json, _png_or_raw_payload
+
+Lifetime = Annotated[StrictInt, Field(ge=1, le=120)]
+Quality = Annotated[StrictInt, Field(ge=1, le=100)]
+PageLimit = Annotated[StrictInt, Field(ge=1, le=50)]
+ImageFormat = Literal["png", "jpeg"]
 
 
 def _image(tool: str, data: dict[str, Any], pixels: Any = None,
-           error: str | None = None) -> ImageToolResultEnvelope:
+           error: str | None = None, *, image_format: ImageFormat = "png",
+           jpeg_quality: int = 85) -> ImageToolResultEnvelope:
     result = ImageToolResultEnvelope(tool=tool, data=data, text=_json(data),
                                      status="error" if error else "ok", error=error)
     if pixels is None:
         return result
     height, width = pixels.shape[:2]
     try:
-        media, payload, _ = _png_or_raw_payload(CaptureFrame(
-            "mss", width, height, width * 3, "RGB8", pixels.tobytes(),
-        ))
-        if media != "image/png":
-            raise ValueError("png_unavailable")
-    except (ValueError, OSError):
+        if image_format == "jpeg":
+            from io import BytesIO
+            from PIL import Image
+
+            if width * height > _MAX_FRAME_PIXELS:
+                raise ValueError("frame_dimensions_too_large")
+            buffer = BytesIO()
+            Image.fromarray(pixels).save(buffer, "JPEG", quality=jpeg_quality)
+            if buffer.tell() > _MAX_BINARY_BYTES:
+                raise ValueError("payload_too_large")
+            media, payload = "image/jpeg", buffer.getvalue()
+        else:
+            media, payload, _ = _png_or_raw_payload(CaptureFrame(
+                "mss", width, height, width * 3, "RGB8", pixels.tobytes(),
+            ))
+            if media != "image/png":
+                raise ValueError("png_unavailable")
+    except (ImportError, ValueError, OSError):
         if tool in {"observe", "observe_regions"}:
             raise FrameRefusal("image_unavailable") from None
         # Never lose the delivery receipt because a diagnostic image was too large.
@@ -59,6 +80,8 @@ def _image(tool: str, data: dict[str, Any], pixels: Any = None,
 
 def _summary(row: dict[str, Any], *, omit_text: bool) -> dict[str, Any]:
     if "item" not in row:
+        if omit_text and "raw_text" in row:
+            return {k: v for k, v in row.items() if k != "raw_text"}
         return row
     item = {k: v for k, v in row["item"].items() if k not in {"properties", "requirements"} and v is not None}
     summary = {**row, "item": item}
@@ -91,23 +114,26 @@ class _Checked:
         self.scans = ScanResults(self.lease)
         self.target = FrameTarget(context.backends, lambda region: _capture_frame(context, region=region.as_monitor()))
 
-    def observe(self, hwnd: StrictInt, region: Rectangle | None = None) -> ImageToolResultEnvelope:
+    def observe(self, hwnd: StrictInt, region: Rectangle | None = None, ttl_seconds: Lifetime = FRAME_TTL,
+                image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
+                compact: StrictBool = False) -> ImageToolResultEnvelope:
         with self.lease.operation():
             try:
                 if not self.context.check_policy("observe", {}) or not self.context.check_policy("screenshot", {}):
                     raise FrameRefusal("policy_denied")
                 self.scans.require_idle()
                 self.frames.discard()
-                frame = self.target.observe(hwnd, region)
+                frame = self.target.observe(hwnd, region, ttl_seconds=ttl_seconds)
                 window, scope = frame.window, frame.region
                 data = {
-                    "frame_id": self.frames.issue(frame), "expires_in_ms": FRAME_TTL * 1000,
+                    "frame_id": self.frames.issue(frame), "expires_in_ms": ttl_seconds * 1000,
                     "hwnd": hwnd, "process_id": window.pid, "process": window.process,
                     "title": window.title, "window_rect": window.bounds.as_monitor(), "region": scope.as_monitor(),
                     "topology_generation": window.generation, "scale": 1,
                     "coordinate_space": "virtual_physical_px", "origin": [scope.left, scope.top],
                 }
-                return _image("observe", data, frame.pixels)
+                return _image("observe", data, None if compact else frame.pixels,
+                              image_format=image_format, jpeg_quality=jpeg_quality)
             except Exception as exc:
                 self.frames.discard()
                 code = str(exc) if isinstance(exc, FrameRefusal) else "observation_unavailable"
@@ -207,7 +233,8 @@ class _Checked:
                     guard: Rectangle, timeout: int, delay: int, columns: int, images: bool,
                     allow_ownerless: bool = False, start_index: int = 0, guards: list[Rectangle] | None = None,
                     resume_id: str | None = None, retry_only: bool = False,
-                    compact: bool = False, guard_mode: GuardMode = "strict") -> ImageToolResultEnvelope:
+                    compact: bool = False, guard_mode: GuardMode = "strict",
+                    require_tooltip_match: bool = True, limit: int = 20) -> ImageToolResultEnvelope:
         scan: Scan | None = None
         error = None
         sheet = None
@@ -236,7 +263,9 @@ class _Checked:
                         raise FrameRefusal("unsupported_process")
                     self._authorize("screenshot", token)
                     self._authorize("get_clipboard", token)
-                    active_guard = ScanGuard(op, guard, guards)
+                    data["guard_mode"] = guard_mode
+                    active_guard = ScanGuard(op, guard, guards, guard_mode=guard_mode,
+                                             require_tooltip_match=require_tooltip_match)
                     layout = layout_digest(frame, points, active_guard, allow_ownerless)
                     if resume_id is not None:
                         state = self.scans.resume(resume_id, layout)
@@ -247,7 +276,7 @@ class _Checked:
                         raise FrameRefusal("resume_required")
                     else:
                         state = Checkpoint(layout, start_index)
-                    indices = state.page(len(points), retry_only)
+                    indices = state.page(len(points), retry_only, limit)
                     if not indices and (retry_only or not state.confirmed):
                         raise FrameRefusal("no_pending_points")
                     # A completed series can be rebound to a replacement lease
@@ -320,14 +349,15 @@ class _Checked:
                            columns: StrictInt = 3, allow_ownerless: StrictBool = True,
                            start_index: StrictInt = 0, guards: list[Rectangle] | None = None,
                            resume_id: str | None = None, retry_only: StrictBool = False,
-                           compact: StrictBool = False) -> ImageToolResultEnvelope:
+                           compact: StrictBool = False, guard_mode: GuardMode = "strict",
+                           require_tooltip_match: StrictBool = True, limit: PageLimit = 20) -> ImageToolResultEnvelope:
         from winact_mcp.core.item_evidence import ocr_session
 
         with ocr_session():
             return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
                                     timeout_ms, delay_ms, columns, capture_tooltips and not compact,
                                     self._poe2_allow_ownerless and allow_ownerless, start_index,
-                                    guards, resume_id, retry_only, compact)
+                                    guards, resume_id, retry_only, compact, guard_mode, require_tooltip_match, limit)
 
     async def hover_scan(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                          control_lease_token: str, timeout_ms: StrictInt = 1500,
@@ -376,7 +406,8 @@ class _Checked:
 
     def _run(self, tool: str, frame_id: str, token: str, timeout: int,
              action: Callable[[CheckedAction], None], *, place: bool = False,
-             **initial: Any) -> ImageToolResultEnvelope:
+             return_frame: bool = False, compact: bool = False, image_format: ImageFormat = "png",
+             jpeg_quality: int = 85, **initial: Any) -> ImageToolResultEnvelope:
         data = {"operation_id": secrets.token_hex(16), "input_sent": False,
                 "effect_verified": False, "last_confirmed_step": "none", **initial}
         error = None
@@ -393,7 +424,21 @@ class _Checked:
                 if any(inputs.registry(self.context).snapshot()["counts"].values()):
                     raise FrameRefusal("held_input")
                 op = CheckedAction(self.context, self.target, frame, token, timeout, data)
+                if return_frame:
+                    self._authorize("observe", token)
+                    self._authorize("screenshot", token)
                 action(op)
+                if return_frame:
+                    self.lease.check_expiry()
+                    self.target.check(frame)
+                    pixels = self.target.capture(frame.region)
+                    cursor = self.target.cursor()
+                    self.target.check(frame)
+                    self.lease.check_expiry()
+                    fresh = replace(frame, pixels=pixels, cursor=cursor, expires=time.monotonic() + FRAME_TTL)
+                    data.update(frame_id=self.frames.issue(fresh), expires_in_ms=FRAME_TTL * 1000,
+                                region=frame.region.as_monitor(), hwnd=frame.window.hwnd)
+                    op.last = pixels
             except FrameRefusal as exc:
                 error = str(exc)
             except ControlLeaseExpiredError:
@@ -411,31 +456,107 @@ class _Checked:
                         scan.texts[data["text_ref"]] = data["text"]
                     _save_details(scan, data, error)
                     self.scans.finish(scan)
-        show_evidence = not self.compact or error or not data["effect_verified"]
-        return _image(tool, data, op.last if op and show_evidence else None, error)
+        show_evidence = not compact and (return_frame or not self.compact or error or not data["effect_verified"])
+        if compact:
+            data = _summary(data, omit_text=True)
+            data.pop("action_receipt", None)
+            for step in data.get("steps", []):
+                step.pop("action_receipt", None)
+        return _image(tool, data, op.last if op and show_evidence else None, error,
+                      image_format=image_format, jpeg_quality=jpeg_quality)
 
     def act_checked(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                     effect: Rectangle, control_lease_token: str,
                     rgb: tuple[StrictInt, StrictInt, StrictInt] | None = None,
                     timeout_ms: StrictInt = 1000, guard_mode: GuardMode = "strict",
-                    ctrl: StrictBool = False) -> ImageToolResultEnvelope:
+                    ctrl: StrictBool = False, button: Button = "left", shift: StrictBool = False,
+                    alt: StrictBool = False, return_frame: StrictBool = False, compact: StrictBool = False,
+                    image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
         return self._run(
             "act_checked", frame_id, control_lease_token, timeout_ms,
-            lambda op: op.point_input((x, y), guard, guard_mode, effect=effect, rgb=rgb, ctrl=ctrl),
-            guard_mode=guard_mode, ctrl=ctrl,
+            lambda op: op.point_input((x, y), guard, guard_mode, effect=effect, rgb=rgb, ctrl=ctrl,
+                                      button=button, shift=shift, alt=alt),
+            guard_mode=guard_mode, ctrl=ctrl, button=button, shift=shift, alt=alt,
+            return_frame=return_frame, compact=compact, image_format=image_format, jpeg_quality=jpeg_quality,
+        )
+
+    def scroll_checked(self, frame_id: str, x: StrictInt, y: StrictInt, direction: Direction,
+                       control_lease_token: str, steps: Steps = 1, interval_ms: Interval = 60,
+                       ctrl: StrictBool = False, shift: StrictBool = False,
+                       guard: Rectangle | None = None, guard_mode: GuardMode = "strict",
+                       return_frame: StrictBool = False, compact: StrictBool = False,
+                       image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
+        return self._run(
+            "scroll_checked", frame_id, control_lease_token, 0,
+            lambda op: gestures.scroll(op, (x, y), direction, steps, interval_ms, ctrl, shift, guard, guard_mode),
+            guard_mode=guard_mode, return_frame=return_frame, compact=compact,
+            image_format=image_format, jpeg_quality=jpeg_quality,
+        )
+
+    def keypress_checked(self, frame_id: str, key: str, control_lease_token: str,
+                         modifiers: list[str] | None = None, duration_ms: Duration = 60,
+                         guard: Rectangle | None = None, guard_mode: GuardMode = "strict",
+                         return_frame: StrictBool = False, compact: StrictBool = False,
+                         image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
+        return self._run(
+            "keypress_checked", frame_id, control_lease_token, 0,
+            lambda op: gestures.keypress(op, key, modifiers or (), duration_ms, guard, guard_mode),
+            guard_mode=guard_mode, return_frame=return_frame, compact=compact,
+            image_format=image_format, jpeg_quality=jpeg_quality,
+        )
+
+    def type_text_checked(self, frame_id: str, text: Text, control_lease_token: str,
+                          method: Method = "unicode", clear_first: StrictBool = False, force: StrictBool = False,
+                          guard: Rectangle | None = None, guard_mode: GuardMode = "strict",
+                          return_frame: StrictBool = False, compact: StrictBool = False,
+                          image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
+        return self._run(
+            "type_text_checked", frame_id, control_lease_token, 0,
+            lambda op: gestures.type_text(op, text, method, clear_first, guard, guard_mode, force=force),
+            guard_mode=guard_mode, return_frame=return_frame, compact=compact,
+            image_format=image_format, jpeg_quality=jpeg_quality,
+        )
+
+    def drag_checked(self, frame_id: str, start: Position, end: Position, control_lease_token: str,
+                     button: Button = "left", duration_ms: Duration = 400,
+                     guard: Rectangle | None = None, guard_mode: GuardMode = "strict",
+                     return_frame: StrictBool = False, compact: StrictBool = False,
+                     image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
+        return self._run(
+            "drag_checked", frame_id, control_lease_token, 0,
+            lambda op: gestures.drag(op, start.point, end.point, button, duration_ms, guard, guard_mode),
+            guard_mode=guard_mode, return_frame=return_frame, compact=compact,
+            image_format=image_format, jpeg_quality=jpeg_quality,
+        )
+
+    def action_sequence(self, frame_id: str, actions: Actions, control_lease_token: str,
+                        stop_on_error: StrictBool = True, guard: Rectangle | None = None,
+                        guard_mode: GuardMode = "strict", timeout_ms: StrictInt = 1000,
+                        return_frame: StrictBool = False, compact: StrictBool = False,
+                        image_format: ImageFormat = "png", jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
+        return self._run(
+            "action_sequence", frame_id, control_lease_token, timeout_ms,
+            lambda op: execute_sequence(op, actions, guard, guard_mode, stop_on_error),
+            guard_mode=guard_mode, return_frame=return_frame, compact=compact,
+            image_format=image_format, jpeg_quality=jpeg_quality,
         )
 
     def inspect_item(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                      control_lease_token: str, timeout_ms: StrictInt = 800,
                      allow_ownerless: StrictBool = True,
-                     guards: list[Rectangle] | None = None) -> ImageToolResultEnvelope:
+                     guards: list[Rectangle] | None = None, guard_mode: GuardMode = "strict",
+                     require_tooltip_match: StrictBool = True, compact: StrictBool = False,
+                     return_frame: StrictBool = False, image_format: ImageFormat = "png",
+                     jpeg_quality: Quality = 85) -> ImageToolResultEnvelope:
         def inspect(op: CheckedAction) -> None:
             from winact_mcp.extensions.poe2 import inspect_at
 
             inspect_at(op, (x, y), guard, allow_ownerless=self._poe2_allow_ownerless and allow_ownerless,
-                       guards=guards)
+                       guards=guards, guard_mode=guard_mode, require_tooltip_match=require_tooltip_match)
 
-        return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect, fresh=False)
+        return self._run("inspect_item", frame_id, control_lease_token, timeout_ms, inspect, fresh=False,
+                         guard_mode=guard_mode, compact=compact, return_frame=return_frame,
+                         image_format=image_format, jpeg_quality=jpeg_quality)
 
     def cursor_state(self, frame_id: str, control_lease_token: str, source: Rectangle | None = None,
                      empty_reference: Rectangle | None = None) -> ToolResultEnvelope:
@@ -478,6 +599,7 @@ def tool_handlers(context: ToolContext, *, compact: bool = False, poe2: bool = F
     app = _Checked(context, compact=compact, poe2=poe2)
     handlers: dict[str, ToolHandler] = {fn.__name__: fn for fn in (
         app.observe, app.act_checked, app.inspect_item, app.move_verified, app.cursor_state,
+        app.scroll_checked, app.keypress_checked, app.type_text_checked, app.drag_checked, app.action_sequence,
         app.observe_regions, app.operation_status, app.operation_history,
         app.inspect_many, app.hover_scan, app.operation_cancel, app.operation_results, app.pan_checked, app.grid_scan,
     )}

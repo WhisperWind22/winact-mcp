@@ -38,6 +38,11 @@ _MAX_BATCH_SECONDS = 60.0
 _MAX_BATCH_STEP_SECONDS = 5.0
 _MAX_BATCH_METADATA_BYTES = 64 * 1024
 _MAX_BATCH_CHILD_METADATA_BYTES = 4 * 1024
+_BATCH_EXCLUDED = frozenset({
+    "batch", "hover_scan", "inspect_many", "operation_results", "operation_cancel",
+    "execute_inventory_plan", "scroll_checked", "keypress_checked", "type_text_checked",
+    "drag_checked", "action_sequence",
+})
 _BATCH_HARD_STOP_CODES = frozenset(code.casefold() for code in INPUT_SECURITY_STATUSES | {
     "policy_denied", "control_lease_required", "control_lease_expired",
     "CONTROL_LEASE_EXPIRED", "TARGET_MISMATCH", "target_mismatch",
@@ -224,6 +229,8 @@ def _batch_child_result(result: ToolOutcome, tool: str) -> tuple[str, str | None
     """Classify the original evidence, independently of the metadata budget."""
     status, error, data = result.status, result.error, result.data
     operation_status = data.get("status")
+    if tool == "inspect_item" and operation_status == "unparsed":
+        return "error", "invalid_item_format", True
     lease_failure = {
         ("control_lease_acquire", "busy"): "control_lease_busy",
         ("control_lease_release", "not_released"): "control_lease_not_released",
@@ -651,7 +658,7 @@ def batch(
         if not isinstance(tool, str) or len(tool) > 128:
             tool, validation_error = "", "invalid_tool_name"
         item: dict[str, Any] = {"index": index, "source_index": source_index, "tool": tool}
-        handler = handlers.get(tool) if tool != "batch" else None
+        handler = None if tool in _BATCH_EXCLUDED else handlers.get(tool)
         stop_on_failure = stop_on_error or tool in FRAME_TOOL_NAMES
         stop = stop_on_failure
         if validation_error or handler is None:
@@ -667,10 +674,17 @@ def batch(
                 args = dict(raw_args or {})
                 if tool == "move_verified" and args.get("mode") in ("poe2", "recover"):
                     raise ValueError("poe2_move_requires_direct_call")
+                if tool in FRAME_TOOL_NAMES and args.get("return_frame", False) is not False:
+                    raise ValueError("return_frame_requires_direct_call")
                 if tool == "inspect_item":
-                    if args.get("allow_ownerless", False) is not False:
-                        raise ValueError("ownerless_requires_direct_call")
-                    args["allow_ownerless"] = False
+                    if (
+                        "options" in args
+                        or args.get("allow_ownerless", False) is not False
+                        or args.get("guard_mode", "strict") != "strict"
+                        or args.get("require_tooltip_match", True) is not True
+                    ):
+                        raise ValueError("relaxed_inspection_requires_direct_call")
+                    args.update(allow_ownerless=False, guard_mode="strict", require_tooltip_match=True)
                 if profile and "profile" not in args:
                     args["profile"] = profile
                 if tool == "sleep" and "seconds" in args:
@@ -736,7 +750,11 @@ def bind_batch_dispatch(
     # production handlers are synchronous and already have their context bound.
     from mcp.server.fastmcp.utilities.func_metadata import func_metadata
 
+    event_log = context.backends.get("event_log")
+
     def validated_handler(name: str, handler: ToolHandler) -> ToolHandler:
+        if event_log is not None:
+            handler = event_log.wrap(name, handler)
         metadata = func_metadata(handler, structured_output=False)
 
         def dispatch(**arguments: Any) -> Any:
@@ -752,7 +770,8 @@ def bind_batch_dispatch(
             **context.backends,
             "batch_dispatch_authoritative": True,
             "tool_handlers": MappingProxyType({
-                name: validated_handler(name, handler) for name, handler in handlers.items() if name != "batch"
+                name: validated_handler(name, handler)
+                for name, handler in handlers.items() if name not in _BATCH_EXCLUDED
             }),
         },
         config=context.config,

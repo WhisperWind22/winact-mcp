@@ -188,6 +188,28 @@ def test_opt_in_never_treats_foreign_owner_or_api_error_as_null(clipboard, monke
     assert ("get", 13) not in module.calls
 
 
+@pytest.mark.parametrize("owner,reason", [(None, "owner_lookup_failed"), (42, "pid_unavailable")])
+def test_fresh_only_read_accepts_unavailable_owner_after_a_new_revision(clipboard, monkeypatch, owner, reason):
+    module, backend = clipboard
+    module.owner = owner
+    monkeypatch.setattr(sys.modules["win32process"], "GetWindowThreadProcessId", _win32_failure)
+    assert backend.read_fresh_text(module.sequence, 123) is None
+    assert module.calls == []
+    assert backend.read_fresh_text(module.sequence - 1, 123) == ClipboardUpdate("Сапоги", False, reason)
+    assert module.calls[-1] == "close"
+
+
+@pytest.mark.parametrize("owners", [(43,), (None, 43), (None, 42)])
+def test_fresh_only_read_still_refuses_foreign_or_changing_identity(clipboard, monkeypatch, owners):
+    module, backend = clipboard
+    monkeypatch.setattr(module, "GetClipboardOwner", iter(owners).__next__)
+    with pytest.raises(RuntimeError, match="clipboard_owner_mismatch"):
+        backend.read_fresh_text(module.sequence - 1, 123)
+    assert module.calls[-1] == "close"
+    if owners[0] == 43:
+        assert ("get", 13) not in module.calls
+
+
 def test_unresolvable_owner_is_not_permission_to_read(clipboard, monkeypatch) -> None:
     module, backend = clipboard
     monkeypatch.setattr(sys.modules["win32process"], "GetWindowThreadProcessId", _win32_failure)

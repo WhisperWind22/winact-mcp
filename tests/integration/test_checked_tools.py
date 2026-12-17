@@ -466,8 +466,10 @@ def test_independent_guard_and_window_checks(tool, mode):
                 desktop.pixels[1, 1] = 123
             cursor = desktop.cursor
             result, _ = await call(tool, frame_id=frame["frame_id"], guard_mode=mode, **args)
-            if change == "guard" and mode == "off":
+            if change == "guard" and (mode == "off" or tool == "act_checked"):
                 assert result["data"]["input_sent"] and desktop.cursor == (-26, 10)
+                if mode == "relaxed":
+                    assert result["data"]["warnings"][0]["suspected_reason"] == "control_changed"
             else:
                 assert result["error"] and result["data"]["input_sent"] is False, (change, result)
                 assert not desktop.events and desktop.cursor == cursor
@@ -543,7 +545,7 @@ def test_identical_copies_are_fresh_but_empty_foreign_or_invalid_never_leak():
     async def scenario(observe, call):
         for copy, mode, failure in [(ITEM, "normal", None), (ITEM, "normal", None),
                                     (None, "normal", "clipboard_not_updated"),
-                                    ("private sentinel", "normal", "invalid_item_format"),
+                                    ("private sentinel", "normal", None),
                                     (ITEM, "foreign", "clipboard_owner_mismatch"),
                                     (ITEM, "focus_loss", "target_mismatch")]:
             desktop.copy, desktop.response = copy, mode
@@ -552,6 +554,10 @@ def test_identical_copies_are_fresh_but_empty_foreign_or_invalid_never_leak():
             assert result["data"]["fresh"] == (failure is None)
             if failure:
                 assert "item" not in result["data"] and "private sentinel" not in str(result)
+            elif copy == "private sentinel":
+                data = result["data"]
+                assert data["status"] == "unparsed" and data["raw_text"] == copy and data["clipboard_changed"]
+                assert not data["usable"] and not data["format_valid"] and "text_ref" not in data
             else:
                 assert result["data"]["item"]["required_level"] == 32
                 assert result["data"]["item"]["item_level"] == 68
@@ -649,9 +655,9 @@ def test_twenty_fresh_observations_with_duplicates_empty_and_invalid_text():
         assert data["processed"] == 20 and data["next_index"] is None, result
         rows = data["results"]
         assert [(r["id"], r["x"], r["y"]) for r in rows] == [(p["id"], p["x"], p["y"]) for p in points]
-        assert [r["status"] for r in rows[:4]] == ["ok", "ok", "no_update", "invalid_item_format"]
+        assert [r["status"] for r in rows[:4]] == ["ok", "ok", "no_update", "unparsed"]
         assert rows[0]["fingerprint"] == rows[1]["fingerprint"]
-        assert "private sentinel" not in str(result)
+        assert rows[3]["raw_text"] == "private sentinel" and not rows[3]["usable"]
         page, _ = await call("operation_results", offset=5, **args)
         assert page["data"]["results"] == rows[5:10] and page["data"]["next_offset"] == 10
         text, _ = await call("operation_results", ref=rows[0]["text_ref"], **args)
@@ -750,12 +756,12 @@ def test_direct_ownerless_preview_without_a_second_revision_has_no_raw_text():
                                points=[dict(id=str(x), x=x, y=10) for x in (6, 12, 20)],
                                timeout_ms=0, delay_ms=0)
         rows = result["data"]["results"]
-        assert [r["status"] for r in rows] == ["unconfirmed", "invalid_item_format", "no_update"]
+        assert [r["status"] for r in rows] == ["unconfirmed", "unparsed", "no_update"]
         assert result["data"]["unconfirmed"] == 1 and result["data"]["failed"] == 2
         assert rows[0]["item"]["item_level"] == 68 and not rows[0]["owner_verified"]
         assert all("text_ref" not in row for row in rows)
         assert all("item" not in row for row in rows[1:])
-        assert "private sentinel" not in str(result)
+        assert rows[1]["raw_text"] == "private sentinel" and not rows[1]["format_valid"]
         blocked, _ = await call("operation_results", frame_id=key, control_lease_token=desktop.token,
                                 ref="text:6")
         assert blocked["error"] == "unknown_reference"

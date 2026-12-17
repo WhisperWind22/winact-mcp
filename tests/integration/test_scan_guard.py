@@ -181,6 +181,133 @@ def test_original_controls_required_before_any_hover_but_sparse_noise_is_tolerat
     run(desktop, scenario, "poe2")
 
 
+@pytest.mark.parametrize("single", [False, True])
+@pytest.mark.parametrize("mode", ["off", "relaxed"])
+def test_guard_mode_applies_to_auto_controls_and_repeat_hover_patch(monkeypatch, single, mode):
+    from winact_mcp.core import scan_guard
+
+    desktop = Stash("persistent")
+    desktop.response = "ownerless"
+    move = desktop.move_to
+
+    def drift(x, y, duration):
+        move(x, y, duration)
+        desktop.pixels[217, 49] += 10
+
+    desktop.move_to = drift
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        desktop.pixels[33:41, 16:55] = 100
+        if mode == "off":
+            monkeypatch.setattr(scan_guard, "_anchors", lambda *_: pytest.fail("unexpected calibration"))
+            monkeypatch.setattr(desktop, "capture", lambda **_: pytest.fail("unexpected pixel guard"))
+        args = dict(frame_id=key, guard=CONTROL, guard_mode=mode, timeout_ms=0)
+        if single:
+            result, _ = await call("inspect_item", **POINT, **args)
+            row = result["data"]
+        else:
+            result, _ = await call("inspect_many", points=[dict(id="a", **POINT)], **args)
+            row, = result["data"]["results"]
+        assert row["usable"] and row["confirmation"] == "repeat_copy_confirmed"
+        assert desktop.events == [("ctrl", "c")] * 2
+        warnings = result["data"].get("warnings", [])
+        if mode == "relaxed":
+            assert {"active_tab_changed", "item_patch_changed"} <= {w["suspected_reason"] for w in warnings}
+        else:
+            assert not warnings
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("change,error", [
+    ("focus", "target_mismatch"), ("cursor", "cursor_moved"), ("dpi", "window_or_display_changed"),
+    ("foreign", "clipboard_owner_mismatch"),
+])
+def test_off_and_fresh_only_still_stop_on_context_loss(change, error):
+    desktop = Desktop()
+    desktop.response = "ownerless"
+    hotkey = desktop.hotkey
+
+    def interrupt(*keys):
+        hotkey(*keys)
+        if change == "focus":
+            desktop.window["hwnd"] += 1
+        elif change == "cursor":
+            desktop.cursor = (-38, 5)
+        elif change == "dpi":
+            desktop.dpi += 24
+        else:
+            desktop.response = "foreign"
+
+    desktop.hotkey = interrupt
+
+    async def scenario(observe, call):
+        points = [dict(id=str(i), x=i, y=10) for i in (6, 13)]
+        result, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], points=points,
+                               guard_mode="off", require_tooltip_match=False, allow_ownerless=True)
+        assert result["error"] == error and not result["data"]["results"]
+        assert "Quiet Pace" not in str(result) and desktop.events == [("ctrl", "c")]
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("owner", ["normal", "ownerless"])
+def test_explicit_fresh_copy_can_ignore_a_contradictory_requested_image(monkeypatch, owner):
+    from winact_mcp.core import item_evidence
+
+    desktop = Desktop()
+    desktop.response = owner
+    move = desktop.move_to
+
+    def show(x, y, duration):
+        move(x, y, duration)
+        desktop.pixels[5:16, 14:26] = 255
+
+    desktop.move_to = show
+    monkeypatch.setattr(item_evidence, "tooltip_verdict", lambda *_: "contradiction")
+
+    async def scenario(observe, call):
+        for require in (True, False):
+            desktop.pixels[5:16, 14:26] = 0
+            result, _ = await call("inspect_many", frame_id=(await observe())["frame_id"],
+                                   points=[dict(id="a", x=6, y=10)], capture_tooltips=True, delay_ms=0,
+                                   guard_mode="off", require_tooltip_match=require)
+            row, = result["data"]["results"]
+            assert row["image_status"] == "ok" and row["usable"] is not require
+            if require:
+                assert row["status"] == "tooltip_mismatch" and "text_ref" not in row
+            else:
+                assert row["text"] == ITEM
+                assert row["confirmation"] == ("fresh_copy" if owner == "ownerless" else "pid_matched")
+        assert desktop.events == [("ctrl", "c")] * 2
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_compact_fresh_only_cannot_weaken_server_owner_policy(strict):
+    desktop = Desktop()
+    desktop.tool_profile = "poe2"
+    desktop.config["poe2_require_clipboard_owner"] = strict
+    desktop.response = "ownerless"
+    desktop.copy = "Необработанный камень умения\n--------\nУровень: 8"
+
+    async def scenario(observe, call):
+        result, _ = await call("inspect_item", frame_id=(await observe())["frame_id"], x=6, y=10,
+                               guard_mode="off", options=dict(allow_ownerless=True, timeout_ms=0,
+                                                              require_tooltip_match=False))
+        if strict:
+            assert result["error"] == "clipboard_owner_unavailable" and desktop.copy not in str(result)
+        else:
+            row = result["data"]
+            assert row["confirmation"] == "fresh_copy" and row["usable"] and row["format_valid"]
+            assert row["text"] == desktop.copy and not row["owner_verified"]
+        assert desktop.events == [("ctrl", "c")]
+
+    run(desktop, scenario, "poe2")
+
+
 def test_clipboard_revision_during_hover_is_not_a_fresh_copy():
     desktop = Stash("sequence")
 

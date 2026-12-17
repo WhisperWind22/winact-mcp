@@ -235,6 +235,50 @@ def test_sequence_failure_before_hover_does_not_send_input_or_stop_remaining_ser
     run(desktop, scenario, "poe2")
 
 
+def test_fifty_item_page_keeps_unparsed_preview_out_of_confirmed_refs_and_resume():
+    desktop = Desktop()
+    desktop.response = "normal"
+    hotkey = desktop.hotkey
+    unknown = "Unknown item format\n--------\nFuture property"
+
+    def copy(*keys):
+        desktop.copy = unknown if len(desktop.events) in {1, 3} else ITEM
+        hotkey(*keys)
+
+    desktop.hotkey = copy
+
+    async def scenario(observe, call):
+        points = [dict(id=str(i), x=i % 30, y=10) for i in range(51)]
+        key = (await observe())["frame_id"]
+        args = dict(points=points, timeout_ms=0, guard_mode="off", compact=True)
+        result, _ = await call("inspect_many", frame_id=key, limit=50, **args)
+        data = result["data"]
+        assert data["processed"] == data["next_index"] == 50
+        assert data["retry_indices"] == [1, 3] and data["confirmed"] == 48
+        assert "Unknown item format" not in str(result)
+        query = dict(frame_id=key, control_lease_token=desktop.token)
+        page, _ = await call("operation_results", **query)
+        row = page["data"]["results"][1]
+        assert row["status"] == "unparsed" and row["raw_text"] == unknown
+        assert row["clipboard_changed"] and not row["format_valid"] and not row["usable"]
+        assert not {"text", "text_ref", "fingerprint", "item"}.intersection(row)
+        blocked, _ = await call("operation_results", ref="text:1", **query)
+        assert blocked["error"] == "unknown_reference"
+        args.update(resume_id=data["resume_id"], retry_only=True, limit=1)
+        for change in (dict(guard_mode="strict"), dict(require_tooltip_match=False), dict(points=points[::-1])):
+            result, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **(args | change))
+            assert result["error"] == "scan_context_changed"
+        desktop.pixels[:] = 128
+        retried, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **args)
+        assert retried["data"]["retry_indices"] == [3] and retried["data"]["confirmed"] == 1
+        assert "Unknown item format" not in str(retried)
+        desktop.token = desktop.lease.acquire(owner="replacement", ttl_ms=30000, force=True)["lease"]["token"]
+        refused, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **args)
+        assert refused["error"] == "scan_context_changed" and len(desktop.events) == 51
+
+    run(desktop, scenario, "poe2")
+
+
 def test_replacing_lease_does_not_extend_checkpoint_expiry(monkeypatch):
     now = 0
     monkeypatch.setattr(scan_results, "time", SimpleNamespace(monotonic=lambda: now))

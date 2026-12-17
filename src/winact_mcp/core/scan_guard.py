@@ -8,7 +8,7 @@ from itertools import combinations
 from typing import Any, NoReturn
 
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.checked_action import CheckedAction
+from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.tooltip import _changed, _changed_lettering, find_tooltip
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
@@ -49,7 +49,8 @@ def guard_diagnostics(controls: tuple[Rectangle, ...], original: Any, current: A
 
 
 def _delivery_match(op: CheckedAction, regions: tuple[Rectangle, ...], controls: tuple[Rectangle, ...],
-                    tabs: tuple[Rectangle, ...] = (), *, exact: bool = False) -> Callable[[Any, Any], bool]:
+                    tabs: tuple[Rectangle, ...] = (), *, exact: bool = False,
+                    warn: Callable[[dict[str, Any]], None] | None = None) -> Callable[[Any, Any], bool]:
     """Use the actual failing crop from FrameTarget.validate, not a later recapture."""
     index = 0
 
@@ -63,7 +64,11 @@ def _delivery_match(op: CheckedAction, regions: tuple[Rectangle, ...], controls:
         if box not in controls:
             reason = "item_patch_changed"
         number = controls.index(box) if box in controls else len(controls)
-        op.data.update(_metrics(number, old, new, reason))
+        detail = _metrics(number, old, new, reason)
+        if warn is not None:
+            warn(detail)
+            return True
+        op.data.update(detail)
         return False
 
     return match
@@ -282,16 +287,26 @@ def _card_present(original: Any, card: Any, current: Any) -> bool:
 
 
 class ScanGuard:
-    def __init__(self, op: CheckedAction, primary: Rectangle, extra: list[Rectangle] | None = None) -> None:
+    def __init__(self, op: CheckedAction, primary: Rectangle, extra: list[Rectangle] | None = None, *,
+                 guard_mode: GuardMode = "strict", require_tooltip_match: bool = True) -> None:
         self.op = op
-        explicit = (primary, *(extra or ()))
+        self.guard_mode = guard_mode
+        self.require_tooltip_match = require_tooltip_match
+        self.explicit = explicit = (primary, *(extra or ()))
         if len(explicit) > 8 or any(a.overlaps(b) for a, b in combinations(explicit, 2)):
             raise FrameRefusal("invalid_guards")
         for box in explicit:
             box.crop(op.frame.pixels)
-        anchors, parking, self._tabs, self.grid = _anchors(op.frame)
-        self.controls: tuple[Rectangle, ...] = tuple(dict.fromkeys((*explicit, *anchors)))
-        self._parking = (*parking, *explicit)
+        self.controls: tuple[Rectangle, ...]
+        self._parking: tuple[Rectangle, ...]
+        self._tabs: tuple[Rectangle, ...]
+        self.grid: Rectangle | None
+        if guard_mode == "off":
+            self.controls, self._parking, self._tabs, self.grid = (), (), (), None
+        else:
+            anchors, parking, self._tabs, self.grid = _anchors(op.frame)
+            self.controls = tuple(dict.fromkeys((*explicit, *anchors)))
+            self._parking = (*parking, *explicit)
         self._reset()
 
     def _reset(self) -> None:
@@ -301,6 +316,39 @@ class ScanGuard:
         self._card: tuple[Rectangle, Any] | None = None
         self._highlight: Rectangle | None = None
         self._previous: Any = None
+        if self.guard_mode == "relaxed":
+            self._warned: set[tuple[int, str]] = set()
+
+    def _warn(self, detail: dict[str, Any]) -> None:
+        # Keep one diagnostic per changed region and point, not per clipboard poll.
+        key = detail["guard_index"], detail["suspected_reason"]
+        if key not in self._warned:
+            self._warned.add(key)
+            if self._point is not None:
+                detail["point"] = self._point
+            self.op.data.setdefault("warnings", []).append(detail)
+
+    def _warn_changes(self, current: Any, point: Point) -> None:
+        frame = self.op.frame
+        regions = (*self.controls, frame.patch(*point))
+        match = _delivery_match(self.op, regions, self.controls, self._tabs, warn=self._warn)
+        for region in regions:
+            match(region.crop(current), region.crop(frame.pixels))
+
+    def stable(self, before: Any, after: Any, reason: str = "item_patch_changed") -> bool:
+        """Corroboration may warn about visual drift, never override the chosen mode."""
+        if self.guard_mode == "off":
+            return True
+        if reason == "tooltip_changed":
+            from winact_mcp.core.scan import _same_card
+
+            matched = _same_card(before, after)
+        else:
+            matched = same_pixels(before, after)
+        if not matched and self.guard_mode == "relaxed":
+            self._warn(_metrics(len(self.controls), before, after, reason))
+            return True
+        return matched
 
     @property
     def card(self) -> tuple[Rectangle, Any] | None:
@@ -336,10 +384,14 @@ class ScanGuard:
         return frame.pixels
 
     def copy(self, point: Point, before_copy: Callable[[], None], *, repeat: bool) -> None:
+        if self.guard_mode == "off":
+            self.op.execute(point, (), before_copy=before_copy)
+            return
         # A repeat must also recheck the highlight in before_copy.
         regions = self._visible if repeat else (*self.controls, self.op.frame.patch(*point))
+        warn = self._warn if self.guard_mode == "relaxed" else None
         self.op.execute(point, regions, before_copy=before_copy,
-                        pixel_match=_delivery_match(self.op, regions, self.controls, self._tabs))
+                        pixel_match=_delivery_match(self.op, regions, self.controls, self._tabs, warn=warn))
 
     def _mask(self, box: Rectangle, first: Any, second: Any, point: Point) -> None:
         frame = self.op.frame
@@ -381,11 +433,20 @@ class ScanGuard:
             if changed is not None:
                 self._refuse(changed, pixels)
 
-    def sample(self, point: Point) -> Any:
+    def sample(self, point: Point, *, tooltip: bool = False) -> Any:
         from winact_mcp.core.scan import _same_card
 
         cursor = self.op.frame.screen(point)
+        if self.guard_mode == "off":
+            if tooltip:
+                return self._capture(cursor)
+            self.op.target.validate(self.op.frame, (), (cursor,), cursor, {})
+            inputs.lease(self.op.context).check_expiry()
+            return None
         current = self._capture(cursor)
+        if self.guard_mode == "relaxed":
+            self._warn_changes(current, point)
+            return current
         changed = self._changed_control(current)
         if changed is not None:
             # Tint and tooltip can settle at different times. Never replace
@@ -464,6 +525,22 @@ class ScanGuard:
 
     def finish(self, point: Point, image: tuple[Rectangle, Any] | None = None) -> None:
         previous = self._previous
+        if self.guard_mode != "strict":
+            # No parking, masking or waiting for pixels to be restored. An early
+            # sequence lookup failure may have left the original cursor untouched.
+            op, frame = self.op, self.op.frame
+            if self.guard_mode == "off":
+                op.target.validate(frame, (), (frame.screen(point),), frame.cursor, {})
+                inputs.lease(op.context).check_expiry()
+            else:
+                current = self._capture(frame.cursor)
+                self._warn_changes(current, point)
+                if self.grid is not None:
+                    original, latest = self.grid.crop(frame.pixels), self.grid.crop(current)
+                    if not _matches(latest, original):
+                        self._warn(_metrics(len(self.controls), original, latest, "grid_changed"))
+            self._reset()
+            return
         if previous is None:
             # The very first clipboard sequence lookup can fail before any
             # movement. Check the untouched context; don't move to the item.

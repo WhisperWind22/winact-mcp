@@ -358,25 +358,25 @@ def create_app(
     app: FastMCP
     prepare = None
     if compact:
-        app = CompactMCP(config=tool_context.config, **app_options)
+        app = CompactMCP(config=tool_context.config, profile=cfg.tool_profile, **app_options)
         prepare = app.arguments
     else:
         app = LeaseMCP(**app_options)
-    if "batch" in available_handlers:
-        from .tools.automation import batch, bind_batch_dispatch
+    # Scope discovery and batch to this app, not to a potentially shared runtime.
+    # Leave custom implementations alone.
+    from .tools import automation
 
-        # Honor explicitly injected custom batch implementations. The canonical
-        # partial receives an app-scoped dispatch map instead of mutable state
-        # shared with another app using the same desktop runtime.
-        if getattr(available_handlers["batch"], "func", None) is batch:
-            event_log = tool_context.backends.get("event_log")
-            child_handlers = {
-                name: event_log.wrap(name, handler) if event_log is not None else handler
-                for name, handler in available_handlers.items()
-                if name not in {"batch", "hover_scan", "inspect_many", "operation_results",
-                                "operation_cancel", "execute_inventory_plan"}
-            }
-            available_handlers["batch"] = bind_batch_dispatch(tool_context, child_handlers, prepare=prepare)
+    if getattr(available_handlers.get("server_info"), "func", None) is automation.server_info:
+        from .tools import observe
+
+        def server_info() -> ToolResultEnvelope:
+            return observe.server_info(tool_context, available_tools=registered_tools)
+
+        available_handlers["server_info"] = server_info
+    if getattr(available_handlers.get("batch"), "func", None) is automation.batch:
+        available_handlers["batch"] = automation.bind_batch_dispatch(
+            tool_context, available_handlers, prepare=prepare,
+        )
     input_registry_candidate = tool_context.backends.get(
         "input_registry"
     ) or tool_context.backends.get("held_inputs")
@@ -437,6 +437,13 @@ def create_app(
     app.streamable_http_app = streamable_http_app  # type: ignore[method-assign,assignment]
     app.sse_app = sse_app  # type: ignore[method-assign,assignment]
 
+    registered_tools = register_tool_specs(
+        app,
+        selected_specs,
+        handlers=available_handlers,
+        register_missing=register_missing,
+        event_log=tool_context.backends.get("event_log"),
+    )
     app._winact_mcp = {  # type: ignore[attr-defined]
         "version": __version__,
         "transport": cfg.transport,
@@ -449,13 +456,7 @@ def create_app(
         "remote_mode_supported": False,
         "extension_compatibility": EXTENSION_COMPATIBILITY_METADATA,
         "native_alternate_behavior_for": NATIVE_BEHAVIOR_NAMES,
-        "registered_tools": register_tool_specs(
-            app,
-            selected_specs,
-            handlers=available_handlers,
-            register_missing=register_missing,
-            event_log=tool_context.backends.get("event_log"),
-        ),
+        "registered_tools": registered_tools,
     }
     return app
 

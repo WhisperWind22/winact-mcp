@@ -144,11 +144,11 @@ class PyWin32ClipboardBackend:
             user.DestroyWindow(hwnd)
 
     def read_notified_text(self, changed: Callable[[], bool], expected_pid: int) -> ClipboardUpdate | None:
-        """Only for corroborated PoE reads when no revision counter is available."""
+        """Read after an independent change notification when the counter is unavailable."""
         if not changed():
             return None
 
-        return self._read_revision(expected_pid, True, changed, notified=True)
+        return self._read_revision(expected_pid, True, changed, allow_unknown_owner=True, notified=True)
 
     def _verified_owner(self, expected_pid: int, allow_ownerless: bool) -> int:
         try:
@@ -182,6 +182,14 @@ class PyWin32ClipboardBackend:
     def read_updated_text(self, previous: int, expected_pid: int, *,
                           allow_ownerless: bool = False) -> ClipboardUpdate | None:
         """Require a new stable revision; only an explicit NULL HWND can be unverified."""
+        return self._read_sequence(previous, expected_pid, allow_ownerless, allow_unknown_owner=False)
+
+    def read_fresh_text(self, previous: int, expected_pid: int) -> ClipboardUpdate | None:
+        """Opt-in read: accept stable owner lookup failures, never a known foreign PID."""
+        return self._read_sequence(previous, expected_pid, True, allow_unknown_owner=True)
+
+    def _read_sequence(self, previous: int, expected_pid: int, allow_ownerless: bool, *,
+                       allow_unknown_owner: bool) -> ClipboardUpdate | None:
         if type(previous) is not int or not 0 < previous <= _DWORD_MAX:
             raise ValueError("invalid_clipboard_sequence")
         if type(expected_pid) is not int or not 0 < expected_pid <= _DWORD_MAX:
@@ -189,15 +197,16 @@ class PyWin32ClipboardBackend:
         sequence = self.sequence_number()
         if sequence == previous:
             return None
-        return self._read_revision(expected_pid, allow_ownerless, lambda: self.sequence_number() != sequence)
+        return self._read_revision(expected_pid, allow_ownerless, lambda: self.sequence_number() != sequence,
+                                   allow_unknown_owner=allow_unknown_owner)
 
     def _read_revision(self, expected_pid: int, allow_ownerless: bool, changed: Callable[[], bool],
-                       *, notified: bool = False) -> ClipboardUpdate:
+                       *, allow_unknown_owner: bool, notified: bool = False) -> ClipboardUpdate:
         def identity() -> tuple[int, str | None]:
             try:
                 return self._verified_owner(expected_pid, allow_ownerless), None
             except OwnerUnavailable as exc:
-                if not notified:
+                if not allow_unknown_owner:
                     raise
                 return 0, exc.reason
 
