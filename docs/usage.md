@@ -37,7 +37,8 @@ that capture, UIA, input, ownership or cleanup works on the current desktop.
 ## Compact profiles
 
 Choose one profile at startup. `--tool-profile poe2` selects the checked,
-inventory and PoE 2 tools plus focus, lease, cleanup and tap controls (27 tools).
+inventory and PoE 2 tools plus focus, lease, cleanup and tap controls (35 tools).
+`server_info` lists `available_tools` and `input_capabilities` for the current profile.
 `--tool-profile wow` selects WoW and basic controls (20).
 `--tool-profile diagnostics` exposes nine read-only status and diagnostic tools,
 not bundle export or input. These profiles and `desktop` include `tool_help`.
@@ -137,8 +138,14 @@ desktop. Do not automate a third-party application unless its rules permit it.
 
 1. Use `active_window`, then `observe` with that exact `hwnd` and optionally
    a window-relative `region`. It captures **screen pixels**, including any
-   overlapping content. Use the smallest useful region. Only the most recent
-   frame per app is usable, for 30 seconds. No frame is written to disk.
+   overlapping content. Use the smallest useful region. Up to four unused
+   frames (128 MiB total) of the same foreground window can coexist, including
+   different crops. Each keeps its own cursor, guards, geometry and expiry.
+   Observing a different window or layout retires earlier IDs. A pending pickup
+   remains exclusive. Default lifetime is 30 seconds; set `ttl_seconds` to 1–120.
+   Use `image_format="jpeg"` and `jpeg_quality` (1–100, default 85) to reduce
+   transfer size, or `compact=true` for metadata only. These settings go in
+   `options` in the PoE 2 profile. Guards always use original pixels.
 2. Work in original image pixels, origin `(0,0)`. Rectangles are
    `{left, top, width, height}`. For a resized preview, map x to
    `floor((x + 0.5) * original_width / displayed_width)` and likewise for y.
@@ -152,6 +159,69 @@ desktop. Do not automate a third-party application unless its rules permit it.
 | Tool | Additional arguments and evidence |
 | --- | --- |
 | `act_checked` | `x`, `y`, `effect` and optionally `rgb: [r,g,b]`. Click once, then wait up to `timeout_ms` for a change in `effect` or the exact target color at its center. A matching color before input is refused. The image is the last checked effect crop, not the whole screen. A change alone does not identify a particular dialog. |
+
+For a quick transfer in either direction between inventory and stash, pass
+top-level `"ctrl": true` to `act_checked` with a fresh frame and a stable
+guard. The default is a plain left click. Ctrl+left click requires an atomic
+backend (SendInput); `atomic_click_unavailable` means no click was sent.
+Choose `effect` in the source area and verify the destination separately.
+A visual change alone does not identify the transferred item. Never repeat a
+sent or uncertain click on timeout.
+
+`act_checked` supports `button` (`left`, `right`, `middle`) and `shift`,
+`ctrl`, `alt` flags. Modified clicks are a single native batch. The following
+direct tools also require `frame_id` and `control_lease_token`; `guard` is
+optional for them. Set `return_frame=true` to obtain a new `data.frame_id`
+and a screenshot in the original region. `compact=true` omits the image.
+A delivered gesture alone does not prove a change in the application.
+
+- `scroll_checked`: `x`, `y`, `direction` (`up`, `down`, `left`, `right`),
+  `steps` (1–30), `interval_ms` (0–1000), optional `ctrl` and `shift`.
+- `keypress_checked`: `key` uses the physical scan code, independent of layout.
+  `modifiers` can include `ctrl`, `shift`, `alt`. `duration_ms` defaults to 60.
+- `type_text_checked`: focus a field first. `text` is one line. `clear_first`
+  selects existing text. `method="unicode"` is the default. `"clipboard"`
+  overwrites the clipboard and pastes without checking its owner; set `force`
+  only if authorized by clipboard policy. Neither method submits the field.
+- `drag_checked`: `start` and `end` are `{x,y}` objects, with optional `button`
+  and `duration_ms` (default 400). Use `move_verified` for inventory items.
+- `action_sequence`: supply `actions` with 1–12 typed steps, for example
+  `[{"type":"keypress","key":"g"},{"type":"wait","ms":250}]`. Types:
+  `click`, `wait`, `scroll`, `keypress`, `type_text`, `drag`. Use original
+  coordinates throughout. Delays and holds total at most 15 seconds.
+  `stop_on_error=false` permits continuing past an unmet `effect` only when
+  `require_effect` is false. Never continue after target loss. No combat.
+
+`duration_ms` controls each keypress (default 60) and click (default 0,
+atomic; positive holds use separate down/up events), from 0 to 5000.
+For `act_checked` and each sequence input step, `effect_space="window"`
+measures the result rectangle from the same window's top left, even outside
+the observed crop. Input coordinates remain crop-relative. The default is
+`"frame"`. Use `timeout_ms` (0–5000) on individual steps to override the
+call's timeout. A step waits for its own change before proceeding.
+
+Use `require_effect=true` to reject a sequence with missing checks before
+sending input, and to stop on the first timeout even with `stop_on_error=false`.
+For example, after observing a small crop, a step can be
+`{"type":"keypress","key":"i","duration_ms":90,"effect_space":"window","effect":{"left":1800,"top":70,"width":120,"height":30},"timeout_ms":1800}`.
+Choose coordinates for the actual layout. A `COMPLETED` delivery receipt
+alone never confirms the GUI outcome; check each step's `confirmation` and
+`effect_verified`. An animated region can change for unrelated reasons.
+
+Checked gestures, `inspect_item`, `inspect_many` and `hover_scan` accept
+top-level `guard_mode`. Always use a fresh frame.
+
+- `strict` (default): require the original guard and target pixels, plus
+  the original effect region before clicking. Use for irreversible actions.
+- `relaxed`: report changed pixels in `warnings` instead of stopping.
+  `hover_scan` still requires an unchanged explicit guard.
+- `off`: skip guard and target pixel checks. A different control in the same
+  window could receive the input. Use only when that risk is acceptable.
+
+Neither weaker mode relocates coordinates. Both check the
+foreground window, process, geometry, hit, cursor, bounds and lease. Clicks
+still verify `effect` against the last pre-click capture. A changed image
+does not prove which panel opened. Verified inventory moves remain strict.
 
 For a **read-only comparison**, call `observe_regions` with the exact foreground
 `hwnd` and a list such as `regions: [{"id":"left","left":10,"top":40,"width":80,"height":60},{"id":"right","left":310,"top":40,"width":80,"height":60}]`.
@@ -183,8 +253,11 @@ Call `hover_scan` directly with a fresh `frame_id`, `control_lease_token`, stabl
 pointer but does not click, scroll, press keys or access the clipboard.
 Choose `delay_ms` for initial settling, a longer `timeout_ms` for two stable
 samples and `columns` (1–5) for the contact sheet. Uncertain detections keep
-their labelled place. A tooltip covering the guard or next point can stop the
-scan. Include space above, below and on both sides of the pointer. A stable
+their labelled place. Choose a small, noninteractive guard outside the tooltip
+area. In strict mode, if the previous hover obscures the next point, the scan parks the pointer
+at the guard center and waits for the original pixels to return. A changed
+guard or persistent mismatch still stops input. Include space above, below and
+on both sides of the pointer. A stable
 dark card with a bright header and a distinct lower edge can be detected
 even when translucent. This is visual evidence, not OCR.
 
@@ -193,16 +266,69 @@ clipboard via Ctrl+C. The server checks revision, owner and format before
 returning a summary. `no_update` does **not** prove an empty slot. Set
 `capture_tooltips=true` for both observations; read `status` and `image_status`
 separately. The scan timeout applies per observation; the original frame and
-lease still expire. Use smaller groups on a slow interface.
+lease still expire.
 
-Direct PoE 2 `inspect_item` and `inspect_many` calls return parsed English or
-Russian items in `item`. Check `owner_verified` before trusting the source.
-A fresh copy with a stable NULL owner is accepted within one second of Ctrl+C
-if the game, cursor, guard and revision stay consistent. It has
-`owner_verified=false`, `effect_verified=false` and `owner_unverified` in
-`text_status` (single) or `status` (scan). It never yields a raw `text_ref`.
-Another application could have supplied the text. Do not use an unverified
-item as authorization to move or exchange items.
+For a whole tab, pass up to 576 unique point IDs in one ordered list.
+`inspect_many` processes 20 by default; set `limit` to 1–50 (`options.limit`
+in the compact profile). Local failures do not discard subsequent points.
+Save each page (including any
+`operation_results` details), obtain a fresh `observe`, verify the same tab,
+origin, layout and point coordinates, then send the **same list** with the
+returned `resume_id` and the same guards. Stop when `next_index` is null.
+With `strict`, a checkpoint survives lease replacement on this server for 60 seconds
+unless replaced. Acquire a new lease and observe again; the window, guards,
+owner policy and requested cell patches must match. Treat `resume_id` as
+private. Use `confirmed_indices` and matching `confirmed_refs` after a
+validated resume. This does not restore earlier receipts or screenshots.
+Use `compact=true` (`options.compact` in the PoE 2 profile) to omit raw text
+and images. Request up to twenty full copies together with `operation_results`
+using the current page's frame ID, active token and `refs` array.
+
+`processed`, `confirmed`, `unconfirmed` and `failed` count this page.
+`retry_indices` lists pending absolute indices across pages. To revisit just
+these points use `retry_only=true` with `resume_id`. `start_index` alone
+starts a separate scan without validating an earlier layout. After a hard
+stop check the receipt before continuing: the unfinished point may already
+have received Ctrl+C. Never replay a lost call blindly.
+
+With `relaxed` or `off`, resume only under the original lease: pixels no longer
+prove identity across leases. `require_tooltip_match=false` (`options` in the
+compact profile) accepts fresh parsed copies without a tooltip or repeat.
+This is weaker evidence. It does not override a known foreign owner or strict
+owner policy. `unparsed` contains `raw_text` for manual review only, never
+a usable reference. With explicit `compact=true` fetch the original row
+through `operation_results`. Clipboard text can contain private information.
+
+Direct PoE 2 inspection returns parsed English or Russian items. A fresh copy
+with a stable NULL owner is eligible within one second of Ctrl+C if the game,
+cursor, guard and revision stay consistent. `owner_status` distinguishes
+`pid_matched` from `null_owner`.
+If the sequence number is unavailable before Ctrl+C, direct ownerless-enabled
+PoE 2 calls can instead use a new Windows clipboard notification for each copy
+(`freshness: "clipboard_update"` rather than `"sequence"`). Without a new
+notification no cached text qualifies, even if it looks like an item. A
+missing owner or lookup failure on this path still needs a matching tooltip
+or a second independently fresh identical copy. Known foreign owners are
+rejected. Strict owner policy does not use this fallback.
+On `clipboard_owner_unavailable`, check for a strict policy rejecting
+`null_owner`, an expired one-second window (`freshness_expired`), an API
+failure (`owner_lookup_failed`), or an unresolved window (`pid_unavailable`).
+An unspecified backend failure reports `unavailable`. Never relax policy on
+a lookup error by changing server settings. Check `text_status` (single) or `status` (scan):
+
+- `ok` and `usable=true`: read the full `text` directly or fetch `text_ref`
+  using `operation_results`. `confirmation` records `pid_matched`,
+  `repeat_copy_confirmed` (two fresh identical copies at the same point), or
+  `tooltip_confirmed` (matching name and stats on a stable card).
+  `owner_verified` reports PID evidence only.
+- `unconfirmed`: one fresh copy for preview only. No raw text or reference.
+- Different copies, contradictory tooltip values or position changes reject
+  the item. Missing or unreadable OCR does not veto two matching copies.
+  `no_update` never reuses earlier clipboard contents.
+
+OCR runs locally with Windows PowerShell and the matching OCR language pack.
+`capture_tooltips` controls returned images, not trust. Another application
+could supply the same text twice. No read authorizes a transfer.
 
 Require a matching PID with `allow_ownerless=false` for one call or
 `require_clipboard_owner=true` in `[poe2]` for the server. A client cannot
@@ -212,8 +338,11 @@ without repeating Ctrl+C. Check `clipboard_owner_unavailable` and
 `image_status` separately. A known foreign owner stops the operation.
 
 Use a small, stationary `guard` inside the observed window, not the whole
-screen. A change in the guard or the target patch stops input with
-`guard_changed` and a `TARGET_MISMATCH` receipt. Observe again before acting.
+screen. For PoE 2 inspection add independent `guards` such as the active tab
+and a noninteractive heading away from the grid. A new tooltip can temporarily
+cover an anchor when other anchors remain stable. The original interface
+must return after parking the pointer. On a persistent `guard_changed`, stop
+and observe again.
 
 Save the initial `frame_id`. Call `operation_cancel` with that ID and the same
 active lease to stop before the next point. Check `results` and zero-based
@@ -240,15 +369,80 @@ To use both games, pass `--extension poe2 --extension wow`.
 
 | Tool | Additional arguments and evidence |
 | --- | --- |
-| `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Hover and send Ctrl+C once. The clipboard is overwritten, not saved or restored. Identical copies are valid with a new sequence number. Check `item` and `owner_verified`; strict mode requires a matching PID for text. |
-| `move_verified` | `source`, `destination`, `empty_reference` and `mode`. Mark complete, same-sized, disjoint footprints and an independent known-empty reference, all outside the guard. The destination must match the reference exactly. `drag` sends one drag. `pick` clicks once and verifies both slots look empty. Independently check the held item before requesting `place` with the returned `continuation_id` as `frame_id`, unchanged rectangles and the same lease. Never place if uncertain. |
+| `inspect_item` | `x`, `y` over an item in a supported Path of Exile client. Ctrl+C overwrites the clipboard up to twice, without restoring it. Check `item`, `text_status` and `owner_verified`; strict mode requires a matching PID for text. |
+| `move_verified` | Mark disjoint, same-sized source and destination footprints and an independent known-empty reference outside the guard. Empty comparisons exclude grid rulings. `drag` sends one drag. `pick` clicks once and verifies both slots look empty. Check the held item before requesting `place` with `continuation_id` as `frame_id`, unchanged rectangles and the same lease. Never place if uncertain. |
+
+With the PoE 2 extension use direct `mode="poe2"` for a single checked
+pickup and placement within one tab. WinAct only places after seeing the
+source clear, the destination remain empty and the carried sprite follow
+the pointer. Keep the probe clear of other items, allowing for a double-sized
+sprite on a quad tab. Supply `cursor_probe` and preferably `expected_fingerprint`
+from a confirmed scan. This overwrites the clipboard to verify the source
+and destination descriptions. Require `source_confirmed`, `destination_confirmed`,
+`cursor_verified`, `cursor_state="empty"` and `effect_verified`. On any failure
+inspect the actual slots and cursor; a picked item may still be held.
+Never repeat a move automatically. In PoE 2, `empty_reference` can be a
+single empty cell; each tile must match. A red placement highlight vetoes
+the placement click, even when the held sprite matches.
+
+If a PoE pickup stops with `continuation_id`, **do not observe again first**.
+Call `cursor_state` with that ID as `frame_id` and the same active lease token.
+This takes a fresh capture without moving or clicking. Unknown evidence is
+null, not false. Dimensions require a measurable original grid. On an
+ordinary observation supply `source` and `empty_reference` instead. If the
+item is held and the intended destination is still safe, pass the continuation
+as `frame_id` with `mode="recover"`, unchanged rectangles and the same token
+within 30 seconds. This only attempts placement after rechecking the sprite
+and original controls. A new observation invalidates the continuation.
+
+`execute_inventory_plan` defaults to `dry_run=true`. Supply a fresh `frame_id`,
+token, grid, complete footprints and `sort_items` with verified fingerprints,
+empty cells, a known-empty cell reference and a stable guard outside the grid.
+Use `dry_run=false` only after reviewing the plan. This can replace the
+clipboard and move items. Cancel with `operation_cancel` and the initial
+frame ID. Inspect `inventory_move_journal` and resolve any held item first.
+Resume with the original inputs, `resume_id` and a fresh frame. Changes by
+another player are a reason to stop, not permission to replay a step.
+
+For visual cursor verification add `cursor_probe`, a separate empty rectangle
+matching the source size. Keep it identical for `pick`
+and `place`. The pointer moves there to check the carried icon after pickup
+and the empty background after placement or drag. Require `cursor_verified`
+and `cursor_state` (`item` or `empty` respectively). Without this probe the
+cursor contents are `unknown`. If the client does not render the icon in the
+capture, do not infer that a pickup succeeded.
 
 Use `grid_scan` on an unused `observe` frame to read a cell-aligned grid.
-Supply `size` (12 or 24), the exact outer `region`, a known-empty cell as
+Pass just `frame_id` to detect a visible 12×12 or 24×24 lattice. Repeat on
+each new frame after a resize, DPI, panel or UI scale change. No previous
+fit is reused. `grid` feeds `plan_inventory`; `cell_width` and `cell_height`
+are average pitches. Use `x_edges`, `y_edges` and row-major `cell_centers`
+for actual frame pixels. Centers are not evidence of occupancy. Select only
+the centers you intend to inspect; multiple cells can represent one item.
+If detection fails or is ambiguous, observe one complete grid including
+its rim, or supply exact outer `region` and `size` manually. With no
+`region`, `size` checks the detected layout rather than forcing a fit.
+
+For a 12×5 character inventory, supply its outer `region`, `size=12` and
+`rows=5`. This rectangular map is for reading, not a square sort plan.
+`empty_reference` enables a row-major `occupancy` map. On a 12×5 backpack
+without `outline_rgb`, `occupancy_estimated=true` means interior contrast
+is used to separate icons from textured backgrounds. Weak evidence stays
+`unknown`. Estimates never add entries to `empty_cells` or authorize moves.
+
+Set `track_changes=true` to start a snapshot. On a new frame pass the same
+geometry and `since_id` from the previous `snapshot_id`. Keep the newest ID
+(up to four snapshots, 120 seconds). `changed_cells` includes cleared cells;
+send just `changed_points` to `inspect_many` if nonempty. These points omit
+known empty cells but include unknown ones. Pixel changes can include hover
+effects; identical icons do not establish item identity. Always recheck the
+tab and item before moving. No scan or move replays automatically.
+
+For footprint detection supply both a known-empty cell as
 `empty_reference` and an observed item border `outline_rgb`. It requires
 complete inside borders (±4 per channel), not just similar icons. Check
 `unknown_cells`; animated or irregular borders can remain unresolved. No
-input is sent. Pass up to 20 returned `points` to a scan before the frame
+input is sent. Pass the returned `points` to `inspect_many` before the frame
 expires. Observe again after changes; never act on an old grid.
 
 The following tools analyze **caller-supplied evidence**. They do not sample
@@ -260,7 +454,16 @@ the screen, read the clipboard, move items or require a lease.
   and `height`. Each gets one scan target even if it covers several cells.
   `empty_cells` lists confirmed free positions. Optional `requests` use new
   IDs and cell dimensions. Inspect `placements`, `unplaced` and `unknown_cells`.
-  First fit is not an optimal layout. Discard the plan after any reflow.
+  For sorting, instead of `requests`, supply one `sort_items` entry per
+  footprint, e.g. `{"id":"a","item_class":"Boots","required_level":32}`.
+  Set `dry_run=true` (the only supported mode). Class order is case-insensitive,
+  then required level ascending (missing or `null` first), never item level.
+  Pass `fingerprint` per item to check duplicate counts in `sort.conservation`.
+  Use distinct IDs even for identical copies. The check covers the projected
+  layout in this one tab, not a second live observation.
+  Read `sort.targets` and `sort.moves` in order, including temporary moves.
+  The planner tries to reduce moves, not guarantee a global minimum. No
+  rotation or automatic transfer. Discard the plan after unexpected reflow.
 - `compare_items` (`poe2`): supply two complete supported item copies as
   `before` and `after`, not just their names. A match does not prove instance
   identity. Reported charge differences are distinct from stable properties.

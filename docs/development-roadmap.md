@@ -50,8 +50,9 @@ The steps below are acceptance targets, not claims of Windows validation.
 The [checked workflow guide](usage.md#checked-operations) describes the available
 surface: `observe_regions`, `hover_scan`, `inspect_many`, `pan_checked`, scan
 cancellation and results, and offline `plan_inventory`, `compare_items` and
-`compare_loadouts`. `grid_scan` requires explicit grid bounds and a known
-outline color. These tools do not automatically exchange equipment.
+`compare_loadouts`. `grid_scan` can measure a visible grid; footprint detection
+still requires a known empty cell and outline color. These tools do not
+automatically exchange equipment.
 The connection report distinguishes SDK, implementation and protocol versions.
 Keep W0–W3 as the baseline for native input. A previous installation is not evidence
 for a new build: in particular, `checked` alone no longer selects inventory or

@@ -49,16 +49,24 @@ Release-only operations do not depend on display enumeration or target matching.
 
 ## Output schema and compatibility
 
-The registry inventories 73 names: 52 historical migration rows, two guarded
-UAC consent tools, three semantic reads and sixteen optional checked, inventory
+The registry inventories 76 names: 52 historical migration rows, two guarded
+UAC consent tools, three semantic reads and nineteen optional checked, inventory
 and item tools. Default full exposure has 51 tools, with consent disabled until
 configured; enabling `wow`, `ufo` and `native` gives 54. `checked` adds nine
 general tools. `inventory` adds grid analysis, a verified move and offline planning and includes
 `checked`. `poe2` includes `inventory` and adds clipboard-based item inspection
-and offline comparisons. Neither enables `wow`. Frame-bound input always requires
+and offline comparisons, cursor checks, plan execution and a movement journal.
+A plan defaults to a no-input preview. A continuation is not proof of a held
+item. Revalidate it with the same active lease; never replay a pickup. Neither
+extension enables `wow`. Frame-bound input always requires
 a control lease. Direct PoE 2 inspection can read fresh clipboard text with
 no owner by default. Another application could supply a matching item.
-Treat `item` with `owner_verified=false` as untrusted. Set
+`owner_verified` reports origin, not whether a copy is usable. A matching
+tooltip or a second identical fresh copy can corroborate a NULL-owner item
+and release its full text. This does not authenticate the source. A known
+foreign owner never qualifies. If the sequence number is unavailable before
+copying, a fresh clipboard notification plus corroboration can also qualify
+a copy with unavailable owner information. Set
 `require_clipboard_owner=true` in `[poe2]` to require a matching process.
 Semantic reads are exposed separately in the 12-tool stdio
 observe profile. Stable tools use object-shaped `structuredContent` with declared

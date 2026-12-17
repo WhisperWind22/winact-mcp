@@ -50,7 +50,7 @@ def test_compares_only_active_set_and_supplied_integer_fields(compare):
     assert report["model_only_dps_not_compared"] == ["FullDPS"]
 
 
-def test_stale_conflict_outweighs_unknown_but_dps_alone_never_proves_staleness(compare):
+def test_conflict_takes_priority_over_unknown_but_dps_alone_never_proves_staleness(compare):
     stats = {"FullDPS": 1, "PrivateKey": 2}
     report = compare(BUILD, {"stats": stats})
     assert report["status"] == "unknown" and report["unsupported_observation_keys"] == 1

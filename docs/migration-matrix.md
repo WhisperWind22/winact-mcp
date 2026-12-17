@@ -76,8 +76,8 @@ Current status: G007 Host/Origin hardening is documented as implemented in the s
 The historical inventory above remains 52 legacy rows. The current registry adds
 `uac_inspect` and `uac_respond` as guarded tools; both are absent when
 `include_guarded=false`. Their backend is disabled until explicitly configured.
-Three semantic reads and sixteen checked, inventory and item tools are separate additive entries.
-The full metadata inventory has 73 names, but no mode exposes all 73 together.
+Three semantic reads and nineteen checked, inventory and item tools are separate additive entries.
+The full metadata inventory has 76 names, but no mode exposes all 76 together.
 
 | Profile | Expected tool count | Extension-specific additions | Compatibility note |
 | --- | ---: | --- | --- |
@@ -86,11 +86,11 @@ The full metadata inventory has 73 names, but no mode exposes all 73 together.
 | `ufo` | 52 | `ufo_run` | Requires an injected public adapter or factory; no host, account, path, port, token, or secret defaults are embedded. |
 | `native` | 51 | none | Alternate native behavior is metadata for `screenshot`, `capture_diagnostics`, and `record_region`. |
 | `wow` + `ufo` + `native` in full mode | 54 | the three WoW/UFO tool names | `native` contributes runtime/backend metadata only; semantic tools require a different profile. |
-| `checked` in full mode | 60 | Observation, checked clicks, hover, pan and operation recovery | No game-specific tools. |
-| `inventory` in full mode | 63 | `move_verified`, `plan_inventory`, `grid_scan`, plus `checked` | Shared visual grid tools. |
-| `poe2` in full mode | 67 | `inspect_item`, `inspect_many`, `compare_items`, `compare_loadouts`, plus `inventory` | Gives 69 with `wow`, 70 with `wow` and `ufo`. |
+| `checked` in full mode | 65 | Observation, checked mouse, keyboard, text, sequences, hover, pan and operation recovery | No game-specific tools. |
+| `inventory` in full mode | 68 | `move_verified`, `plan_inventory`, `grid_scan`, plus `checked` | Shared visual grid tools. |
+| `poe2` in full mode | 75 | `inspect_item`, `inspect_many`, `compare_items`, `compare_loadouts`, `cursor_state`, `execute_inventory_plan`, `inventory_move_journal`, plus `inventory` | Gives 77 with `wow`, 78 with `wow` and `ufo`. |
 | `desktop` | 26 | `tool_help` | Restricts direct registration and batch to the selected desktop tools. |
-| `poe2` profile | 27 | `tool_help` | Checked input, inventory and item tools plus focused game controls. |
+| `poe2` profile | 35 | `tool_help` | Checked input, inventory and item tools plus focused game controls. |
 | `wow` profile | 20 | `tool_help` | WoW tools plus basic controls. |
 | `diagnostics` | 9 | `tool_help` | Status and diagnostics without input or export. |
 | `observe` | 9 | none | Observation/status tools only; no input or batch. |
