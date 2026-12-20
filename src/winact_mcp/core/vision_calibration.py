@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from winact_mcp.extensions.poe2_readings import TITLES, clean
-from winact_mcp.ocr.reading import Language
+from winact_mcp.ocr.reading import Language, read_crop
 from winact_mcp.state.frames import FrameRefusal, Rectangle
 from winact_mcp.tools.context import ToolContext
 
@@ -24,7 +24,7 @@ _NAMES = (
 )
 
 _STATS = (
-    r'life|жизнь|здоровье', r'mana|мана', r'energy shield|энергетический щит',
+    r'life|жизнь|здоровье', r'mana|мана', r'energy shield|(?:энергетический|энерг\.) щит',
     r'evasion(?: rating)?|(?:шанс )?уклонени[ея]', r'spirit|дух', r'armou?r|броня',
     r'strength|сила', r'dexterity|ловкость', r'intelligence|интеллект',
 )
@@ -36,7 +36,8 @@ _RESISTANCES = (
 )
 _WEAPON_SETS = r'weapon sets?|комплект(?:ы|а)? оружия|набор(?:ы|а)? оружия'
 _PASSIVE_POINTS = (r'(?:(?:available|unspent) )?(?:passive (?:skill )?points|skill points)(?: available)?'
-                   r'|(?:доступно )?очк(?:а|и|о|ов) (?:пассивных )?(?:умений|талантов)(?: доступно)?')
+                   r'|(?:доступно )?очк(?:а|и|о|ов) (?:пассивных )?(?:умений|талантов)(?: доступно)?'
+                   r'|осталось очков')
 _INVENTORY_LABELS = {
     'poe2.inventory.gold': r'(?:(?:gold|золото)[: ]+\d[\d ]*|\d[\d ]* (?:gold|золото))',
     'poe2.inventory.backpack': r'inventory|инвентарь',
@@ -139,6 +140,44 @@ def _unique(boxes: Iterable[Rectangle]) -> Rectangle | None:
     return hits[0] if hits else None
 
 
+def _native_headings(context: ToolContext, pixels: Any, lines: _Layout, wanted: set[str],
+                     language: Language) -> _Layout:
+    """Re-read candidate headings over bright backing, with independent OCR renderings."""
+    import numpy as np
+
+    height, width = pixels.shape[:2]
+    limit = min(height, max(70, height // 8))
+    strip = pixels[:limit]
+    gold = (strip[:, :, 0] >= 165) & (strip[:, :, 1] >= 128) & (
+        strip[:, :, 0].astype(np.int16) - strip[:, :, 2] >= 22)
+    deadline = time.monotonic() + 2.
+ 
+    def on_plaque(box: Rectangle) -> bool:
+        return (box.top + box.height <= limit and box.height >= 8 and box.width <= 1100
+                and box.crop(gold).mean() >= .32)
+
+    singles = tuple(dict.fromkeys(box for _, box in lines if on_plaque(box)))
+    candidates = dict.fromkeys(
+        (_rect((a, b), width, height), True)
+        for a in singles for b in singles
+        if 0 <= b.left - a.left - a.width <= max(a.height, b.height) * 3
+        and abs(a.center[1] - b.center[1]) * 2 <= max(a.height, b.height)
+    )
+    candidates.update(dict.fromkeys((box, False) for box in singles))
+    found: _Layout = []
+    for box, joined in candidates:
+        area = _rect((box,), width, height, pad=box.height // 2)
+        if not joined:
+            # Textures distort isolated words if there are no quiet side margins.
+            left = max(0, area.left - box.height)
+            right = min(width, area.left + area.width + box.height)
+            area = Rectangle(left=left, top=area.top, width=right-left, height=area.height)
+        row = read_crop(context, area.crop(pixels), language=language, deadline=deadline)
+        if row.status == 'confirmed' and row.text and (title := clean(row.text)) in wanted:
+            found.append((title, box))
+    return found
+
+
 def _near(lines: _Layout, heading: Rectangle, *, up: int = 0, down: int = 40, across: int = 22) -> _Layout:
     x, y = heading.center
     h = heading.height
@@ -188,6 +227,43 @@ def _character_cells(lines: _Layout, aliases: tuple[str, ...]) -> list[Rectangle
     return list(selected)
 
 
+def _character_sections(lines: _Layout, heading: Rectangle, width: int, height: int) -> dict[str, Rectangle]:
+    sections = {}
+    near = _near(lines, heading)
+    resistance = _unique(box for text, box in near if text in {'resistances', 'сопротивления'})
+    for name, aliases in (('stats', _STATS), ('resistances', _RESISTANCES)):
+        relevant = near
+        if resistance is not None:
+            timeline = _near(lines, heading, across=26)
+            if name == 'stats':
+                # The vitals labels mark the start of the statistics block,
+                # below the identity and attribute summaries.
+                shields = [box for text, box in near if re.fullmatch(_STATS[2], text)]
+                life_labels = [box for text, box in near if re.fullmatch(_STATS[0], text)]
+                life = _unique(box for box in life_labels if any(
+                    box.left < shield.left and abs(shield.center[1]-box.center[1]) <= box.height
+                    for shield in shields)) or _unique(life_labels)
+                start = life.top - life.height if life is not None else heading.top + heading.height
+                relevant = [(text, box) for text, box in timeline if start <= box.top < resistance.top]
+            else:
+                relevant = [(text, box) for text, box in timeline if box.top > resistance.top]
+        boxes = _character_cells(relevant, aliases)
+        if not boxes:
+            continue
+        if resistance is not None:
+            # Some values are in a different column, or their label was
+            # missed. Extend the region only with aligned visual numerals;
+            # these are geometry evidence, not parsed readings.
+            anchors = tuple(boxes)
+            boxes.extend(box for text, box in relevant if re.fullmatch(r'[+-]?\d[\d .,%/()+−;-]*', text)
+                         and any(abs(box.center[1]-prior.center[1]) <= prior.height * (3 if name == 'stats' else 1)
+                                 for prior in anchors))
+            if name == 'resistances':
+                boxes.append(resistance)
+        sections[name] = _rect(boxes, width, height, pad=max(r.height for r in boxes) // 4)
+    return sections
+
+
 def _passive_points(lines: _Layout, width: int, height: int) -> Rectangle | None:
     label = rf'(?:{_PASSIVE_POINTS})'
     combined = rf'(?:{label}[: ]+{_POINTS}|{_POINTS}\s+{label})'
@@ -196,13 +272,21 @@ def _passive_points(lines: _Layout, width: int, height: int) -> Rectangle | None
     for text, box in lines:
         if re.fullmatch(combined, text):
             matches.append(box)
-        elif re.fullmatch(label, text):
-            adjacent = [n for n in numbers if _near_value(box, n)]
+        elif re.fullmatch(rf'{label}:?', text):
+            remaining = text.rstrip(':') == 'осталось очков'
+            gap = (8 if remaining else 4) * box.height
+            adjacent = [n for n in numbers if abs(n.center[1] - box.center[1]) * 2 <= max(n.height, box.height)
+                        and (0 <= n.left - box.left - box.width <= gap
+                             or not remaining and 0 <= box.left - n.left - n.width <= gap)]
             value = _unique(adjacent)
             if adjacent and value is None:
                 return None
             if value is not None:
                 matches.append(_rect((box, value), width, height))
+            elif remaining and 0 < width - box.left - box.width <= 9 * box.height:
+                # An explicit points label at the right edge calibrates the
+                # row even if layout OCR dropped a single-digit value.
+                matches.append(box.model_copy(update={'width': width - box.left}))
     return _unique(matches)
 
 
@@ -238,10 +322,32 @@ def _weapon_sets(lines: _Layout, width: int, height: int, *, has_cards: bool) ->
     return None
 
 
+def _levelled_rows(lines: _Layout) -> list[Rectangle]:
+    level = re.compile(r'(?:^| )(?:level|уровень)[: ]+\d{1,2}$')
+    rows = []
+    for text, box in lines:
+        match = level.search(text)
+        if match is None:
+            continue
+        if match.start():
+            rows.append(box)
+            continue
+        adjacent = [left for label, left in lines
+                    if 0 <= box.left - left.left - left.width <= box.height*6
+                    and abs(box.center[1]-left.center[1])*2 <= box.height
+                    and _TEXT.search(label) and not level.search(label)]
+        if (name := _unique(adjacent)) is not None:
+            rows.append(name)
+    return rows
+
+
 def _skill_rows(lines: _Layout, heading: Rectangle) -> list[Rectangle]:
     # Skill cards repeat a text column at the card pitch. A heading and stray
     # nearby text (tabs, a tooltip or chat) do not establish a list.
-    rows = sorted((box for text, box in lines if _TEXT.search(text)), key=lambda box: box.top)
+    named = _levelled_rows(lines)
+    rows = sorted(set(named), key=lambda box: box.top)
+    if len(rows) < 3:
+        rows = sorted((box for text, box in lines if _TEXT.search(text)), key=lambda box: box.top)
     runs: list[list[Rectangle]] = []
     for i, first in enumerate(rows):
         h = max(first.height, heading.height)
@@ -277,6 +383,18 @@ def _skill_rows(lines: _Layout, heading: Rectangle) -> list[Rectangle]:
             return []
         supported.update(run)
     return list(supported)
+
+
+def _skill_panel_layout(pixels: Any, heading: Rectangle, language: Language) -> _Layout:
+    """Read the local panel again when full-window OCR loses its card rows."""
+    height, width = pixels.shape[:2]
+    h = heading.height
+    x, y = heading.center
+    left, right = max(0, x - 22*h), min(width, x + 22*h)
+    top = max(0, heading.top - h)
+    bottom = min(height, y + 49*h)
+    return [(text, box.model_copy(update={'left': left+box.left, 'top': top+box.top}))
+            for text, box in _native_layout(pixels[top:bottom, left:right], language)]
 
 
 def _grid(pixels: Any, heading: Rectangle, x_count: int, y_count: int) -> Rectangle | None:
@@ -334,6 +452,15 @@ def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language
             if len(grids) == 1:
                 calibrated[name] = grids[0]
 
+    panels = ('character', 'skills', 'passives')
+    if not callable(context.backends.get('region_ocr_layout')) and sys.platform == 'win32':
+        seen = {text for text, _ in lines}
+        wanted = set().union(*(TITLES[panel] for panel in panels
+                               if any(name.startswith(f'poe2.{panel}.') for name in names)
+                               and seen.isdisjoint(TITLES[panel])))
+        if wanted:
+            lines.extend(_native_headings(context, pixels, lines, wanted, language))
+
     for panel in ('character', 'skills', 'passives'):
         prefix = f'poe2.{panel}.'
         if not any(name.startswith(prefix) for name in names):
@@ -342,19 +469,21 @@ def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language
         if heading is None:
             continue
         if panel == 'character':
-            near = _near(lines, heading)
-            for suffix, labels in (('stats', _STATS), ('resistances', _RESISTANCES)):
-                name = prefix + suffix
-                if name in names and (boxes := _character_cells(near, labels)):
-                    calibrated[name] = _rect(boxes, width, height, pad=max(r.height for r in boxes) // 4)
+            calibrated.update((prefix+suffix, box) for suffix, box in
+                              _character_sections(lines, heading, width, height).items() if prefix+suffix in names)
         elif panel == 'skills':
             rows = _skill_rows(_near(lines, heading, down=65), heading)
+            if not rows and sys.platform == 'win32' and not callable(context.backends.get('region_ocr_layout')):
+                local = _skill_panel_layout(pixels, heading, language)
+                # Keep the same proof of a repeated column. A failed fit in
+                # the smaller crop is still not a list.
+                rows = _skill_rows(_near(local, heading, down=65), heading)
             if 'poe2.skills.list' in names and rows:
                 calibrated['poe2.skills.list'] = _rect(rows, width, height, pad=heading.height // 3)
             if 'poe2.skills.weapon_sets' in names:
                 near = _near(lines, heading, up=3, down=12)
                 if box := _weapon_sets(near, width, height, has_cards=bool(rows)):
                     calibrated['poe2.skills.weapon_sets'] = _rect((box,), width, height, pad=heading.height // 3)
-        elif box := _passive_points(_near(lines, heading, up=3, down=14, across=45), width, height):
+        elif box := _passive_points(_near(lines, heading, up=3, down=14, across=80), width, height):
             calibrated['poe2.passives.points'] = _rect((box,), width, height, pad=heading.height // 3)
     return calibrated

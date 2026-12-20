@@ -93,6 +93,25 @@ def test_percent_fallback_proves_unit_from_pixels_without_rewriting_ocr(monkeypa
     assert reading.read_crop(ctx, pixels, kind='percent', language='ru').value == expected
 
 
+@pytest.mark.parametrize(('alternate', 'confirmed'), [('Герой', True), ('Терой', False)])
+def test_native_corroborates_dark_heading_ink_without_lowering_threshold(monkeypatch, alternate, confirmed):
+    pixels = np.full((30, 100, 3), (235, 190, 102), dtype=np.uint8)
+    pixels[8:24, 24:74] = (25, 14, 6)
+    calls = []
+
+    def recognize(gray, *_a, **_kw):
+        if not calls:
+            assert gray[27, 75] < gray[27, 36]
+        else:
+            assert gray[27, 75] > gray[27, 36]
+        calls.append(gray)
+        return 'Герой' if len(calls) == 1 else alternate
+
+    monkeypatch.setattr(item_evidence, '_read_crop', recognize)
+    native = reading._native(pixels, 'ru', 'text', None)
+    assert (native['confidence'] >= .8) is confirmed
+
+
 def test_native_text_does_not_count_identical_large_rasters_twice(monkeypatch):
     monkeypatch.setattr(item_evidence, '_read_crop', lambda *a, **kw: 'Герой')
     pixels = np.zeros((29, 1320, 3), dtype=np.uint8)

@@ -173,6 +173,72 @@ def test_native_layout_maps_overlapping_ocr_tiles_to_the_observed_frame(monkeypa
         assert result[name] == Rectangle(left=1066, top=21, width=168, height=20)
 
 
+def test_native_rejoins_split_title_and_calibrates_the_visible_russian_points_row(monkeypatch):
+    pixels = np.zeros((900, 1400, 3), np.uint8)
+    pixels[16:55, 548:853] = (229, 194, 102)
+    layout = [
+        ('Пассивные', 565, 25, 122), ('ения', 720, 28, 55),
+        ('Осталось очков:', 1150, 25, 145), ('Очки восхождения:', 1150, 93, 160),
+    ]
+    monkeypatch.setattr(vision_calibration, 'sys', SimpleNamespace(platform='win32'))
+    monkeypatch.setattr(vision_calibration, '_native_layout', lambda *_: [_label(*r) for r in layout])
+
+    def read(_context, crop, **_):
+        if crop.shape[1] >= 220 and crop[-5, crop.shape[1] // 2, 0] > 200:
+            return OCRReading('Пассивные умения', 'Пассивные умения', .85, 'confirmed', 'test')
+        return OCRReading(None, None, None, 'uncertain', 'test')
+
+    monkeypatch.setattr(vision_calibration, 'read_crop', read)
+    name = 'poe2.passives.points'
+    box = vision_calibration.calibrate_named(ToolContext(), pixels, {name}, 'ru')[name]
+    assert box.left <= 1150 and box.left + box.width == 1400
+    assert box.top <= 25 and box.top + box.height < 93
+
+
+def test_character_calibrates_vitals_and_resistance_values_in_separate_columns():
+    panel = [
+        ('Герой', 398, 80, 80), ('Сила 50', 77, 220, 70), ('Здоровье', 90, 345, 80),
+        ('1448', 115, 378, 35), ('Энерг. щит', 293, 345, 96), ('477', 327, 378, 24),
+        ('606', 530, 378, 29), ('100', 728, 378, 31), ('Броня', 208, 489, 48),
+        ('Уклонение', 395, 489, 98), ('620/0', 425, 520, 36), ('Сопротивления', 374, 573, 134),
+        ('Огонь', 150, 640, 58), ('75 (780/0)', 311, 640, 97), ('Холод', 528, 640, 52),
+        ('75/0 (750/0)', 687, 640, 98), ('Молния', 150, 719, 58), ('Хаос', 528, 719, 45),
+        ('1896 (180/0)', 687, 719, 98),
+    ]
+    context = ToolContext(backends={'region_ocr_layout': lambda *_a, **_kw: [
+        (text, Rectangle(left=x, top=y, width=w, height=20)) for text, x, y, w in panel]})
+    stats, resists = 'poe2.character.stats', 'poe2.character.resistances'
+    areas = vision_calibration.calibrate_named(context, np.zeros((900, 1100, 3), np.uint8),
+                                              {stats, resists}, 'ru')
+    assert 220 < areas[stats].top <= 345
+    assert areas[stats].top + areas[stats].height < 573
+    assert areas[stats].left + areas[stats].width >= 759
+    assert areas[resists].top <= 573
+    assert areas[resists].left + areas[resists].width >= 785
+
+
+def test_native_skills_recovers_levelled_rows_from_local_ocr_without_inventing_weapon_sets(monkeypatch):
+    pixels = np.zeros((900, 1600, 3), np.uint8)
+    monkeypatch.setattr(vision_calibration, 'sys', SimpleNamespace(platform='win32'))
+
+    def layout(crop, _):
+        if crop.shape == pixels.shape:
+            return [_label('Умения', 397, 85, 92), _label('Сила', 240, 163, 64)]
+        # The second reading is the local, heading-relative crop. Only the
+        # names backed by level labels make a repeating card column.
+        return [_label(text, x-179, y-73, w) for text, x, y, w in (
+            ('Сила (3/10)', 255, 159, 95),
+            ('Первое умение', 220, 289, 160), ('Уровень: 17', 444, 289, 98),
+            ('Второе умение уровень: 17', 221, 479, 330),
+            ('Третье умение', 220, 669, 160), ('Уровень: 17', 444, 669, 98),
+        )]
+
+    monkeypatch.setattr(vision_calibration, '_native_layout', layout)
+    names = {'poe2.skills.list', 'poe2.skills.weapon_sets'}
+    boxes = vision_calibration.calibrate_named(ToolContext(), pixels, names, 'ru')
+    assert boxes == {'poe2.skills.list': Rectangle(left=216, top=285, width=339, height=400)}
+
+
 @pytest.mark.parametrize('panel', ['character', 'passives'])
 @pytest.mark.parametrize('confidence', [.40, .95])
 def test_russian_snapshot_heading_requires_confirmed_ocr(monkeypatch, panel, confidence):

@@ -58,7 +58,7 @@ def parse_value(text: str, kind: ReadKind) -> ReadValue | None:
     return int(number) if number == number.to_integral_value() else float(number)
 
 
-def _renderings(pixels: Any) -> tuple[Any, Any, Any | None]:
+def _renderings(pixels: Any, *, dark_text: bool = False) -> tuple[Any, Any, Any | None]:
     import numpy as np
     from PIL import Image
 
@@ -74,10 +74,20 @@ def _renderings(pixels: Any) -> tuple[Any, Any, Any | None]:
         original = np.asarray(Image.fromarray(source).resize(shape, Image.Resampling.BICUBIC))
         # Preserve thin antialiased strokes; do not turn percent signs into
         # guessed digits when the alternative reading lacks the symbol.
-        floor = low + min(24., (high - low) * .12)
-        contrast = np.clip((source.astype(np.float32) - floor) * 2, 0, 255).astype(np.uint8)
-        resampling = Image.Resampling.LANCZOS if np.array_equal(source, contrast) else Image.Resampling.BICUBIC
-        enhanced = np.asarray(Image.fromarray(contrast).resize(shape, resampling))
+        if dark_text and 12 <= height <= 110 and low >= 155 and high - np.percentile(gray, 5) >= 70:
+            # Dark ink on a light, textured plaque needs a different
+            # polarity. Raising contrast in the original polarity can
+            # erase the strokes and leave only the ornament.
+            negative = 255 - gray
+            floor = np.percentile(negative, 65)
+            contrast = np.clip((negative.astype(np.float32) - floor) * 3, 0, 255).astype(np.uint8)
+            framed = Image.fromarray(np.pad(contrast, 6))
+            enhanced = np.asarray(framed.resize((framed.width * 2, framed.height * 2), Image.Resampling.BICUBIC))
+        else:
+            floor = low + min(24., (high - low) * .12)
+            contrast = np.clip((source.astype(np.float32) - floor) * 2, 0, 255).astype(np.uint8)
+            resampling = Image.Resampling.LANCZOS if np.array_equal(source, contrast) else Image.Resampling.BICUBIC
+            enhanced = np.asarray(Image.fromarray(contrast).resize(shape, resampling))
         return original, enhanced, source
     contrast = np.clip((gray.astype(np.int16) - 55) * 2, 0, 255).astype(np.uint8)
     return gray, contrast, None
@@ -103,7 +113,7 @@ def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | N
             return ''
         return _read_crop(gray, russian, timeout=min(4., remaining)).strip()
 
-    original, enhanced, source = _renderings(pixels)
+    original, enhanced, source = _renderings(pixels, dark_text=kind == 'text')
     distinct = not np.array_equal(original, enhanced)
     candidates: list[tuple[str, float]] = []
     # Some WinRT language models consistently split a percent sign into
