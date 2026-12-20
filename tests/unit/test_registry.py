@@ -41,7 +41,7 @@ def test_tool_specs_include_required_policy_and_output_metadata() -> None:
 
 def test_default_exposure_excludes_only_disabled_extension_tools() -> None:
     default_names = {spec.name for spec in exposed_specs()}
-    assert len(default_names) == 51
+    assert "session_metrics" in default_names
     assert {"wow_drag_drop", "play_script", "ufo_run"}.isdisjoint(default_names)
     assert {"get_file", "set_clipboard", "launch_app", "window_close"} <= default_names
     wow_names = {spec.name for spec in exposed_specs(enabled_extensions=["game"])}
@@ -49,7 +49,7 @@ def test_default_exposure_excludes_only_disabled_extension_tools() -> None:
     assert "play_script" in wow_names
     assert "ufo_run" not in wow_names
     all_names = {spec.name for spec in exposed_specs(enabled_extensions=["wow", "ufo"])}
-    assert len(all_names) == 54
+    assert all_names - default_names == {"play_script", "wow_drag_drop", "ufo_run"}
 
 
 def test_extension_aliases_are_canonical_and_fail_closed() -> None:

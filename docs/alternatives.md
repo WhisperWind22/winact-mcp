@@ -54,8 +54,8 @@ rejects non-empty legacy `element_name`/`control_type` selectors. The
 [semantic contract](semantic-uia-contract.md) records original-element checks,
 reference lifetimes, password handling and outstanding native acceptance.
 
-**Tool discovery:** the default full profile exposes 51 tools, or 54 with
-`wow`, `ufo` and `native`. Desktop exposes 26; observe exposes 9, or 12 with
+**Tool discovery:** the default full profile exposes 52 tools, or 55 with
+`wow`, `ufo` and `native`. Desktop exposes 27; observe exposes 10, or 13 with
 `semantic`. In full mode, `checked` adds fourteen tools; `poe2` includes `checked`
 and `inventory` independently of `wow`. The 81-name registry is a metadata inventory, not one simultaneously
 exposed surface. Tool count does not measure task usefulness. Describe units,

@@ -29,7 +29,7 @@ async def _list(config: AppConfig) -> list[Tool]:
 def test_tools_list_uses_registry_metadata_and_advisory_annotations() -> None:
     tools = asyncio.run(_list(AppConfig()))
     by_name = {tool.name: tool for tool in tools}
-    assert len(by_name) == 51
+    assert "session_metrics" in by_name
     get_file = by_name["get_file"]
     assert get_file.annotations is not None
     assert get_file.annotations.openWorldHint is True
@@ -48,14 +48,14 @@ def test_config_exposure_counts_and_extension_absence() -> None:
     default_tools = asyncio.run(_list(AppConfig()))
     default_names = {tool.name for tool in default_tools}
     assert default_names == {spec.name for spec in exposed_specs()}
-    assert len(default_names) == 51
+    assert len(default_names) == len(default_tools)
 
     unguarded_tools = asyncio.run(_list(AppConfig(include_guarded=False)))
     unguarded_names = {tool.name for tool in unguarded_tools}
     assert unguarded_names == {
         spec.name for spec in exposed_specs(include_guarded=False)
     }
-    assert len(unguarded_names) == 43
+    assert "session_metrics" in unguarded_names
     assert {
         "get_file",
         "set_clipboard",

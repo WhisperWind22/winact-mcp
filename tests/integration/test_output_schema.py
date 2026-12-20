@@ -212,7 +212,7 @@ async def _list_and_call(tmp_path: Path) -> tuple[list[Any], dict[str, dict[str,
 
 def test_declared_output_schemas_and_structured_content_conform(tmp_path: Path) -> None:
     tools, outputs = asyncio.run(_list_and_call(tmp_path))
-    assert len(tools) == 51
+    assert len(tools) == len(exposed_specs())
     by_name = {tool.name: tool for tool in tools}
     for spec in exposed_specs():
         tool = by_name[spec.name]

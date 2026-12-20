@@ -51,7 +51,7 @@ Release-only operations do not depend on display enumeration or target matching.
 
 The registry inventories 76 names: 52 historical migration rows, two guarded
 UAC consent tools, three semantic reads and nineteen optional checked, inventory
-and item tools. Default full exposure has 51 tools, with consent disabled until
+and item tools. Default full exposure has 52 tools, with consent disabled until
 configured; enabling `wow`, `ufo` and `native` gives 54. `checked` adds nine
 general tools. `inventory` adds grid analysis, a verified move and offline planning and includes
 `checked`. `poe2` includes `inventory` and adds clipboard-based item inspection
@@ -68,7 +68,7 @@ foreign owner never qualifies. If the sequence number is unavailable before
 copying, a fresh clipboard notification plus corroboration can also qualify
 a copy with unavailable owner information. Set
 `require_clipboard_owner=true` in `[poe2]` to require a matching process.
-Semantic reads are exposed separately in the 12-tool stdio
+Semantic reads are exposed separately in the 13-tool stdio
 observe profile. Stable tools use object-shaped `structuredContent` with declared
 `outputSchema`; contract tests check conformance for every declared schema.
 

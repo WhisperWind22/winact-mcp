@@ -68,6 +68,7 @@ class Desktop:
             "capture": self, "windows": self, "active_window": self.active_window, "hit_test": self.hit_test,
             "input": self, "input_registry": registry, "control_lease": self.lease, "clipboard": self,
             "display_topology": topology, "action_engine": engine, "sleep": self.sleep,
+            **getattr(self, "extra_backends", {}),
         })
         return create_app(AppConfig(port=port, enabled_extensions=frozenset({extension}),
                                     tool_profile=self.tool_profile), context=context)
@@ -357,7 +358,7 @@ def test_cropped_signed_frame_delayed_color_and_one_shot_receipt():
         frame = await observe(region=rect(2, 2, 30, 16))
         assert frame["origin"] == [-38, 2] and frame["scale"] == 1
         desktop.pixels[16, 28] = 17  # outside the selected regions
-        args = dict(frame_id=frame["frame_id"], x=4, y=8, effect=rect(22, 6), rgb=[20, 40, 60])
+        args = dict(frame_id=frame["frame_id"], x=4, y=8, effect=rect(22, 6), rgb=[20, 40, 60], response_mode="full")
         result, content = await call("act_checked", **args)
         assert result["status"] == "ok", result
         assert result["data"]["input_sent"] and result["data"]["effect_verified"]
@@ -550,7 +551,7 @@ def test_identical_copies_are_fresh_but_empty_foreign_or_invalid_never_leak():
                                     (ITEM, "focus_loss", "target_mismatch")]:
             desktop.copy, desktop.response = copy, mode
             result, _ = await call("inspect_item", frame_id=(await observe())["frame_id"], x=6, y=10, timeout_ms=0)
-            assert result["error"] == failure, result
+            assert result.get("error") == failure, result
             assert result["data"]["fresh"] == (failure is None)
             if failure:
                 assert "item" not in result["data"] and "private sentinel" not in str(result)
@@ -1054,7 +1055,7 @@ def test_hover_sheet_preserves_empty_point_and_right_edge_without_input_keys():
     def move(x, y, duration):
         desktop.cursor = (x, y)
         desktop.pixels[5:16, 14:26] = 0
-        if x != -31:
+        if x in {-34, -1}:
             desktop.pixels[5:16, 14:26] = 255
             desktop.pixels[6:15, 15:25] = 100 if x == -34 else 180
 
@@ -1077,6 +1078,67 @@ def test_hover_sheet_preserves_empty_point_and_right_edge_without_input_keys():
                 colors.append(image.getpixel((image.width // 2, image.height // 2)))
         assert colors == [(100, 100, 100), (180, 180, 180)]
         assert desktop.seq == 1 and not desktop.events
+
+    run(desktop, scenario)
+
+
+def test_hover_ocr_retries_only_uncertain_card_and_archives_after_auto_release(tmp_path):
+    desktop = Desktop()
+    desktop.response = "normal"
+    desktop.config.update(scan_results_dir=str(tmp_path.resolve() / "archive"),
+                          scan_results_regions={"PathOfExile.exe": [rect(0, 0, 40, 24)]})
+    visited = []
+    retry = False
+
+    def move(x, y, duration):
+        desktop.cursor = (x, y)
+        desktop.pixels[5:16, 14:26] = 0
+        if x in {-34, -31}:
+            visited.append(x)
+            desktop.pixels[5:16, 14:26] = 255
+            desktop.pixels[6:15, 15:25] = 100 if x == -34 else 180
+
+    def ocr(crop, **kwargs):
+        first = crop[crop.shape[0] // 2, crop.shape[1] // 2, 0] == 100
+        return {"available": True, "text": "Critical Damage\n+15%" if first else "Mana Regeneration\n+10",
+                "confidence": .95 if first or retry else .35}
+
+    desktop.move_to = move
+    desktop.extra_backends = {"region_ocr": ocr}
+
+    async def scenario(observe, call):
+        nonlocal retry
+        points = [{"id": "a", "x": 6, "y": 10}, {"id": "b", "x": 9, "y": 10}]
+        key = (await observe())["frame_id"]
+        opts = dict(points=points, delay_ms=0, timeout_ms=180)
+        result, blocks = await call("hover_scan", frame_id=key, **opts)
+        assert result["status"] == "ok", result
+        first, second = result["data"]["results"]
+        assert first["name"] == "Critical Damage" and first["value"] == 15
+        assert "image_ref" not in first and second["status"] == "unconfirmed"
+        image, = [block for block in blocks if block.type == "image"]
+        with Image.open(io.BytesIO(base64.b64decode(image.data))) as fallback:
+            assert fallback.width < 40
+        details, _ = await call("operation_results", operation_id=result["data"]["operation_id"],
+                                control_lease_token=desktop.token, ref=first["result_ref"])
+        assert details["data"]["value"] == 15 and not details["data"]["historical"]
+        move(-38, 2, 0)
+        retry = True
+        desktop.lease.release(token=desktop.token)
+        desktop.token = desktop.lease.acquire(owner="test", ttl_ms=800)["lease"]["token"]
+        key = (await observe())["frame_id"]
+        second_scan, blocks = await call("hover_scan", frame_id=key, **opts, auto_lease=True,
+                                         resume_id=result["data"]["resume_id"], retry_only=True)
+        assert second_scan["status"] == "ok", second_scan
+        row, = second_scan["data"]["results"]
+        assert row["name"] == "Mana Regeneration" and row["value"] == 10
+        assert not any(block.type == "image" for block in blocks)
+        assert visited == [-34, -31, -31] and not desktop.events
+        assert second_scan["data"]["lease_warning"] and second_scan["data"]["lease_released"]
+        historic, _ = await call("operation_results", operation_id=second_scan["data"]["operation_id"],
+                                 ref=row["history_ref"])
+        stored, = historic["data"]["results"]
+        assert historic["data"]["historical"] and stored["name"] == "Mana Regeneration"
 
     run(desktop, scenario)
 
@@ -1236,7 +1298,8 @@ def test_drag_checks_cursor_and_both_slots_after_release(failure):
 
     async def scenario(observe, call):
         key = (await observe())["frame_id"]
-        result, _ = await call("move_verified", frame_id=key, mode="drag", cursor_probe=probe, timeout_ms=0, **MOVE)
+        result, _ = await call("move_verified", frame_id=key, mode="drag", cursor_probe=probe, timeout_ms=0,
+                               response_mode="full", **MOVE)
         data = result["data"]
         if failure in {"occupied", "overlap", "blocked"}:
             assert result["error"] and not data["input_sent"] and not desktop.events

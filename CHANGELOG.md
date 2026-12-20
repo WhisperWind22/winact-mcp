@@ -2,6 +2,13 @@
 
 ## WinAct — unreleased
 
+- Added per-call reply modes, session costs, cached help, delta captures,
+  local region reading, conditional actions and scan history. Use
+  `response_mode: "full"` for inline diagnostics and item descriptions.
+- Added incremental inventory comparison and opt-in PoE 2 character,
+  skills, passive and equipment inspections. Review live layouts and
+  explicit trial permissions before authorizing any equipment change.
+
 - Install from source and use `winact-mcp` for the CLI and `winact_mcp` for
   Python imports. Update client commands and use the `WINACT_MCP_` prefix
   for runtime environment settings. Review input and file permissions before

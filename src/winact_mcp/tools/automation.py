@@ -41,7 +41,9 @@ _MAX_BATCH_CHILD_METADATA_BYTES = 4 * 1024
 _BATCH_EXCLUDED = frozenset({
     "batch", "hover_scan", "inspect_many", "operation_results", "operation_cancel",
     "execute_inventory_plan", "scroll_checked", "keypress_checked", "type_text_checked",
-    "drag_checked", "action_sequence",
+    "drag_checked", "action_sequence", "inventory_diff", "poe2_character_snapshot",
+    "poe2_skills_snapshot", "poe2_passive_snapshot", "poe2_try_equipment",
+    "session_metrics", "read_regions", "wait_for_state",
 })
 _BATCH_HARD_STOP_CODES = frozenset(code.casefold() for code in INPUT_SECURITY_STATUSES | {
     "policy_denied", "control_lease_required", "control_lease_expired",

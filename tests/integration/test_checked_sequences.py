@@ -93,7 +93,7 @@ def test_jpeg_does_not_replace_guard_pixels_or_change_observed_origin():
         frame, images = await call('observe', hwnd=10, region=region,
                                    options=dict(ttl_seconds=120, image_format='jpeg', jpeg_quality=20))
         data = frame['data']
-        assert data['expires_in_ms'] == 120000 and images[0].mimeType == 'image/jpeg'
+        assert 0 < data['expires_in_ms'] <= 120000 and images[0].mimeType == 'image/jpeg'
         assert Image.open(io.BytesIO(base64.b64decode(images[0].data))).size == (36, 20)
         click, blocks = await call('act_checked', **d.args(data, 'strict'), x=4, y=8,
                                    effect=rect(22, 6), return_frame=True, options=dict(image_format='jpeg'))

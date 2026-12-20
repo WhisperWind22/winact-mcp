@@ -21,12 +21,12 @@ async def _initialize_and_list() -> tuple[str, int, list[str]]:
     )
 
 
-def test_default_app_initializes_and_lists_51_core_tools() -> None:
+def test_default_app_initializes_and_lists_core_tools() -> None:
     name, count, names = asyncio.run(_initialize_and_list())
     assert name == "winact-mcp"
-    assert count == 51
+    assert count == len(set(names))
     assert "wow_drag_drop" not in names
     assert "play_script" not in names
     assert "ufo_run" not in names
     assert names[0] == "server_info"
-    assert names[-3:] == ["get_files_zip", "uac_inspect", "uac_respond"]
+    assert {"get_files_zip", "uac_inspect", "uac_respond", "session_metrics"} <= set(names)

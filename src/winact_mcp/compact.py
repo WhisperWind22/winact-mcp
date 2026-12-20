@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from functools import wraps
+from hashlib import sha256
+import json
+from time import perf_counter_ns
 import inspect
 from typing import Any
 
@@ -11,9 +14,10 @@ from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 from pydantic import ValidationError
 
-from .schemas import CompactResult, ToolResultEnvelope
+from .schemas import CompactResult, ToolResultEnvelope, full_response
 from .state.control_state import ControlLeaseManager
 from .tools.contracts import ToolHandler
+from .tools.session import SessionMetrics
 
 # Only move optional fields. Keep authorization, targets, expected effects and
 # cleanup controls visible. The help record uses the original typed schemas.
@@ -25,6 +29,8 @@ _ADVANCED = frozenset({
     "element_name", "control_type", "activate", "foreground", "method", "backend",
     "verify_region", "expect_region", "verify_condition", "compact",
     "require_tooltip_match", "image_format", "jpeg_quality", "ttl_seconds",
+    "padding", "max_regions", "ignore_regions", "guard_regions", "baseline_frame_id",
+    "original_ref", "export_json", "deduplicate",
 })
 _EXAMPLES: dict[str, dict[str, Any]] = {
     "inspect_many": {"capture_tooltips": True, "delay_ms": 350},
@@ -41,17 +47,91 @@ def _schema(value: Any, *, brief: bool = False) -> Any:
         return [_schema(item, brief=brief) for item in value]
     if not isinstance(value, dict):
         return value
-    # The compact projection omits prose and redundant schema annotations,
-    # never validation rules. Full field descriptions remain in tool_help.
+    # Detailed object schemas remain available via tool_help. Keep scalar
+    # constraints and the public field names on the discovery surface.
+    if brief and "$ref" in value:
+        return {"type": "object"}
+    if brief and "anyOf" in value and len(value["anyOf"]) == 2 and value["anyOf"][1] == {"type": "null"}:
+        base = _schema(value["anyOf"][0], brief=True)
+        if "type" in base and "enum" not in base:
+            return {**base, "type": [base["type"], "null"]}
     return {key: _schema(item, brief=brief)
             for key, item in value.items()
-            if not (isinstance(item, str) and (key == "title" or brief and key == "description"))
+            if not (brief and key == "$defs")
+            and not (isinstance(item, str) and (key == "title" or brief and key == "description"))
             and not (brief and key == "default" and item is None)
             and not (brief and key == "type" and item == "string" and "enum" in value
                      and all(isinstance(v, str) for v in value["enum"]))}
 
 
+def _digest(value: Any) -> str:
+    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | None,
+                metrics: SessionMetrics) -> dict[str, Any]:
+    if name == "read_regions" and data.get("confirmed"):
+        return {"confirmed": True, "regions": [
+            {k: v for k, v in row.items() if k in {"id", "value", "confidence"}
+             or not minimal and (k in {"status", "region"} or k == "text" and v != row["value"])}
+            for row in data["regions"]
+        ]}
+    if name == "grid_scan" and data.get("snapshot_id") and "occupancy" in data:
+        # The occupancy matrix already names every empty cell. Never infer
+        # usable space from estimates; keep explicit evidence in that case.
+        omitted = set() if data.get("occupancy_estimated") else {"empty_cells"}
+        if minimal:
+            omitted.update(("occupancy", "footprints", "points"))
+        grid = data["grid"]
+        total = grid["size"] ** 2 if "size" in grid else grid["columns"] * grid["rows"]
+        every_cell = len(data["changed_cells"]) == total
+        if every_cell:
+            omitted.add("changed_cells")
+        projected = {k: v for k, v in data.items() if k not in omitted}
+        if every_cell:
+            projected["all_cells_changed"] = True
+        return projected
+    if name == "observe" and minimal:
+        return {k: v for k, v in data.items() if k not in {"process", "title", "window_rect", "topology_generation"}}
+    if name in {"operation_results", "session_metrics"}:
+        return data
+    if data.get("effect_verified") is not True or not token or not data.get("operation_id"):
+        return data
+    receipt = data.get("action_receipt") or {}
+    cleanup = receipt.get("cleanup") or {}
+    if (receipt.get("status") != "COMPLETED" or cleanup.get("status") != "ok"
+            or cleanup.get("remaining_count") != 0 or cleanup.get("release_errors")):
+        return data
+    details = {"action_receipt": receipt}
+    short = dict(data)
+    del short["action_receipt"]
+    if name == "act_checked" and data.get("guard_mode") == "strict" and not data.get("warnings"):
+        for key in ("effect", "guard_mode", "ctrl", "shift", "alt", "button", "pointer_moved",
+                    "observation", "last_confirmed_step"):
+            if key in short:
+                details[key] = short.pop(key)
+    if name == "inspect_many" and not data.get("unconfirmed") and not data.get("failed"):
+        rows = data.get("results", [])
+        if (len(rows) > 1 and not data.get("retry_indices") and not data.get("next_index")
+                and all(row.get("usable") and row.get("text_ref") and "text" in row
+                        and not row.get("image_ref") for row in rows)):
+            short["results"] = [
+                {key: row[key] for key in ("id", "index", "usable", "owner_verified", "confirmation", "text_ref", "history_ref") if key in row}
+                for row in rows
+            ]
+            for key in ("confirmed_indices", "confirmed_refs", "tool"):
+                short.pop(key, None)
+    if minimal and name != "move_verified":
+        short.pop("last_confirmed_step", None)
+    metrics.remember(data["operation_id"], token, details)
+    return short
+
+
 def _reply(result: ToolResultEnvelope | CallToolResult) -> CallToolResult:
+    if full_response.get():
+        if isinstance(result, CallToolResult):
+            return result
+        return CallToolResult(content=[], structuredContent=result.model_dump(mode="json"))
     if isinstance(result, CallToolResult):
         payload = result.structuredContent or {}
         return result.model_copy(update={"structuredContent": {
@@ -66,9 +146,51 @@ class LeaseMCP(FastMCP):
 
     _compact = False
 
-    def __init__(self, *, lease: ControlLeaseManager, **kwargs: Any) -> None:
+    def __init__(self, *, lease: ControlLeaseManager, metrics: SessionMetrics,
+                 profile: str, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._lease = lease
+        self._metrics = metrics
+        self._profile = profile
+        self._catalog: dict[str, dict[str, Any]] = {}
+        self._hashes: dict[str, str] = {}
+        self._schema_hash = ""
+
+    async def list_tools(self) -> list[Tool]:
+        tools = await super().list_tools()
+        for tool in tools:
+            schema = tool.inputSchema
+            mode = {"enum": ["minimal", "compact", "full"], "default": "compact", "type": "string",
+                    "description": "Reply detail. Never suppresses errors or uncertain delivery."}
+            tool.inputSchema = {**schema, "properties": {**schema.get("properties", {}), "response_mode": mode}}
+        if not self._compact and not self._catalog:
+            self._index(tools, {})
+        return tools
+
+    def _index(self, tools: list[Tool], help_records: dict[str, dict[str, Any]]) -> None:
+        for tool in tools:
+            entry = help_records.get(tool.name) or {
+                "name": tool.name, "description": tool.description, "inputSchema": tool.inputSchema,
+            }
+            self._catalog[tool.name] = entry
+            self._hashes[tool.name] = _digest([entry, tool.outputSchema])
+        self._schema_hash = _digest(self._hashes)
+
+    def capabilities(self, known: dict[str, str] | None) -> dict[str, Any]:
+        result: dict[str, Any] = {"profile": self._profile, "schema_version": 1, "schema_hash": self._schema_hash}
+        if known is not None:
+            changed = {name: value for name, value in self._hashes.items() if known.get(name) != value}
+            result.update(hashes=changed, removed=sorted(known.keys() - self._hashes.keys()),
+                          changed=[self._catalog[name] for name in changed])
+        if "type_text_checked" in self._catalog:
+            result["text_methods"] = ["unicode", "clipboard"]
+        if "observe" in self._catalog:
+            result["examples"] = {"observe": {"hwnd": 100, "capture_mode": "id_only"},
+                                  "session_metrics": {}, "server_info": {"known_schemas": {}}}
+        if "keypress_checked" in self._catalog:
+            from .core.gestures import _KEYS, _MODIFIERS
+            result.update(keys=sorted(_KEYS), modifiers=sorted(_MODIFIERS))
+        return result
 
     def reply_handler(self, handler: ToolHandler) -> ToolHandler:
         signature = inspect.signature(handler, eval_str=True)
@@ -111,6 +233,48 @@ class LeaseMCP(FastMCP):
                               structuredContent=payload)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        if not self._catalog:
+            await self.list_tools()
+        start = perf_counter_ns()
+        mode = arguments.get("response_mode", "compact")
+        if mode not in ("compact", "minimal", "full"):
+            result = self._tool_error(name, "invalid_response_mode")
+        else:
+            args = {k: v for k, v in arguments.items() if k != "response_mode"} if "response_mode" in arguments else arguments
+            reset = full_response.set(mode == "full")
+            try:
+                result = await self._dispatch(name, args)
+            finally:
+                full_response.reset(reset)
+            if mode != "full" and not args.get("auto_lease"):
+                result = self._project(result, mode, args.get("control_lease_token"))
+        self._metrics.record(name if name in self._catalog else "unknown", arguments, result,
+                             (perf_counter_ns() - start) // 1000)
+        return result
+
+    def _project(self, result: Any, mode: str, token: str | None) -> Any:
+        if isinstance(result, tuple):
+            _, payload = result
+            if payload.get("status") != "ok" or "tool" not in payload:
+                return result
+            result = CallToolResult(content=[], structuredContent=payload)
+        if not isinstance(result, CallToolResult):
+            return result
+        body = result.structuredContent
+        if not body or body.get("status") != "ok" or body.get("error") or result.isError:
+            return result
+        data = body.get("data", {})
+        body["data"] = _reply_data(body.get("tool", ""), data, mode == "minimal", token, self._metrics)
+        if not self._compact:
+            # Full-profile clients still validate the legacy required text key.
+            if data and "text" in body and body["text"].startswith(("{", "[")):
+                body["text"] = ""
+            for key in ("compatibility", "error", "image", "payload"):
+                if not body.get(key):
+                    body.pop(key, None)
+        return result
+
+    async def _dispatch(self, name: str, arguments: dict[str, Any]) -> Any:
         try:
             return await super().call_tool(name, arguments)
         except ToolError as exc:
@@ -133,8 +297,7 @@ class CompactMCP(LeaseMCP):
     _compact = True
 
     def __init__(self, *, config: dict[str, Any], profile: str = "", **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self._brief = profile == "poe2"
+        super().__init__(profile=profile, **kwargs)
         self._defaults: dict[str, dict[str, Any]] = config.get("compact", {})
         self._strict_owner = config.get("poe2_require_clipboard_owner", False)
         self._help: dict[str, dict[str, Any]] = {}
@@ -155,11 +318,6 @@ class CompactMCP(LeaseMCP):
     async def list_tools(self) -> list[Tool]:
         if not self._visible:
             for tool in await super().list_tools():
-                if tool.name == "operation_results":
-                    tool = tool.model_copy(update={"description": (
-                        "Last inspection/scan: use original frame_id and same active lease within 60s. "
-                        "Five rows per page, one text_ref/image_ref, or refs=[...] for 1–20 text refs. No replay."
-                    )})
                 schema = tool.inputSchema
                 properties = schema["properties"]
                 advanced = (properties.keys() & _ADVANCED) - set(schema.get("required", ()))
@@ -195,10 +353,11 @@ class CompactMCP(LeaseMCP):
                                           "items": {"type": "object"}, "description": "See tool_help(name)."}
                     if "guard" in visible:
                         visible["guard"] = {"type": ["object", "null"]}
-                projected = _schema(projection, brief=self._brief)
+                projected = _schema(projection, brief=True)
                 self._visible[tool.name] = tool.model_copy(update={
                     "inputSchema": projected, "outputSchema": _schema(tool.outputSchema),
                 })
+            self._index(list(self._visible.values()), self._help)
         return list(self._visible.values())
 
     def arguments(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -215,12 +374,10 @@ class CompactMCP(LeaseMCP):
         merged.pop("options", None)
         return merged
 
-    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
-        if not self._visible:
-            await self.list_tools()
+    async def _dispatch(self, name: str, arguments: dict[str, Any]) -> Any:
         if name in self._visible:
             try:
                 arguments = self.arguments(name, arguments)
             except ValueError as exc:
                 return self._tool_error(name, str(exc))
-        return await super().call_tool(name, arguments)
+        return await super()._dispatch(name, arguments)

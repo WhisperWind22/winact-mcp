@@ -15,10 +15,10 @@ external TOML path. The
 paths; adapt it to the client and installed executable. Actual Windows client
 acceptance remains in the [validation plan](windows-validation-plan.md).
 
-`full` preserves the existing 51-tool default and flat arguments. Use it
-with extensions when you need multiple games or a text-only client.
-`desktop` contains 25 existing observation, window, input, control and batch
-tools plus `tool_help`. `observe` exposes only
+`full` uses flat arguments. Use it with extensions when you need multiple games.
+Text-only clients should explicitly request `response_mode: "full"`.
+`desktop` contains observation, window, input, control and batch tools plus
+`tool_help`. All profiles expose `session_metrics`. `observe` otherwise exposes only
 `server_info`, `screen_info`, `screenshot`, `uia_snapshot`, `window_list`,
 `active_window`, `hit_test`, `input_status` and `control_lease_status`.
 Tool selection also restricts batch dispatch. Profiles do not grant permissions
@@ -36,11 +36,105 @@ that capture, UIA, input, ownership or cleanup works on the current desktop.
 
 ## Compact profiles
 
+### Reply detail and session costs
+
+`response_mode` is a top-level option on every direct tool call. `compact`
+(default) omits duplicate success text and successful checked receipts;
+`minimal` also omits selected geometry and progress details. Use `full` for
+complete results. Do not confuse this with `options.compact`, which can
+suppress evidence images or item text at capture time. Errors, uncertain
+delivery and incomplete cleanup still require inspection. Never repeat an
+action to recover a missing response.
+
+`session_metrics` shows runtime totals and per-tool JSON bytes, elapsed
+microseconds, images, pixels, errors, unverified inputs and repeated
+observation requests since the previous observation. HTTP and SSE share the runtime; sample
+before and after a workflow to isolate its cost. Estimates use UTF-8 bytes
+divided by four, excluding Base64 image data, not provider billing.
+`session_metrics(operation_id, control_lease_token)` retrieves omitted
+action diagnostics under the original active lease for up to five minutes
+(last 64). For scan rows use `operation_results`.
+
+`server_info` includes the profile, schema version and digest under
+`data.manifest`. Send `known_schemas: {}` once for descriptions, then the
+previous name-to-hash map to receive only changes and removals.
+`winact_mcp.help_cache.HelpCache().refresh(session)` handles this for Python
+MCP clients. Reuse one cache per endpoint. Use `tool_help` for nested models
+and advanced options not expanded in compact discovery.
+
+For repeatable offline comparisons run
+`PYTHONPATH=src:. python scripts/benchmark_session.py` from the checkout
+with development dependencies. Compare the same script against another
+checkout by pointing both path entries at that checkout. Synthetic glyph
+templates measure region transport and data handling, not Windows OCR
+accuracy. Run native acceptance separately with permission.
+
+### Capture and visual conditions
+
+Use `observe(capture_mode="id_only")` for an untransmitted, guarded frame.
+For `delta`, provide the baseline frame ID, padding and region limit in
+`options`. Ignore regions affect comparison, not input guards. `overview`
+is for inspection only: use the original pixel coordinates, not preview
+coordinates. Request the original PNG with `options.original_ref` and the
+same `hwnd`. Historical images never refresh authorization.
+
+On a checked action request `return_frame: true`, optional window-relative
+`return_regions` with unique IDs, and `settle_ms`. Set `id_only: true` when
+pixels are unnecessary. Use the new `frame_id` once; check `input_sent`,
+`effect_verified` and `result_frame_status` separately.
+
+`read_regions` requires a foreground `hwnd`, lease token and `regions`.
+Supply a named region such as `poe2.inventory.gold`, or a rectangle with an
+`id` and `kind` (`text`, `number`, `fraction`, `percent`). Unknown values
+are not zero. OCR confidence measures repeatability, not a probability.
+`wait_for_state` checks text, number, visual samples or stability without input.
+For `action_sequence`, use `check_state` to verify the panel first, then
+`when` for the expected starting state and `verify_state` for the desired
+result. `skip_if_satisfied: true` prevents toggling an already correct
+control. Use at least two distinct positive samples per visual state.
+Keep purchases, currency spending and irreversible confirmations separate.
+
+### Scan recovery and character analysis
+
+`hover_scan` supports selective `retry_only` with a fresh observation and
+the returned `resume_id`. Inspect individual references before retrying.
+`auto_lease: true` allows an active scan to extend and then release its
+lease; fetch any required live-only details before relinquishing control
+by using manual lease management instead.
+
+History is disabled by default. Under `[scan_results]` set `directory` to
+a private absolute path below LocalAppData, `retention_seconds` to 1–2592000
+and `regions` to a map from executable basename to a list of window-relative
+rectangles. Permit only inspection areas, never chat or account fields.
+Use `operation_results(operation_id=...)` for retained data; `export_json`
+adds a checksummed JSON export. Historical observations do not authorize input.
+
+For tracked grids, compact replies use `all_cells_changed: true` instead
+of listing every changed cell. `minimal` returns change points without
+the complete occupancy matrix; request `full` for planning evidence.
+
+`inventory_diff` compares a current grid and stable `tab_guard` with a
+`previous_id`. Pass its `inspect_points` to `inspect_many`, then attach
+the live result with `snapshot_id`, `inspection_operation_id` and the lease.
+Unchanged pixels do not verify hidden properties or unique identity.
+
+The PoE 2 extension also provides `poe2_character_snapshot`,
+`poe2_skills_snapshot`, `poe2_passive_snapshot` and `poe2_try_equipment`.
+Supply layouts calibrated to a fresh frame and a stable guard. Inspect
+the full layout schema before use. Weapon-set checks can switch sets;
+skill pages may scroll and passive inspection may hover. A planned node
+is not evidence of allocation. Equipment trials require explicit
+`confirm_try_on`; a successful trial can leave the new item equipped.
+Never attempt a second move when cursor or item evidence is uncertain.
+
+### Profile selection
+
 Choose one profile at startup. `--tool-profile poe2` selects the checked,
-inventory and PoE 2 tools plus focus, lease, cleanup and tap controls (35 tools).
+inventory and PoE 2 tools plus focus, lease, cleanup and tap controls.
 `server_info` lists `available_tools` and `input_capabilities` for the current profile.
-`--tool-profile wow` selects WoW and basic controls (20).
-`--tool-profile diagnostics` exposes nine read-only status and diagnostic tools,
+`--tool-profile wow` selects WoW and basic controls. For generic checked
+vision and grids alongside WoW, use `full --extension wow --extension inventory`.
+`--tool-profile diagnostics` exposes read-only status and diagnostic tools,
 not bundle export or input. These profiles and `desktop` include `tool_help`.
 Game profiles opt into that game only. Additional extension flags cannot widen
 a compact profile. They do not enable input or change policy.
@@ -84,7 +178,7 @@ arguments as follows:
 
 Replace the executable path with the actual installation path and adapt the
 configuration wrapper to your MCP client. The client starts the process; do not
-start a second instance manually. This exposes the nine observe tools plus
+start a second instance manually. This exposes the observe tools plus
 `ui_snapshot`, `ui_find` and `ui_read`. HTTP/SSE, dual serving and other profiles
 reject the extension. No input or file permission needs to be enabled for these
 read operations.

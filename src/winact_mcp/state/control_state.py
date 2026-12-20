@@ -6,11 +6,24 @@ import secrets
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from collections.abc import Callable
 from collections.abc import Iterator
 from typing import Any
 
 _MAX_LEASE_TTL_MS = 300_000
+# One checked point can include bounded clipboard waits and native OCR.
+_ACTIVITY_SLICE_SECONDS = 30.0
+_ACTIVITY_RENEW_BELOW_SECONDS = 24.0
+_ACTIVITY_WARNING_MS = 5000
+
+
+@dataclass(frozen=True, slots=True)
+class LeaseActivity:
+    """Binds one checked operation to one acquisition, not just its token."""
+
+    input_owner: str
+    deadline: float
 
 
 class ControlLeaseExpiredError(RuntimeError):
@@ -65,6 +78,37 @@ class ControlLeaseManager:
             if self._timer is None:
                 self._schedule()
             return True
+
+    def begin_activity(self, token: str) -> LeaseActivity:
+        with self._lock:
+            now = self._clock()
+            if self._closed or self._lease is None or self._token_error(token, now) is not None:
+                raise ControlLeaseExpiredError("control_lease_expired")
+            return LeaseActivity(self._lease["input_owner"], now + _MAX_LEASE_TTL_MS / 1000)
+
+    def pulse_activity(self, activity: LeaseActivity) -> dict[str, Any]:
+        """Only a revalidated operation can renew; never resurrect expired input."""
+        with self._lock:
+            now = self._clock()
+            lease = self._lease
+            if (self._closed or lease is None or lease["input_owner"] != activity.input_owner
+                    or not self._active(lease, now) or now >= activity.deadline):
+                self.check_expiry()
+                raise ControlLeaseExpiredError("control_lease_expired")
+            before = min(lease["expires_at"], activity.deadline)
+            if before - now <= _ACTIVITY_RENEW_BELOW_SECONDS:
+                lease["expires_at"] = max(lease["expires_at"], min(now + _ACTIVITY_SLICE_SECONDS, activity.deadline))
+            return {"lease_ms": max(0, round((min(lease["expires_at"], activity.deadline) - now) * 1000)),
+                    "lease_warning": before - now <= _ACTIVITY_WARNING_MS / 1000}
+
+    def finish_activity(self, activity: LeaseActivity) -> dict[str, Any]:
+        """Release our acquisition after success, refusal or cancellation."""
+        with self._lock:
+            if self._lease is None or self._lease["input_owner"] != activity.input_owner:
+                return {"lease_released": False, "lease_release_reason": "lease_changed"}
+            outcome = self.release(token=self._lease["token"])
+            data = {"lease_released": outcome["released"]}
+            return {**data, "lease_release_reason": outcome["reason"]} if outcome["reason"] else data
 
     def check_expiry(self) -> None:
         """Cooperate with the expiry monitor while an operation owns the lock."""

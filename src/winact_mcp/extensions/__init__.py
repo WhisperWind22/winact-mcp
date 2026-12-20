@@ -87,6 +87,11 @@ def _offline(module: str) -> AddedToolPolicy:
 
 
 _COMPARE_POLICY = _offline("winact_mcp.extensions.poe2_compare")
+_VISION_POLICY = AddedToolPolicy(
+    handler_module="winact_mcp.tools.vision", default_exposure="checked opt-in",
+    security_gate="foreground window and active lease; no input",
+    compatibility_status="additive regional vision", requires="Windows region capture",
+)
 
 _BUILTINS = (
     BuiltinExtension(
@@ -131,14 +136,16 @@ _BUILTINS = (
             ExtensionTool("keypress_checked", "Press a physical scan-code key with optional modifiers in the foreground window.", 100025, image=True),
             ExtensionTool("type_text_checked", "Type one line in the focused field. Clipboard mode overwrites the clipboard. Never sends Enter.", 100026, image=True),
             ExtensionTool("drag_checked", "Drag once between frame points. Use move_verified for items.", 100027, image=True),
-            ExtensionTool("action_sequence", "1–12 UI steps. Set require_effect and per-step effect to verify application results. Delivery alone is not confirmation. No combat or replay.", 100028, image=True),
+            ExtensionTool("action_sequence", "1–12 steps. Use when, verify_state and skip_if_satisfied. Separate purchases and irreversible confirmations. No combat or replay.", 100028, image=True),
             ExtensionTool("observe_regions", "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.", 100009, "capture", read_only=True, image=True),
             ExtensionTool("operation_status", "Look up a finished checked action by its original frame ID under the same active lease. Unknown is never permission to replay.", 100010, "control", read_only=True),
             ExtensionTool("operation_history", "Read recent checked-action receipts for the current lease in this server instance, newest first. No images or item text.", 100011, "control", read_only=True),
             ExtensionTool("hover_scan", "Hover 1–20 points without clicks, keys or clipboard access. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check image_status. Direct calls only.", 100015, image=True),
             ExtensionTool("operation_cancel", "Stop an active scan before the next point using its original frame ID. Does not undo input. Direct calls only.", 100016, "control"),
-            ExtensionTool("operation_results", "Retrieve up to five rows or one validated text or image reference from the last scan under the same lease, for 60 seconds. Direct calls only.", 100017, "control", read_only=True, image=True),
+            ExtensionTool("operation_results", "Read live scan details by frame_id and lease, or approved history by operation_id. Historical data cannot authorize input.", 100017, "control", read_only=True, image=True),
             ExtensionTool("pan_checked", "Drag once and require two unique observed landmarks to agree on a nonzero displacement. Use the returned fresh frame only on success.", 100018, image=True),
+            ExtensionTool("read_regions", "Read named or explicit regions locally. Unknown text is not zero.", 100030, "capture", read_only=True, image=True, policy=_VISION_POLICY),
+            ExtensionTool("wait_for_state", "Wait for observed UI conditions without sending or repeating input.", 100031, "capture", read_only=True, policy=_VISION_POLICY),
         ),
     ),
     BuiltinExtension(
@@ -147,6 +154,7 @@ _BUILTINS = (
             ExtensionTool("move_verified", "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. For an interrupted pickup use cursor_state then recover with continuation_id; never replay pickup.", 100008, image=True),
             ExtensionTool("plan_inventory", "Dry run on one grid. Sort known footprints by class and required level (missing first). Check temporary moves and conservation. No input.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
             ExtensionTool("grid_scan", "12x12 or 24x24 stash, or manual 12x5 inventory. Supply empty_reference and outline_rgb for occupancy. Pass changed_points to inspect_many.", 100020, "analysis", read_only=True),
+            ExtensionTool("inventory_diff", "Compare grid observations. Inspect changed cells only; pixels cannot prove hidden properties.", 100032, "analysis", read_only=True),
         ),
     ),
     BuiltinExtension(
@@ -159,6 +167,10 @@ _BUILTINS = (
             ExtensionTool("cursor_state", "Observe a carried item against a continuation or observed source without input. Null means unknown. Never infer safe placement from occupancy or tint alone.", 100021, "analysis", read_only=True),
             ExtensionTool("execute_inventory_plan", "Direct only. Dry run by default. Live execution reads items with Ctrl+C, verifies one-tab transfers and stops on drift. Cancel at a checkpoint; never replay an uncertain step.", 100022),
             ExtensionTool("inventory_move_journal", "Page through verified direct and planned moves for this lease. Missing entries never authorize replay.", 100023, "control", read_only=True),
+            ExtensionTool("poe2_character_snapshot", "Read live character values and check constraints across requested weapon sets.", 100033, "analysis", image=True),
+            ExtensionTool("poe2_skills_snapshot", "Read skill rows across pages, reporting missing or uncertain values.", 100034, "analysis", image=True),
+            ExtensionTool("poe2_passive_snapshot", "Inspect passive nodes and compare with a plan without spending gold.", 100035, "analysis", image=True),
+            ExtensionTool("poe2_try_equipment", "Check equipment requirements and outcomes. Stop on uncertain cursor or item identity.", 100036, image=True),
         ),
     ),
 )

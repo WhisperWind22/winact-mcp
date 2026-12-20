@@ -49,7 +49,8 @@ $engines = @{}
 function Read-Crop {
     $w = $reader.ReadUInt16()
     $h = $reader.ReadUInt16()
-    $tag = if ($reader.ReadByte()) { 'ru' } else { 'en' }
+    $flags = $reader.ReadByte()
+    $tag = if ($flags -band 1) { 'ru' } else { 'en' }
     $bytes = $reader.ReadBytes($w * $h)
     if ($bytes.Length -ne $w * $h) { exit 1 }
     if (!$engines.ContainsKey($tag)) {
@@ -73,6 +74,25 @@ function Read-Crop {
         $image.Dispose()
     }
     # Pair right-aligned values by screen position, never by clipboard text.
+    function New-Line($row) {
+        $text = ($row | Sort-Object x).text -join ' '
+        if (!($flags -band 2)) { return $text }
+        $left = ($row.x | Measure-Object -Minimum).Minimum
+        $top = ($row | ForEach-Object { $_.y - $_.h/2 } | Measure-Object -Minimum).Minimum
+        $right = ($row | ForEach-Object { $_.x + $_.w } | Measure-Object -Maximum).Maximum
+        $bottom = ($row | ForEach-Object { $_.y + $_.h/2 } | Measure-Object -Maximum).Maximum
+        return @{text=$text; left=$left; top=$top; right=$right; bottom=$bottom}
+    }
+    if ($flags -band 2) {
+        $lines = @(foreach ($line in $result.Lines) {
+            $row = @(foreach ($word in $line.Words) {
+                $r = $word.BoundingRect
+                [PSCustomObject]@{x=$r.X; y=$r.Y+$r.Height/2; w=$r.Width; h=$r.Height; text=$word.Text}
+            })
+            if ($row.Count) { New-Line $row }
+        })
+        return (ConvertTo-Json -InputObject $lines -Compress)
+    }
     $words = foreach ($line in $result.Lines) {
         foreach ($word in $line.Words) {
             $r = $word.BoundingRect
@@ -83,12 +103,12 @@ function Read-Crop {
     $row = @()
     foreach ($word in ($words | Sort-Object y)) {
         if ($row.Count -and $word.y - $row[0].y -gt [Math]::Max($word.h,$row[0].h)*0.55) {
-            $lines += (($row | Sort-Object x).text -join ' ')
+            $lines += (New-Line $row)
             $row = @()
         }
         $row += $word
     }
-    if ($row.Count) { $lines += (($row | Sort-Object x).text -join ' ') }
+    if ($row.Count) { $lines += (New-Line $row) }
     return $lines -join [char]10
 }
 
@@ -144,7 +164,7 @@ def ocr_session() -> Iterator[None]:
         _session.close()
 
 
-def _read_crop(gray: Any, russian: bool) -> str:
+def _read_crop(gray: Any, russian: bool, *, geometry: bool = False, timeout: float = _TIMEOUT) -> str:
     import numpy as np
 
     worker = _session.worker
@@ -163,11 +183,11 @@ def _read_crop(gray: Any, russian: bool) -> str:
     height, width = gray.shape[:2]
     _session.serial += 1
     # On Windows a full stdin pipe can block before any timed read or wait.
-    timer = Timer(_TIMEOUT, worker.kill)
+    timer = Timer(timeout, worker.kill)
     complete = False
     timer.start()
     try:
-        worker.stdin.write(_HEADER.pack(_session.serial, width, height, russian))
+        worker.stdin.write(_HEADER.pack(_session.serial, width, height, int(russian) | (int(geometry) << 1)))
         worker.stdin.write(memoryview(np.invert(gray, order="C")))
         worker.stdin.flush()
         header = worker.stdout.read(_REPLY.size)

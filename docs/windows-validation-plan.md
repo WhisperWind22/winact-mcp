@@ -74,15 +74,15 @@ when running repository test scripts.
   `$Server` and `--serve --transport stdio --tool-profile observe`. Record actual
   client versions and their required configuration shape.
 - [ ] Initialize, list tools, call `server_info`, `window_list` and `screenshot`.
-  Require 9 listed observe tools and a real useful image, not just a backend flag.
+  Require 10 listed observe tools and a real useful image, not just a backend flag.
 - [ ] Verify no log/banners appear on stdout. Logs belong to stderr and must not
   contain typed data or lease tokens.
 - [ ] Close the client normally, then test EOF and ordinary server exit. Verify
   no orphan child remains. Test restart with the same executable/config.
-- [ ] Repeat with `--tool-profile desktop` (26 tools) and `full` (51 by default).
+- [ ] Repeat with `--tool-profile desktop` (27 tools) and `full` (52 by default).
   Validate that omitted tools fail both direct calls and batch dispatch.
 - [ ] Repeat discovery with `--tool-profile observe --extension semantic` over
-  stdio: require 12 tools and clear parameter descriptions. Verify that enabling
+  stdio: require 13 tools and clear parameter descriptions. Verify that enabling
   semantic with HTTP/SSE, dual serving or a different profile is rejected.
 
 If initialization fails, first compare the exact executable, arguments,

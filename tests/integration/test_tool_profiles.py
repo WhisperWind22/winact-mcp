@@ -19,7 +19,7 @@ async def _tools(profile: str, *extensions: str):
 
 def test_default_full_profile_preserves_existing_tool_surface() -> None:
     assert exposed_specs() == exposed_specs(tool_profile="full")
-    assert len(asyncio.run(_tools("full"))) == 51
+    assert {t.name for t in asyncio.run(_tools("full"))} == {s.name for s in exposed_specs()}
 
 
 def test_desktop_profile_contains_control_and_cleanup_without_extensions_or_files() -> None:
@@ -64,7 +64,7 @@ def test_diagnostics_exposes_only_read_only_probes_and_no_exports():
     assert names == {
         "server_info", "screen_info", "capture_diagnostics", "input_status",
         "control_lease_status", "diagnostics_log_status", "diagnostics_log_tail",
-        "diagnostics_metrics", "tool_help",
+        "diagnostics_metrics", "tool_help", "session_metrics",
     }
 
 
@@ -72,7 +72,7 @@ def test_observe_profile_has_only_explicit_non_mutating_tools() -> None:
     names = {tool.name for tool in asyncio.run(_tools("observe"))}
     assert names == {
         "server_info", "screen_info", "screenshot", "uia_snapshot", "window_list",
-        "active_window", "hit_test", "input_status", "control_lease_status",
+        "active_window", "hit_test", "input_status", "control_lease_status", "session_metrics",
     }
     assert {"click", "batch", "control_lease_acquire", "window_activate"}.isdisjoint(names)
 

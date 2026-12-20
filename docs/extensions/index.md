@@ -24,7 +24,7 @@ winact-mcp --serve --transport stdio --tool-profile observe --extension semantic
 Runtime TOML configures backend/policy values. CLI `--extension` selects full-mode extensions; `--tool-profile poe2` or `--tool-profile wow` selects one game with compact discovery. Keep real extension config in an external private TOML path or injected runtime context.
 
 Semantic reads cannot be enabled in full/desktop profiles, HTTP/SSE or dual
-serving. They add three tools to the nine-tool observe profile, without input
+serving. They add three tools to the ten-tool observe profile, without input
 or batch. Values are retrieved only when requested; returned UI content remains
 visible to the MCP client.
 

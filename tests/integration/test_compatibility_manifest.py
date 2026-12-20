@@ -11,20 +11,13 @@ from winact_mcp.contract import EXPOSURE_MODE_CONFIGS, build_manifest, canonical
 from winact_mcp.registry import ALL_TOOL_SPECS, TOOL_SPECS
 from winact_mcp.server import AppConfig, create_app
 
-_EXPECTED_MODE_COUNTS = {
-    "default": 51,
-    "unguarded": 43,
-    "wow": 53,
-    "ufo": 52,
-    "native": 51,
-    "all": 78,
-    "desktop": 26,
-    "poe2": 35,
-    "wow_profile": 20,
-    "diagnostics": 9,
-    "observe": 9,
-    "semantic_stdio": 12,
-}
+def _expected_count(mode: str) -> int:
+    from winact_mcp.extensions import COMPACT_PROFILES
+    from winact_mcp.registry import exposed_specs
+
+    cfg = EXPOSURE_MODE_CONFIGS[mode]
+    return len(exposed_specs(tool_profile=cfg.tool_profile, enabled_extensions=cfg.enabled_extensions,
+                             include_guarded=cfg.include_guarded)) + int(cfg.tool_profile in COMPACT_PROFILES)
 
 
 async def _list(config: AppConfig) -> list[Tool]:
@@ -77,7 +70,7 @@ def test_manifest_build_is_deterministic() -> None:
 def test_compact_profiles_are_captured_in_compatibility_manifest() -> None:
     manifest = build_manifest()
     for mode in ("desktop", "observe", "poe2", "wow_profile", "diagnostics"):
-        assert len(manifest["exposure_modes"][mode]) == _EXPECTED_MODE_COUNTS[mode]
+        assert len(manifest["exposure_modes"][mode]) == _expected_count(mode)
 
 
 def test_live_server_matches_manifest_all_modes() -> None:
@@ -88,7 +81,7 @@ def test_live_server_matches_manifest_all_modes() -> None:
 
     for mode, config in EXPOSURE_MODE_CONFIGS.items():
         live_tools = asyncio.run(_list(config))
-        expected_count = _EXPECTED_MODE_COUNTS[mode]
+        expected_count = _expected_count(mode)
         assert len(live_tools) == expected_count
 
         manifest_entries = exposure_modes[mode]

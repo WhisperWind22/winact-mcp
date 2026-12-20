@@ -51,10 +51,10 @@ A window handle identifies a current window, not a persistent browser profile.
 The supported listener is loopback HTTP/SSE; stdio uses a local subprocess.
 Remote authentication and TLS hosting are not implemented. Input guards and
 Host/Origin checks do not isolate mutually untrusted local clients. The default
-full profile exposes 51 tools, or 54 with `wow`, `ufo` and `native` enabled;
-desktop and observe profiles expose 26 and 9 respectively. Use `full` if the
+full profile exposes 52 tools, or 55 with `wow`, `ufo` and `native` enabled;
+desktop and observe profiles expose 27 and 10 respectively. Use `full` if the
 client reads only text blocks instead of `structuredContent`. The `semantic`
-extension adds three read tools to local stdio observe mode, for 12 total.
+extension adds three read tools to local stdio observe mode, for 13 total.
 
 Semantic reads use a native COM adapter and supervised process, but their live
 Windows acceptance is unfinished. The adapter currently requires a control's

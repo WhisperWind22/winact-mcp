@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -83,6 +84,10 @@ class ImagePayload(BaseModel):
     bytes: int | None = Field(default=None, ge=0)
 
 
+# Request-local even when HTTP and SSE dispatch concurrently on a shared runtime.
+full_response: ContextVar[bool] = ContextVar("full_response", default=False)
+
+
 class CompactResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -92,6 +97,9 @@ class CompactResult(BaseModel):
     lease_remaining_ms: int = Field(default=0, ge=0)
     error: str | None = None
     image: dict[str, Any] | None = None
+    text: str | None = None
+    compatibility: dict[str, Any] | None = None
+    payload: dict[str, Any] | None = None
 
 
 class ToolResultEnvelope(BaseModel):

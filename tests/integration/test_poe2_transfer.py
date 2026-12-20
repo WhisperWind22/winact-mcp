@@ -145,7 +145,7 @@ def test_poe2_transfer_requires_fresh_matching_description_then_clear_cursor_wit
 
     async def scenario(observe, call):
         key = (await observe())["frame_id"]
-        args = dict(MOVE, frame_id=key, mode="poe2", cursor_probe=_PROBE, timeout_ms=0)
+        args = dict(MOVE, frame_id=key, mode="poe2", cursor_probe=_PROBE, timeout_ms=0, response_mode="full")
         if failure is None:
             args["expected_fingerprint"] = _FINGERPRINT
         result, _ = await call("move_verified", **args)

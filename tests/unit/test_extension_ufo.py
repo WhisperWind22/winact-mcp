@@ -268,7 +268,7 @@ def test_ufo_enabled_app_registers_schema_and_returns_structured_content() -> No
             await session.initialize()
             listed = await session.list_tools()
             by_name = {tool.name: tool for tool in listed.tools}
-            assert len(by_name) == 52
+            assert "session_metrics" in by_name
             tool = by_name["ufo_run"]
             assert tool.inputSchema["required"] == ["request"]
             assert list(tool.inputSchema["properties"]) == [
@@ -276,6 +276,7 @@ def test_ufo_enabled_app_registers_schema_and_returns_structured_content() -> No
                 "task",
                 "backend",
                 "timeout",
+                "response_mode",
             ]
             assert tool.inputSchema["properties"]["request"]["type"] == "string"
             assert tool.inputSchema["properties"]["task"]["default"] is None

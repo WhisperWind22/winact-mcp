@@ -72,7 +72,9 @@ def test_observed_window_change_permanently_retires_older_ids(change):
         assert new["status"] == "ok", new
         desktop.window = original
         desktop.dpi = 96
-        assert (await press(call, desktop, old))["error"] == "stale_frame"
+        rejected = await press(call, desktop, old)
+        assert rejected["error"] == "stale_frame"
+        assert rejected["data"]["frame_invalid_reason"] == "window_or_display_changed"
         assert not desktop.events
 
     run(desktop, scenario)
@@ -121,10 +123,10 @@ def test_byte_limit_counts_the_capture_retained_by_an_rgb_view(monkeypatch):
 
 def test_image_encoding_failure_preserves_prior_evidence_but_focus_loss_does_not(monkeypatch):
     desktop = GestureDesktop()
-    monkeypatch.setattr(checked, "_MAX_BINARY_BYTES", 1)
 
     async def scenario(observe, call):
         first, second = await observe(), await observe()
+        monkeypatch.setattr(checked, "_MAX_BINARY_BYTES", 1)
         failed, _ = await call("observe", hwnd=10, image_format="jpeg")
         assert failed["error"] == "image_unavailable"
         assert (await press(call, desktop, first))["status"] == "ok"

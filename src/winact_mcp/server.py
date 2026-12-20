@@ -345,9 +345,14 @@ def create_app(
         available_handlers = {
             spec.name: handlers[spec.name] for spec in selected_specs if spec.name in handlers
         }
+    from .tools.session import SessionMetrics
+
+    if "session_metrics" not in tool_context.backends:
+        tool_context.backends["session_metrics"] = SessionMetrics()
     app_options: dict[str, Any] = dict(
         name="winact-mcp",
         lease=lease(tool_context),
+        metrics=tool_context.backends["session_metrics"],
         instructions=(
             "Public WinAct server. Tool annotations are advisory only; "
             "policy metadata and runtime hooks enforce authorization."
@@ -361,7 +366,7 @@ def create_app(
         app = CompactMCP(config=tool_context.config, profile=cfg.tool_profile, **app_options)
         prepare = app.arguments
     else:
-        app = LeaseMCP(**app_options)
+        app = LeaseMCP(profile=cfg.tool_profile, **app_options)
     # Scope discovery and batch to this app, not to a potentially shared runtime.
     # Leave custom implementations alone.
     from .tools import automation
@@ -369,8 +374,11 @@ def create_app(
     if getattr(available_handlers.get("server_info"), "func", None) is automation.server_info:
         from .tools import observe
 
-        def server_info() -> ToolResultEnvelope:
-            return observe.server_info(tool_context, available_tools=registered_tools)
+        def server_info(known_schemas: dict[str, str] | None = None) -> ToolResultEnvelope:
+            response = observe.server_info(tool_context, available_tools=registered_tools)
+            if isinstance(app, LeaseMCP):
+                response.data["manifest"] = app.capabilities(known_schemas)
+            return response
 
         available_handlers["server_info"] = server_info
     if getattr(available_handlers.get("batch"), "func", None) is automation.batch:

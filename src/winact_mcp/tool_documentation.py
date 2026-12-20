@@ -9,15 +9,17 @@ from __future__ import annotations
 
 from functools import wraps
 import inspect
-from typing import Annotated, Any
+from typing import Annotated, Any, get_args, get_origin
 
 from pydantic import Field
+from pydantic.fields import FieldInfo
 
 from .extensions import BUILTIN_EXTENSIONS, FRAME_TOOL_NAMES
 from .tools.contracts import ToolHandler
 
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
+    "session_metrics": "Read runtime costs by tool or recover checked-action diagnostics by operation_id under the same lease.",
     "server_info": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
     **{tool.name: tool.description for ext in BUILTIN_EXTENSIONS.values() for tool in ext.tools},
     "screenshot": "Capture one desktop, monitor or window frame as an MCP image. Use the returned capture metadata when interpreting coordinates; pixels may contain private application content.",
@@ -73,6 +75,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
 }
 
 _PARAMETERS: dict[str, str] = {
+    "known_schemas": "Previous tool hash map for this build/profile. Send {} initially to get all help, then merge only changed entries.",
+    "operation_id": "Identifier from an earlier operation; never authorizes new input.",
+    "auto_lease": "Renew during active scan and release at completion. Requires the original lease token.",
+    "retry_only": "Inspect only previously unconfirmed points for this continuation.",
+    "export_json": "Return the historical record as JSON without granting any input authority.",
     "action_id": "Opaque action ID returned by an earlier action, used to select its diagnostic events.",
     "app_name": "Application-name filter for window discovery; omit to leave it unrestricted.",
     "args": "Executable arguments as a string or list; validated before launching, not passed to a shell.",
@@ -184,7 +191,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
     "observe": {
         "hwnd": "Required foreground handle from active_window. The tool never activates another window.",
         "ttl_seconds": "Single-use lifetime, 1–120 seconds. Does not extend a control lease.",
-        "image_format": "PNG or JPEG. Verification always uses the original pixels.",
+        "image_format": "PNG, JPEG or WebP. Verification always uses the original pixels.",
         "jpeg_quality": "JPEG encoding quality, 1–100.",
         "compact": "Return the frame ID and geometry without transferring an image.",
         "region": "Optional window-relative rectangle in physical pixels. Defaults to the visible window bounds.",
@@ -199,10 +206,10 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "alt": "Include Alt in the native click batch.",
         "button": "Mouse button: left, right or middle.",
         "return_frame": "Return a new single-use frame_id for the original region and, unless compact, its screenshot.",
-        "image_format": "PNG or JPEG for returned evidence, not guard pixels.",
+        "image_format": "PNG, JPEG or WebP for returned evidence, not guard pixels.",
         "jpeg_quality": "JPEG encoding quality, 1–100.",
         "require_tooltip_match": "False allows fresh parsed text without OCR or a repeat. Foreign owners and strict server policy still block.",
-        "actions": "1–12 click, wait, scroll, keypress, type_text or drag objects. No combat. No automatic retries.",
+        "actions": "1–12 click, check_state, wait, scroll, keypress, type_text or drag objects. Use when before input and verify_state after it. skip_if_satisfied requires both. No combat, purchases, irreversible confirmations or automatic retries.",
         "stop_on_error": "False may continue past an unmet visual effect unless require_effect is set. Never ignores target loss.",
         "require_effect": "Require effect on every input step before starting. Stop on the first unverified step, even with stop_on_error=false.",
         "effect_space": "frame uses image pixels. window uses the same foreground window's top left, even outside a crop.",
@@ -353,6 +360,14 @@ def document_handler(tool: str, handler: ToolHandler) -> ToolHandler:
     parameters = []
     for parameter in signature.parameters.values():
         description = parameter_description(tool, parameter.name)
+        # Pydantic otherwise places Optional[Annotated[T, Field(...)]] help
+        # only on a nested anyOf arm, invisible to discovery clients.
+        if not description and type(None) in get_args(parameter.annotation):
+            description = next((
+                meta.description for arm in get_args(parameter.annotation)
+                if get_origin(arm) is Annotated for meta in get_args(arm)[1:]
+                if isinstance(meta, FieldInfo) and meta.description
+            ), None)
         if description is not None and parameter.annotation is not inspect.Parameter.empty:
             parameter = parameter.replace(
                 annotation=Annotated[parameter.annotation, Field(description=description)],

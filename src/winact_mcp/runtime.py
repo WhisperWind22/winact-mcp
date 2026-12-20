@@ -53,6 +53,10 @@ INPUT_ACTION_TOOLS = frozenset(
         "inspect_item",
         "move_verified",
         "execute_inventory_plan",
+        "poe2_character_snapshot",
+        "poe2_skills_snapshot",
+        "poe2_passive_snapshot",
+        "poe2_try_equipment",
         "type_text",
         "hotkey",
         "scroll",
@@ -308,6 +312,9 @@ class RuntimeConfig:
     external_providers: tuple[ExternalProviderSettings, ...] = ()
     platform_name: str | None = None
     poe2_require_clipboard_owner: bool = False
+    scan_results_dir: str | None = None
+    scan_results_retention_seconds: int = 86400
+    scan_results_regions: dict[str, list[dict[str, int]]] = field(default_factory=dict)
     compact: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
@@ -335,6 +342,12 @@ class RuntimeConfig:
         files = _section(file_values, "files")
         observe = _section(file_values, "observe")
         providers = _section(file_values, "providers")
+        history = _section(file_values, "scan_results")
+        retention = history.get("retention_seconds", 86400)
+        if type(retention) is not int or not 1 <= retention <= 2_592_000:
+            raise ValueError("invalid_scan_results_retention")
+        if not isinstance(history.get("regions", {}), dict):
+            raise ValueError("invalid_scan_results_regions")
         poe2 = file_values.get("poe2", {})
         if not isinstance(poe2, Mapping) or not isinstance(poe2.get("require_clipboard_owner", False), bool):
             raise ValueError("poe2_require_clipboard_owner_invalid")
@@ -424,6 +437,9 @@ class RuntimeConfig:
             native=dict(_section(file_values, "native")),
             poe2_require_clipboard_owner=poe2.get("require_clipboard_owner", False),
             compact=_compact_defaults(file_values.get("compact", {})),
+            scan_results_dir=history.get("directory"),
+            scan_results_retention_seconds=retention,
+            scan_results_regions=history.get("regions", {}),
             external_providers=parse_external_provider_allowlist(
                 providers.get("allowlist")
             ),
@@ -463,6 +479,10 @@ class RuntimeConfig:
             "destructive_policy": self.destructive_policy,
             "enable_uac_broker": self.uac_broker_enabled,
         }
+        if self.scan_results_dir:
+            config.update(scan_results_dir=self.scan_results_dir,
+                          scan_results_retention_seconds=self.scan_results_retention_seconds,
+                          scan_results_regions=self.scan_results_regions)
         if self.compact:
             config["compact"] = self.compact
         if self.poe2_require_clipboard_owner:

@@ -11,7 +11,7 @@ Source availability and portable tests do not establish native Windows acceptanc
 | --- | --- | --- |
 | Batch and click contracts | App-local dispatch with SDK argument validation, bounded metadata and retained partial receipts; recursion refusal and hard stop on policy/lease/target refusal; non-empty unsupported click selectors fail explicitly | Run the actual installed server against an interactive Windows fixture |
 | Stdio | CLI startup, SDK subprocess handshake, normal shutdown path and controller reservation foundation | Two real Windows clients; ownership contention; EOF/input cleanup; frozen startup |
-| Tool profiles | `full` keeps 51 tools; `desktop`, `poe2`, `wow` and `diagnostics` offer compact discovery with byte budgets; `observe` selects 9, or 12 with the separate stdio-only semantic extension | Measure actual client context cost |
+| Tool profiles | `full` keeps 52 tools; `desktop`, `poe2`, `wow` and `diagnostics` offer compact discovery with byte budgets; `observe` selects 10, or 13 with the separate stdio-only semantic extension | Measure actual client context cost |
 | Doctor | Installation/config checks without GUI runtime creation or input | Validate reports on clean Windows, missing dependencies and inaccessible desktop; do not treat doctor as native success |
 | Connection and recovery | Connection diagnostics, control leases and input cleanup | Check a fresh client session and recover a lost reply without replaying input |
 | Checked actions | Opt-in `checked`: `observe` issues a single-use frame; `act_checked` distinguishes input delivery from a verified effect. Input, target checks and recovery share the existing action engine. | Confirm focus, layout, cursor, expiry and disconnect cases on the installed artifact |

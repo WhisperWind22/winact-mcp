@@ -127,7 +127,7 @@ and reports missing/malformed configuration, while the serving runtime retains
 its documented restrictive fallback for an unreadable file.
 
 `--extension semantic` exposes `ui_snapshot`, `ui_find` and `ui_read` in the
-12-tool stdio observe profile. It requires the Windows extra, does not enable
+13-tool stdio observe profile. It requires the Windows extra, does not enable
 input, and is rejected with HTTP/SSE, dual serving or a different tool profile.
 It does not grant additional isolation from the connected client: requested UI
 text is returned to that client. See the [semantic read workflow](usage.md#semantic-uia-observation).

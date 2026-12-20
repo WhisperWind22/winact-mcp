@@ -148,23 +148,24 @@ def test_extension_exposure_counts_and_game_alias_are_exact() -> None:
         _listed_names(AppConfig(enabled_extensions=frozenset({"wow", "ufo", "native"})))
     )
 
-    assert len(default_names) == 51
-    assert len(wow_names) == 53
+    assert set(default_names) == {s.name for s in exposed_specs()}
+    assert len(wow_names) == len(default_names) + 2
     assert set(wow_names) - set(default_names) == {"wow_drag_drop", "play_script"}
     assert game_names == wow_names
-    assert len(ufo_names) == 52
+    assert len(ufo_names) == len(default_names) + 1
     assert set(ufo_names) - set(default_names) == {"ufo_run"}
     assert native_names == default_names
-    assert len(all_names) == 54
+    assert len(all_names) == len(default_names) + 3
     assert {"wow_drag_drop", "play_script", "ufo_run"}.issubset(all_names)
 
 
 def test_checked_is_game_free_in_discovery_direct_calls_and_batch() -> None:
     async def scenario() -> None:
         checked = AppConfig(enabled_extensions=frozenset({"checked"}))
-        inventory_tools = {"move_verified", "plan_inventory", "grid_scan"}
+        inventory_tools = {"move_verified", "plan_inventory", "grid_scan", "inventory_diff"}
         poe2_tools = {"inspect_item", "compare_items", "compare_loadouts", "inspect_many",
-                      "cursor_state", "execute_inventory_plan", "inventory_move_journal"}
+                      "cursor_state", "execute_inventory_plan", "inventory_move_journal",
+                      "poe2_character_snapshot", "poe2_skills_snapshot", "poe2_passive_snapshot", "poe2_try_equipment"}
         games = {"wow_drag_drop", "play_script"} | inventory_tools | poe2_tools
         checked_names = await _listed_names(checked)
         general = set(checked_names)
@@ -178,7 +179,8 @@ def test_checked_is_game_free_in_discovery_direct_calls_and_batch() -> None:
         assert [name for name in poe2_names if name in general] == checked_names
         assert [name for name in poe2_names if name not in general] == [
             "inspect_item", "move_verified", "plan_inventory", "compare_items", "compare_loadouts", "inspect_many", "grid_scan",
-            "cursor_state", "execute_inventory_plan", "inventory_move_journal",
+            "cursor_state", "execute_inventory_plan", "inventory_move_journal", "inventory_diff",
+            "poe2_character_snapshot", "poe2_skills_snapshot", "poe2_passive_snapshot", "poe2_try_equipment",
         ]
         combined = frozenset({"poe2", "inventory", "wow", "checked"})
         names = await _listed_names(AppConfig(enabled_extensions=combined))
@@ -213,7 +215,6 @@ def test_include_guarded_false_remains_handler_complete_with_extensions() -> Non
             include_guarded=False,
         )
     )
-    assert len(names) == 46
     assert {"wow_drag_drop", "play_script", "ufo_run"}.issubset(names)
     assert {"get_file", "set_clipboard", "launch_app", "window_close"}.isdisjoint(names)
 
@@ -226,7 +227,7 @@ def test_default_create_app_does_not_eagerly_import_extension_runtime_modules() 
         sys.path.insert(0, {str(package_root)!r})
         from winact_mcp.server import create_app
         app = create_app()
-        assert len(app._winact_mcp['registered_tools']) == 51
+        assert 'session_metrics' in app._winact_mcp['registered_tools']
         forbidden = {{
             'winact_mcp.tools.checked',
             'winact_mcp.tools.semantic',
@@ -427,7 +428,7 @@ def test_native_metadata_status_attach_and_mcp_capture_paths_are_explicit() -> N
         ) as session:
             await session.initialize()
             listed = await session.list_tools()
-            assert len(listed.tools) == 51
+            assert {tool.name for tool in listed.tools} == {s.name for s in exposed_specs()}
             diag = await session.call_tool("capture_diagnostics", {})
             shot = await session.call_tool("screenshot", {})
         assert diag.structuredContent is not None

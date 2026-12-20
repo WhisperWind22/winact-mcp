@@ -22,8 +22,8 @@ integrity targets fail closed. Key release and held-input cleanup remain availab
 ## Consent tools
 
 `uac_inspect` and `uac_respond` are additive tools, separate from the historical
-52-row migration matrix. Ordinary full-profile exposure has 51 tools, including
-the two disabled/guarded consent tools, or 54 with the non-semantic extensions.
+52-row migration matrix. Ordinary full-profile exposure has 52 tools, including
+the two disabled/guarded consent tools, or 55 with the non-semantic extensions.
 The separate semantic observe profile does not expose consent tools.
 
 Opt in through an external private configuration:

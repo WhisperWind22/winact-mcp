@@ -7,6 +7,7 @@ from functools import partial
 import time
 from typing import Any, Literal
 
+from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import ActionDeliveryError, ActionPlan, CaptureObservation, bounded_action_receipt
 from winact_mcp.core.display_topology import CoordinateRequest
@@ -31,6 +32,39 @@ class CheckedAction:
         self.data = data
         self.last: Any = None
         self.before_gesture: Callable[[], None] | None = None
+
+    def result_frame(self, scope: CaptureRegion, settle_ms: int, regions: tuple[Rectangle, ...]) -> Frame:
+        """Observe after delivery; do not reinterpret a capture as proof of an effect."""
+        lease = inputs.lease(self.context)
+        frame = self.frame
+        cursor = self.target.cursor()
+
+        def wait(ms: int) -> None:
+            for offset in range(0, ms, 50):
+                lease.check_expiry()
+                self.target.check(frame)
+                if self.target.cursor() != cursor:
+                    raise FrameRefusal("cursor_moved")
+                inputs.sleep(self.context, min(50, ms - offset) / 1000)
+
+        def capture() -> Frame:
+            lease.check_expiry()
+            fresh = self.target.refresh(frame, scope, cursor)
+            lease.check_expiry()
+            return fresh
+
+        wait(settle_ms)
+        fresh = capture()
+        if not settle_ms or not regions:
+            return fresh
+        # Confirm named panels have settled, not the potentially animated game world.
+        for _ in range(4):
+            wait(50)
+            current = capture()
+            if all(same_pixels(r.crop(fresh.pixels), r.crop(current.pixels)) for r in regions):
+                return current
+            fresh = current
+        raise FrameRefusal("result_not_stable")
 
     def point_input(self, point: Point, guard: Rectangle | None, mode: GuardMode, *,
                     effect: Rectangle | None = None, rgb: tuple[int, int, int] | None = None,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from hashlib import sha256
+import re
 import time
 from typing import Any
 
@@ -13,7 +14,7 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.core.scan_guard import ScanGuard, _delivery_match, guard_diagnostics
+from winact_mcp.core.scan_guard import ScanGuard, _card_present, _delivery_match, guard_diagnostics
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.scan_results import Scan
 
@@ -83,6 +84,33 @@ def revalidate_series(op: CheckedAction, points: list[ScanPoint], guard: ScanGua
     frame.check_age()
 
 
+def hover_layout(frame: Frame, points: list[ScanPoint], guard: Rectangle, mode: GuardMode, token: str) -> bytes:
+    """Require the same controls and point patches on continuation."""
+    import numpy as np
+
+    digest = sha256(repr((frame.window, frame.region, guard, mode, tuple(points))).encode())
+    if mode != "strict":
+        digest.update(sha256(token.encode()).digest())
+    else:
+        for region in (guard, *(frame.patch(*p.point) for p in points)):
+            digest.update(np.ascontiguousarray(region.crop(frame.pixels)).data)
+    return digest.digest()
+
+
+def revalidate_hover(op: CheckedAction, points: list[ScanPoint], guard: Rectangle,
+                     mode: GuardMode, layout: bytes) -> None:
+    frame = op.frame
+    op.target.check(frame, frame.cursor)
+    pixels = op.target.capture(frame.region)
+    op.target.check(frame, frame.cursor)
+    if op.target.cursor() != frame.cursor:
+        raise FrameRefusal("cursor_moved")
+    if hover_layout(replace(frame, pixels=pixels), points, guard, mode, op.token) != layout:
+        raise FrameRefusal("scan_context_changed")
+    inputs.lease(op.context).check_expiry()
+    frame.check_age()
+
+
 def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard | None) -> Any:
     if isinstance(guard, ScanGuard):
         return guard.sample(point, tooltip=True)
@@ -102,19 +130,21 @@ def _sample(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard | None
 
 
 def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard | None, baseline: Any,
-                   delay: int) -> tuple[Rectangle, Any] | None:
+                   delay: int, *, adaptive: bool = False) -> tuple[Rectangle, Any] | None:
     from winact_mcp.core.tooltip import find_tooltip
 
     if isinstance(guard, ScanGuard) and guard.card is not None:
         return guard.card
     deadline = time.monotonic() + op.timeout / 1000
-    inputs.sleep(op.context, delay / 1000)
+    interval = 0.05 if adaptive else 0.06
+    initial = min(delay, 60) if adaptive else delay
+    inputs.sleep(op.context, initial / 1000)
     first = _sample(op, point, guard)
-    for _ in range(1 + op.timeout // 60):
+    for _ in range(1 + int(op.timeout / (interval * 1000))):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        inputs.sleep(op.context, min(remaining, 0.06))
+        inputs.sleep(op.context, min(remaining, interval))
         second = _sample(op, point, guard)
         bounds = find_tooltip(baseline, first, second, point)
         if bounds is not None:
@@ -268,8 +298,61 @@ def park_cursor(op: CheckedAction, guard: Rectangle) -> None:
     inputs.sleep(op.context, 0.12)
 
 
+def clear_hover(op: CheckedAction, scan: Scan, guard: Rectangle) -> None:
+    """Do not let a previous card's fade be attributed to the next point."""
+    if scan.last_hover is None:
+        return
+    bounds, previous, original = scan.last_hover
+    # Park away from both points, then require the old panel's pixels to clear.
+    park_cursor(op, guard)
+    for _ in range(8):
+        frame = op.frame
+        op.target.check(frame, frame.cursor)
+        pixels = op.target.capture(frame.region)
+        op.target.check(frame, frame.cursor)
+        if op.target.cursor() != frame.cursor:
+            raise FrameRefusal("cursor_moved")
+        inputs.lease(op.context).check_expiry()
+        frame.check_age()
+        current = bounds.crop(pixels)
+        if not _same_card(previous, current) and not _card_present(original, previous, current):
+            scan.last_hover = None
+            return
+        inputs.sleep(op.context, 0.05)
+    raise FrameRefusal("tooltip_not_cleared")
+
+
+_NUMBER = re.compile(r"(?<![\w.])[+−-]?\d+(?:[.,]\d+)?(?![\w.])")
+
+
+def _hover_reading(op: CheckedAction, point: Point, bounds: Rectangle, crop: Any,
+                   guard: Rectangle | None) -> dict[str, Any] | None:
+    from winact_mcp.ocr.reading import read_crop
+
+    card_center = op.frame.screen(bounds.center)
+    op.target.check(op.frame, card_center)
+    reading = read_crop(op.context, crop, language="auto", kind="text")
+    op.target.check(op.frame, card_center)
+    if not _same_card(crop, bounds.crop(_sample(op, point, guard))):
+        raise FrameRefusal("tooltip_changed")
+    if reading.status != "confirmed" or not reading.text:
+        return None
+    lines = [line.strip() for line in reading.text.splitlines() if line.strip()]
+    if not lines or not any(char.isalpha() for char in lines[0]):
+        return None
+    name = lines[0]
+    result: dict[str, Any] = {"name": name, "properties": lines[1:], "confidence": reading.confidence}
+    numbers = _NUMBER.findall(" ".join(lines))
+    if len(numbers) == 1:
+        number = numbers[0].replace("−", "-").replace(",", ".")
+        if len(number) <= 15:
+            result["value"] = float(number) if "." in number else int(number)
+    return result
+
+
 def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
            delay: int, mode: GuardMode) -> tuple[Rectangle, Any] | None:
+    clear_hover(op, scan, guard)
     frame = op.frame
     baseline = frame.pixels
     if scan.rows:
@@ -295,8 +378,11 @@ def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
                 inputs.sleep(op.context, 0.05)
                 baseline = op.target.capture(frame.region)
     op.point_input(p.point, guard, mode, point_id=p.id)
-    image = sample_tooltip(op, p.point, None if mode == "off" else guard, baseline, delay)
+    image = sample_tooltip(op, p.point, None if mode == "off" else guard, baseline, delay, adaptive=True)
     op.frame = replace(frame, cursor=frame.screen(p.point))
+    if image is not None:
+        bounds, crop = image
+        scan.last_hover = bounds, crop.copy(), bounds.crop(baseline).copy()
     return image
 
 
@@ -311,6 +397,17 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | S
         images |= not compact and row["status"] == "clipboard_owner_unavailable"
     else:
         image = _hover(op, scan, p, guard, delay, guard_mode)
+        row.update(status="unverified", usable=False, image_status="unverified")
+        if image is not None:
+            bounds, crop = image
+            ref = f"result:{p.id}"
+            observed = _hover_reading(op, p.point, bounds, crop, None if guard_mode == "off" else guard)
+            if observed is not None:
+                row.update(status="ok", usable=True, result_ref=ref, bounds=bounds.model_dump(), **observed)
+                scan.observations[ref] = {**observed, "result_ref": ref}
+                images = False
+            else:
+                row["status"] = "unconfirmed"
     if images:
         row["image_status"] = "unverified"
     # Unparsed previews stay in this row, never in the resumable text index.
@@ -320,8 +417,12 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | S
             row.update(image_status="ok", image_ref=f"image:{p.id}", bounds=bounds.model_dump())
         else:
             row["image_status"] = "image_budget_exceeded"
-    if isinstance(guard, Rectangle):
-        row["status"] = row["image_status"]
+    if isinstance(guard, Rectangle) and not row["usable"]:
+        row["result_ref"] = f"result:{p.id}"
+        scan.observations[row["result_ref"]] = {
+            key: value for key, value in row.items() if key in
+            {"status", "image_status", "image_ref", "bounds", "result_ref"}
+        }
     if "text_ref" in row:
         scan.texts[row["text_ref"]] = row["text"]
     scan.rows.append(row)

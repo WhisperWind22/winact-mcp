@@ -42,6 +42,7 @@ _BEHAVIOR_GATES = {
     name: ext.name for ext in BUILTIN_EXTENSIONS.values() for name in ext.behavior_for
 }
 _OBSERVE_TOOLS = frozenset({
+    "session_metrics",
     "server_info", "screen_info", "screenshot", "uia_snapshot", "window_list",
     "active_window", "hit_test", "input_status", "control_lease_status",
 })
@@ -52,6 +53,7 @@ _DESKTOP_TOOLS = _OBSERVE_TOOLS | frozenset({
     "window_restore", "window_minimize",
 })
 _GAME_TOOLS = frozenset({
+    "session_metrics",
     "server_info", "window_list", "active_window", "window_activate", "input_status", "tap",
     "control_lease_status", "control_lease_acquire", "control_lease_release", "stop_all_input",
 })
@@ -66,7 +68,7 @@ _PROFILE_TOOLS = {
     "diagnostics": frozenset({
         "server_info", "screen_info", "capture_diagnostics", "input_status",
         "control_lease_status", "diagnostics_log_status", "diagnostics_log_tail",
-        "diagnostics_metrics",
+        "diagnostics_metrics", "session_metrics",
     }),
 }
 _TOOL_MODULE_BY_CATEGORY = {
@@ -298,6 +300,17 @@ ADDITIONAL_TOOL_SPECS: tuple[ToolSpec, ...] = tuple(
         required_extra_or_config="signed frozen executable and protected SYSTEM broker task",
     )
     for index, name in enumerate(("uac_inspect", "uac_respond"))
+) + (
+    ToolSpec(
+        name="session_metrics", category="diagnostics", module="winact_mcp.tools.session",
+        handler_module="winact_mcp.tools.session", source_line=100029, default_exposure="enabled",
+        exposure="default", extension_gate=None, extension_behavior_gate=None,
+        output_mode="json string", output_schema_status="structured_content_v1",
+        annotations={"read_only": True, "destructive": False, "idempotent": False, "open_world": False},
+        security_gate="aggregate counters; operation details require the same active lease",
+        compatibility_status="additive runtime metrics", migration_status="added",
+        required_extra_or_config="none",
+    ),
 )
 
 

@@ -7,10 +7,13 @@ from hashlib import sha256
 import secrets
 from threading import Timer
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from winact_mcp.state.control_state import ControlLeaseManager
 from winact_mcp.state.frames import FrameRefusal
+
+if TYPE_CHECKING:
+    from winact_mcp.state.frames import Rectangle
 
 
 @dataclass(slots=True, repr=False)
@@ -22,6 +25,7 @@ class Checkpoint:
     retry: dict[int, None] = field(default_factory=dict)
     confirmed: dict[int, str] = field(default_factory=dict)
     texts: dict[str, str] = field(default_factory=dict)
+    observations: dict[str, dict[str, Any]] = field(default_factory=dict)
     key: str = field(default_factory=lambda: secrets.token_hex(16))
 
     def page(self, total: int, retry_only: bool, limit: int = 20) -> list[int]:
@@ -38,7 +42,7 @@ class Checkpoint:
     def advance(self, index: int, row: dict[str, Any]) -> None:
         self.retry.pop(index, None)
         if row["usable"]:
-            self.confirmed[index] = row["text_ref"]
+            self.confirmed[index] = row.get("result_ref") or row["text_ref"]
         else:
             self.retry[index] = None
         self.next_index = max(self.next_index, index + 1)
@@ -60,10 +64,16 @@ class Scan:
     image_bytes: int = 0
     details: dict[str, Any] | None = None
     checkpoint: Checkpoint | None = None
+    observations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    last_hover: tuple[Rectangle, Any, Any] | None = None
+    operation_id: str = field(default_factory=lambda: secrets.token_hex(16))
+    strict: bool = False
+    controls: tuple[Rectangle, ...] = ()
 
     def progress(self) -> dict[str, Any]:
         index = self.start_index + len(self.rows)
-        result: dict[str, Any] = {"frame_id": self.frame_id, "tool": self.tool, "requested": self.total,
+        result: dict[str, Any] = {"frame_id": self.frame_id, "operation_id": self.operation_id,
+                                  "tool": self.tool, "requested": self.total,
                                   "start_index": self.start_index, "processed": len(self.rows),
                                   "next_index": index if index < self.total else None}
         if self.checkpoint:
@@ -114,7 +124,7 @@ class ScanResults:
 
     def find(self, frame_id: str, token: str) -> Scan | None:
         scan = self.current
-        if not scan or scan.frame_id != frame_id or scan.owner != sha256(token.encode()).digest():
+        if not scan or frame_id not in (scan.frame_id, scan.operation_id) or scan.owner != sha256(token.encode()).digest():
             return None
         return scan if scan.running or time.monotonic() < scan.expires else None
 
@@ -129,6 +139,7 @@ class ScanResults:
 
     def finish(self, scan: Scan) -> None:
         scan.running = False
+        scan.last_hover = None
         scan.expires = time.monotonic() + 60
         key = scan.frame_id
 

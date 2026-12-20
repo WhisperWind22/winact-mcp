@@ -15,6 +15,7 @@ from winact_mcp.state.control_state import ControlLeaseManager
 
 FRAME_TTL = 30
 _MAX_FRAMES = 4
+_MAX_FRAME_REASONS = 32
 _MAX_FRAME_BYTES = 128 * 1024 * 1024
 Point = tuple[int, int]
 
@@ -71,6 +72,7 @@ class Frame:
     cursor: Point
     expires: float
     pending: Continuation | None = None
+    guards: tuple[Rectangle, ...] = ()
 
     def screen(self, point: Point) -> Point:
         x, y = point
@@ -94,6 +96,9 @@ class _StoredFrame:
     frame: Frame
     size: int
     timer: Timer
+    retain_image: bool
+    spent: bool = False
+    view: tuple[str, str, int] | None = None
 
 
 class FrameStore:
@@ -102,20 +107,32 @@ class FrameStore:
     def __init__(self, lease: ControlLeaseManager) -> None:
         self._lease = lease
         self._frames: dict[str, _StoredFrame] = {}
+        self._reasons: dict[str, str] = {}
 
-    def discard(self, key: str | None = None) -> None:
+    def discard(self, key: str | None = None, *, reason: str = "invalidated") -> None:
         if key is None:
-            for entry in self._frames.values():
-                entry.timer.cancel()
-            self._frames.clear()
+            for old_key in tuple(self._frames):
+                self.discard(old_key, reason=reason)
         elif removed := self._frames.pop(key, None):
             removed.timer.cancel()
+            self._remember(key, "consumed" if removed.spent else reason)
+
+    def _remember(self, key: str, reason: str) -> None:
+        self._reasons[key] = reason
+        if len(self._reasons) > _MAX_FRAME_REASONS:
+            del self._reasons[next(iter(self._reasons))]
+
+    def invalid_reason(self, key: str) -> str:
+        entry = self._frames.get(key)
+        if entry is not None:
+            return "consumed" if entry.spent else "expired"
+        return self._reasons.get(key, "unknown_frame")
 
     def _expire(self, key: str) -> None:
         with self._lease.operation():
-            self.discard(key)
+            self.discard(key, reason="expired")
 
-    def issue(self, frame: Frame) -> str:
+    def issue(self, frame: Frame, *, retain_image: bool = False) -> str:
         frame.check_age()
         # An RGB view can keep an entire RGBA or row-padded capture alive.
         backing = getattr(frame.pixels, "base", None)
@@ -127,28 +144,52 @@ class FrameStore:
         total = size
         for old_key, entry in tuple(self._frames.items()):
             old = entry.frame
-            if old.pending or frame.pending or old.window != frame.window or old.expires <= now:
-                self.discard(old_key)
+            if old.window != frame.window:
+                self.discard(old_key, reason="window_or_display_changed")
+            elif old.pending or frame.pending:
+                self.discard(old_key, reason="continuation_replaced")
+            elif old.expires <= now:
+                self.discard(old_key, reason="expired")
             else:
                 total += entry.size
         while len(self._frames) >= _MAX_FRAMES or total > _MAX_FRAME_BYTES:
-            oldest = next(iter(self._frames))
+            oldest = next((key for key, entry in self._frames.items() if entry.spent), next(iter(self._frames)))
             total -= self._frames[oldest].size
-            self.discard(oldest)
+            self.discard(oldest, reason="frame_evicted")
 
         key = secrets.token_hex(16)
         timer = Timer(frame.expires - now, self._expire, args=(key,))
         timer.daemon = True
         timer.start()
-        self._frames[key] = _StoredFrame(frame, size, timer)
+        self._frames[key] = _StoredFrame(frame, size, timer, retain_image and frame.pending is None)
         return key
 
     def _get(self, key: str) -> Frame:
         entry = self._frames.get(key)
-        if entry is None:
+        if entry is None or entry.spent:
             raise FrameRefusal("stale_frame")
         entry.frame.check_age()
         return entry.frame
+
+    def reference(self, key: str) -> Frame:
+        entry = self._frames.get(key)
+        if entry is None or not entry.retain_image:
+            raise FrameRefusal("image_reference_unavailable")
+        entry.frame.check_age()
+        return entry.frame
+
+    def latest(self, frame: Frame, *, view: tuple[str, str, int] | None = None) -> tuple[str, Frame] | None:
+        now = time.monotonic()
+        for key, entry in reversed(self._frames.items()):
+            candidate = entry.frame
+            if (entry.retain_image and (view is None or entry.view == view)
+                    and candidate.expires > now and candidate.window == frame.window
+                    and candidate.region == frame.region):
+                return key, candidate
+        return None
+
+    def mark_view(self, key: str, view: tuple[str, str, int]) -> None:
+        self._frames[key].view = view
 
     def observation(self, key: str) -> Frame:
         frame = self._get(key)
@@ -165,7 +206,11 @@ class FrameStore:
 
     def consume(self, key: str, *, continuation: bool) -> Frame:
         frame = self._get(key)
-        self.discard(key)
+        entry = self._frames[key]
+        if entry.retain_image:
+            entry.spent = True
+        else:
+            self.discard(key, reason="consumed")
         if continuation != (frame.pending is not None):
             raise FrameRefusal("invalid_continuation")
         return frame
