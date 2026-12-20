@@ -13,6 +13,7 @@ from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.extensions.poe2_readings import TITLES, clean, parse_cell
 from winact_mcp.extensions.poe2_snapshot_models import Cell, Language, Scrollbar, StateSamples
+from winact_mcp.ocr.reading import OCRReading, ReadKind, parse_value
 from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
 
 
@@ -25,9 +26,9 @@ class Session:
         self.baseline = op.frame.pixels
         self.proof = guard.crop(self.baseline)
         self.samples: dict[Rectangle, Any] = {}
-        self.thumbs: dict[Rectangle, Any] = {}
+        self.thumbs: dict[Scrollbar, tuple[tuple[int, Any], ...]] = {}
         self.minimum_budget = 0
-        self.memo: dict[tuple[tuple[int, ...], bytes], str | None] = {}
+        self.memo: dict[tuple[ReadKind, bool, tuple[int, ...], bytes], OCRReading] = {}
         self.capture()
 
     @property
@@ -176,22 +177,33 @@ class Session:
         if not self.title(panel, region):
             raise FrameRefusal(f"{panel}_panel_unverified")
 
-    def text(self, region: Rectangle, pixels: Any = None) -> str | None:
+    def _ocr(self, box: Rectangle, pixels: Any, kind: ReadKind, *, preserve_lines: bool = False) -> OCRReading:
         from winact_mcp.ocr.reading import read_crop
 
-        crop = region.crop(self.pixels if pixels is None else pixels)
+        crop = box.crop(self.pixels if pixels is None else pixels)
         # Hash small cells only; avoid re-running local OCR for stationary labels.
-        key = (crop.shape, sha256(crop.tobytes()).digest())
+        key = (kind, preserve_lines, crop.shape, sha256(crop.tobytes()).digest())
         if key not in self.memo:
             self.require_budget(max(1, self.minimum_budget))
-            result = read_crop(self.op.context, crop, language=self.language, kind="text", min_confidence=0.8)
+            result = read_crop(self.op.context, crop, language=self.language, kind=kind, min_confidence=0.8,
+                               preserve_lines=preserve_lines)
             self.check(self.op.frame.cursor)
-            value = result.text
-            confirmed = result.confidence is not None and result.confidence >= 0.8
             if len(self.memo) >= 1024:
                 self.memo.clear()
-            self.memo[key] = value if result.status == "confirmed" and confirmed and value and len(value) <= 1024 else None
+            self.memo[key] = result
         return self.memo[key]
+
+    def text(self, region: Rectangle, pixels: Any = None, *, preserve_lines: bool = False) -> str | None:
+        return _confirmed_text(self._ocr(region, pixels, "text", preserve_lines=preserve_lines))
+
+    def _percent(self, region: Rectangle, pixels: Any) -> str | None:
+        result = self._ocr(region, pixels, "percent")
+        if result.text and parse_value(clean(result.text), "percent") is not None:
+            return _confirmed_text(result)
+        # A known label may require text OCR. Do not use it to override
+        # uncertain bare numeric evidence, or to supply a bare number itself.
+        text = self.text(region, pixels)
+        return text if text and parse_value(clean(text), "percent") is None else None
 
     def state(self, cell: StateSamples, pixels: Any = None) -> str | None:
         pixels = self.pixels if pixels is None else pixels
@@ -200,24 +212,72 @@ class Session:
         return matches[0] if len(matches) == 1 else None
 
     def read(self, key: str, cell: Cell, pixels: Any = None) -> Any:
-        raw = self.state(cell, pixels) if isinstance(cell, StateSamples) else self.text(cell, pixels)
+        if isinstance(cell, StateSamples):
+            raw = self.state(cell, pixels)
+        elif key == "evasion_percent" or key.endswith("_resistance"):
+            raw = self._percent(cell, pixels)
+        else:
+            raw = self.text(cell, pixels, preserve_lines=key == "supports")
         return None if raw is None else parse_cell(key, raw)
 
-    def scrollbar(self, layout: Scrollbar | StateSamples) -> str | None:
+    def scrollbar(self, layout: Scrollbar | StateSamples, *, reference: Any = None) -> tuple[str, int | None] | None:
         if isinstance(layout, StateSamples):
             result = self.state(layout)
-            return result if result in {"top", "middle", "bottom", "all"} else None
-        if layout.track not in self.thumbs:
-            sample = layout.thumb_sample.crop(self.pixels).reshape(-1, 3)
-            if not np.all(sample == sample[0]):
+            return (result, None) if result in {"top", "middle", "bottom", "all"} else None
+        if layout not in self.thumbs:
+            source = self.pixels if reference is None else reference
+            track = layout.track.crop(source)
+            sample = layout.thumb_sample.crop(source)
+            x = layout.thumb_sample.left - layout.track.left
+            y = layout.thumb_sample.top - layout.track.top
+            columns = []
+            for i in np.flatnonzero((sample == sample[0]).all(axis=(0, 2))):
+                span = _thumb_span(track[:, x + i], sample[0, i])
+                if span is not None and span[0] <= y and y + len(sample) - 1 <= span[1]:
+                    columns.append((int(x + i), sample[0, i].copy(), span))
+            # Fixed borders sometimes share a constant colour along the track.
+            # A shorter span inside the sample is the moving thumb, not the border.
+            moving = [entry for entry in columns if entry[2] != (0, len(track) - 1)]
+            if not moving and len(columns) != track.shape[1]:
                 return None
-            self.thumbs[layout.track] = sample[0].copy()
+            columns = moving or columns
+            if _common_thumb([span for _, _, span in columns]) is None:
+                return None
+            self.thumbs[layout] = tuple((i, color) for i, color, _ in columns)
         track = layout.track.crop(self.pixels)
-        positions = np.flatnonzero((track == self.thumbs[layout.track]).all(axis=2).mean(axis=1) >= 0.75)
-        if len(positions) < 3 or positions[-1] - positions[0] + 1 != len(positions):
+        spans = [_thumb_span(track[:, i], color) for i, color in self.thumbs[layout]]
+        span = _common_thumb(spans)
+        if span is None:
             return None
-        top, bottom = positions[0] <= 1, positions[-1] >= len(track) - 2
-        return "all" if top and bottom else "top" if top else "bottom" if bottom else "middle"
+        first, last = span
+        top, bottom = first <= 1, last >= len(track) - 2
+        status = "all" if top and bottom else "top" if top else "bottom" if bottom else "middle"
+        return status, first
+
+
+def _confirmed_text(result: OCRReading) -> str | None:
+    value = result.text
+    if result.status == "confirmed" and result.confidence is not None and result.confidence >= 0.8:
+        if value and len(value) <= 1024:
+            return value
+    return None
+
+
+def _common_thumb(spans: list[tuple[int, int] | None]) -> tuple[int, int] | None:
+    if not spans or any(span is None for span in spans):
+        return None
+    starts, ends = zip(*(span for span in spans if span is not None), strict=True)
+    # Nearby columns can have slightly different edges on a rounded thumb.
+    if max(starts) - min(starts) > 2 or max(ends) - min(ends) > 2 or min(ends) - max(starts) < 2:
+        return None
+    return min(starts), max(ends)
+
+
+def _thumb_span(column: Any, color: Any) -> tuple[int, int] | None:
+    positions = np.flatnonzero((column == color).all(axis=1))
+    if len(positions) < 3 or positions[-1] - positions[0] + 1 != len(positions):
+        return None
+    return int(positions[0]), int(positions[-1])
 
 
 def inside(inner: Rectangle, outer: Rectangle) -> bool:

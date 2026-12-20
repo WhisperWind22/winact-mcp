@@ -20,9 +20,12 @@ SKILL_FIELDS = (
     "mana_cost", "spirit_cost", "enabled",
 )
 TITLES = {
-    "character": {"character", "character panel", "персонаж"},
+    "character": {"character", "character panel", "персонаж", "герой"},
     "skills": {"skills", "skill gems", "умения", "камни умений", "навыки"},
-    "passives": {"passive skill tree", "passive skills", "passive tree", "дерево пассивных умений", "дерево талантов"},
+    "passives": {
+        "passive skill tree", "passive skills", "passive tree",
+        "дерево пассивных умений", "дерево талантов", "пассивные умения",
+    },
 }
 _ON = {"on", "enabled", "yes", "true", "✓", "✔", "вкл", "да", "включено", "доступно"}
 _OFF = {"off", "disabled", "no", "false", "✗", "✘", "выкл", "нет", "отключено", "недоступно", "cannot be used"}

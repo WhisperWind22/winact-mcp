@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from tests.integration.test_checked_tools import Desktop, ITEM, rect, run
+from winact_mcp.core.action_engine import ActionDeliveryError
 
 
 # Quarter-scale stash, including the active tab, grid frame and inventory title.
@@ -304,6 +305,186 @@ def test_compact_fresh_only_cannot_weaken_server_owner_policy(strict):
             assert row["confirmation"] == "fresh_copy" and row["usable"] and row["format_valid"]
             assert row["text"] == desktop.copy and not row["owner_verified"]
         assert desktop.events == [("ctrl", "c")]
+
+    run(desktop, scenario, "poe2")
+
+
+class CardSeries(Stash):
+    slots = tuple((45 + 22 * (i % 4), 210 + 8 * (i // 4)) for i in range(20))
+
+    def show(self, index):
+        self.pixels[:] = self.clean
+        self.pixels[14:194, :235] = 9
+        self.pixels[14, :235] = 205
+        self.pixels[25:37, 60 + index:185:3] = 203
+        self.pixels[46:53, 50:52] = (80, 0, 0)
+        for y in (90, 115, 142, 172):
+            self.pixels[y:y + 9, 24:208:3] = 173
+
+    def move_to(self, x, y, duration):
+        current = self.cursor
+        Desktop.move_to(self, x, y, duration)
+        point = x + 40, y
+        self.moves.append(point)
+        if point in self.slots:
+            if current != self.cursor:
+                self.show(self.slots.index(point))
+        else:
+            self.pixels[:] = self.clean
+
+
+@pytest.mark.parametrize("change", ["settles", "glyph", "dim_glyph", "control", "patch", "ambiguous_delivery"])
+def test_copy_settling_does_not_hide_item_or_control_drift(change):
+    desktop = CardSeries()
+    desktop.response = "ownerless"
+    copied = {}
+    copy = desktop.hotkey
+
+    def hotkey(*keys):
+        point = desktop.cursor
+        if point not in copied:
+            index = desktop.slots.index((point[0] + 40, point[1]))
+            desktop.copy = ITEM.replace("Quiet Pace", f"Quiet Pace {index}")
+            copied[point] = desktop.copy
+            copy(*keys)
+            panel = desktop.pixels[14:194, :235]
+            panel[:] = (panel * .84).astype(np.uint8)
+            if change == "glyph":
+                desktop.pixels[26:35, 83:85] = 215
+            elif change == "dim_glyph":
+                desktop.pixels[46:53, 50:52] = (0, 67, 0)
+            elif change == "control":
+                desktop.pixels[21:25, 520:523] = 140
+            elif change == "patch":
+                desktop.pixels[point[1] - 1:point[1] + 2, point[0] + 40] = 140
+            elif change == "ambiguous_delivery":
+                raise ActionDeliveryError(requested=4, inserted=2, stage="hotkey")
+        else:
+            copy(*keys)
+
+    desktop.hotkey = hotkey
+
+    async def scenario(observe, call):
+        points = [dict(id=f"slot{i}", x=x, y=y) for i, (x, y) in enumerate(desktop.slots)]
+        frame_id = (await observe())["frame_id"]
+        result, _ = await call("inspect_many", frame_id=frame_id, points=points, guard=CONTROL,
+                               timeout_ms=0, delay_ms=0, compact=True)
+        data = result["data"]
+        if change == "settles":
+            assert result["status"] == "ok" and data["confirmed_indices"] == list(range(20)), result
+            assert all(r["confirmation"] == "repeat_copy_confirmed" and not r["owner_verified"]
+                       for r in data["results"])
+            assert desktop.events == [("ctrl", "c")] * 40
+            details, _ = await call("operation_results", frame_id=frame_id, refs=data["confirmed_refs"],
+                                    control_lease_token=desktop.token)
+            assert [r["text"] for r in details["data"]["results"]] == list(copied.values())
+        else:
+            assert result["status"] == "error" and not data["confirmed_refs"], result
+            assert desktop.events == [("ctrl", "c")] and len(desktop.moves) == 1
+            if change != "ambiguous_delivery":
+                reason = {"glyph": "tooltip_changed", "dim_glyph": "tooltip_changed", "control": "control_changed",
+                          "patch": "item_patch_changed"}
+                assert result["error"] == "guard_changed" and data["suspected_reason"] == reason[change]
+                assert data["last_confirmed_step"] == "copy_sent"
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("drift", ["none", "guard", "exposed_patch", "covered_guard"])
+def test_initial_card_parks_before_copy_without_adopting_exposed_drift(drift):
+    desktop = CardSeries()
+    desktop.response = "normal"
+    x, y = desktop.slots[0]
+    desktop.cursor = (x - 40, y)
+    # An existing card next to slot 0, below the explicit controls and
+    # partly over other scan points. Its removal is part of preflight.
+    desktop.pixels[64:216, 57:228] = 9
+    desktop.pixels[64, 57:228] = 205
+    desktop.pixels[75:87, 75:185:3] = 203
+    desktop.pixels[130:206:4, 64:208:3] = 173
+    move = desktop.move_to
+
+    def drift_on_park(*args):
+        move(*args)
+        if len(desktop.moves) == 1:
+            if drift == "guard":
+                desktop.pixels[35:37, 188:196] = 37
+            elif drift == "exposed_patch":
+                desktop.pixels[y, x - 1:x + 2] = 231
+
+    desktop.move_to = drift_on_park
+
+    async def scenario(observe, call):
+        points = [dict(id=f"slot{i}", x=x, y=y) for i, (x, y) in enumerate(desktop.slots[:2])]
+        frame_id = (await observe())["frame_id"]
+        guard = rect(65, 70, 14, 4) if drift == "covered_guard" else CONTROL
+        result, _ = await call("inspect_many", frame_id=frame_id, guard=guard,
+                               points=points, timeout_ms=0, compact=True)
+        if drift == "none":
+            data = result["data"]
+            assert data["initial_tooltip_cleared"] and data["confirmed_indices"] == [0, 1], result
+            assert desktop.moves[0] not in desktop.slots and desktop.events == [("ctrl", "c")] * 2
+            before = len(desktop.moves)
+            clean_id = (await observe())["frame_id"]
+            resumed, _ = await call("inspect_many", frame_id=clean_id, guard=CONTROL, points=points,
+                                    timeout_ms=0, compact=True, resume_id=data["resume_id"])
+            assert resumed["data"]["confirmed_refs"] == data["confirmed_refs"]
+            assert not resumed["data"]["input_sent"] and len(desktop.moves) == before
+        elif drift == "covered_guard":
+            assert result["error"] == "tooltip_overlap" and not desktop.events and not desktop.moves, result
+        else:
+            assert result["error"] == "guard_changed" and not desktop.events and len(desktop.moves) == 1, result
+
+    run(desktop, scenario, "poe2")
+
+
+@pytest.mark.parametrize("case", ["stable", "drift", "missing_title"])
+def test_hover_reads_decorated_text_rows_but_only_releases_stable_evidence(case):
+    desktop = CardSeries()
+    desktop.response = "normal"
+    reads = 0
+
+    def recognize(pixels, **_):
+        nonlocal reads
+        reads += 1
+        if pixels.shape[0] < 24:
+            return {"available": True, "text": "Тихий шаг" if case != "missing_title" else "Другое имя",
+                    "confidence": .95}
+        # The wide ornamental border is removed, exposing detached text rows.
+        # Unmodified pixels are used for revalidation and the image fallback.
+        ink = pixels.max(axis=2) > 100
+        separable = pixels.shape[1] > 235 and not ink[0].any() and ink.any()
+        if case == "drift":
+            desktop.pixels[26:35, 83:85] = 235
+        return {"available": True, "text": "Тихий шаг\n+15%" if reads == 1 else "не точное имя",
+                "confidence": .95 if separable and reads == 1 else .4}
+
+    desktop.extra_backends = {"region_ocr": recognize}
+
+    async def scenario(observe, call):
+        points = [dict(id=id_, x=x, y=y) for id_, (x, y) in
+                  zip(("confirmed", "uncertain", "missing"), (*desktop.slots[:2], (42, 271)), strict=True)]
+        frame_id = (await observe())["frame_id"]
+        result, _ = await call("hover_scan", frame_id=frame_id, guard=rect(515, 22), points=points,
+                               delay_ms=0, timeout_ms=100)
+        data = result["data"]
+        assert not desktop.events
+        if case == "drift":
+            assert result["error"] == "tooltip_changed" and data["processed"] == 0, result
+        elif case == "missing_title":
+            first = data["results"][0]
+            assert not first["usable"] and first["status"] == "unconfirmed" and first["image_ref"], result
+        else:
+            confirmed, unsure, missing = data["results"]
+            assert confirmed["usable"] and confirmed["name"] == "Тихий шаг" and confirmed["value"] == 15
+            assert "image_ref" not in confirmed
+            assert unsure["status"] == "unconfirmed" and unsure["image_status"] == "ok"
+            assert missing["status"] == "unverified" and "image_ref" not in missing
+            assert "не точное имя" not in str(data) and reads == 3
+            details, _ = await call("operation_results", frame_id=frame_id,
+                                    refs=[r["result_ref"] for r in data["results"]],
+                                    control_lease_token=desktop.token)
+            assert [r["status"] for r in details["data"]["results"]] == ["ok", "unconfirmed", "unverified"]
 
     run(desktop, scenario, "poe2")
 

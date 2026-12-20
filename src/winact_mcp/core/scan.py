@@ -148,7 +148,9 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard
         second = _sample(op, point, guard)
         bounds = find_tooltip(baseline, first, second, point)
         if bounds is not None:
-            return bounds, bounds.crop(second)
+            crop = bounds.crop(second)
+            if not adaptive or _same_card(bounds.crop(first), crop):
+                return bounds, crop
         first = second
     return None
 
@@ -327,11 +329,29 @@ _NUMBER = re.compile(r"(?<![\w.])[+−-]?\d+(?:[.,]\d+)?(?![\w.])")
 
 def _hover_reading(op: CheckedAction, point: Point, bounds: Rectangle, crop: Any,
                    guard: Rectangle | None) -> dict[str, Any] | None:
-    from winact_mcp.ocr.reading import read_crop
+    import numpy as np
+
+    from winact_mcp.core.item_evidence import _spaced_card
+    from winact_mcp.ocr.reading import normalize_text, read_crop
 
     card_center = op.frame.screen(bounds.center)
     op.target.check(op.frame, card_center)
-    reading = read_crop(op.context, crop, language="auto", kind="text")
+    pixels = crop
+    if min(crop.shape[:2]) >= 96 and crop.shape[1] >= 128:
+        # Decorative rules otherwise join glyph rows; keep the original RGB
+        # crop for both delivery evidence and the uncertain-result fallback.
+        spaced = _spaced_card(crop.max(axis=2), scale=1.25)
+        if spaced is not None:
+            pixels = np.broadcast_to(spaced, (*spaced.shape[:2], 3))
+    deadline = min(op.frame.expires, time.monotonic() + 4.0)
+    reading = read_crop(op.context, pixels, language="auto", kind="text", preserve_lines=True, deadline=deadline)
+    heading = None
+    if pixels is not crop and reading.status == "confirmed":
+        # Row separation can omit faint lines. Only a corroborating name
+        # from the original header can identify the first detached line.
+        height = round(crop.shape[1] * .105)
+        trim = round(crop.shape[1] * .09)
+        heading = read_crop(op.context, crop[8:height, trim:-trim], deadline=deadline)
     op.target.check(op.frame, card_center)
     if not _same_card(crop, bounds.crop(_sample(op, point, guard))):
         raise FrameRefusal("tooltip_changed")
@@ -341,6 +361,9 @@ def _hover_reading(op: CheckedAction, point: Point, bounds: Rectangle, crop: Any
     if not lines or not any(char.isalpha() for char in lines[0]):
         return None
     name = lines[0]
+    if pixels is not crop and (heading is None or heading.status != "confirmed" or not heading.text
+                              or normalize_text(heading.text) != normalize_text(name)):
+        return None
     result: dict[str, Any] = {"name": name, "properties": lines[1:], "confidence": reading.confidence}
     numbers = _NUMBER.findall(" ".join(lines))
     if len(numbers) == 1:
@@ -397,17 +420,18 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | S
         images |= not compact and row["status"] == "clipboard_owner_unavailable"
     else:
         image = _hover(op, scan, p, guard, delay, guard_mode)
-        row.update(status="unverified", usable=False, image_status="unverified")
+        row.update(status="unverified", usable=False)
         if image is not None:
             bounds, crop = image
             ref = f"result:{p.id}"
             observed = _hover_reading(op, p.point, bounds, crop, None if guard_mode == "off" else guard)
             if observed is not None:
                 row.update(status="ok", usable=True, result_ref=ref, bounds=bounds.model_dump(), **observed)
-                scan.observations[ref] = {**observed, "result_ref": ref}
+                scan.observations[ref] = {**observed, "result_ref": ref, "status": "ok",
+                                          "bounds": row["bounds"], "usable": True}
                 images = False
             else:
-                row["status"] = "unconfirmed"
+                row.update(status="unconfirmed", bounds=bounds.model_dump())
     if images:
         row["image_status"] = "unverified"
     # Unparsed previews stay in this row, never in the resumable text index.
@@ -421,7 +445,7 @@ def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | S
         row["result_ref"] = f"result:{p.id}"
         scan.observations[row["result_ref"]] = {
             key: value for key, value in row.items() if key in
-            {"status", "image_status", "image_ref", "bounds", "result_ref"}
+            {"status", "image_status", "image_ref", "bounds", "result_ref", "usable"}
         }
     if "text_ref" in row:
         scan.texts[row["text_ref"]] = row["text"]

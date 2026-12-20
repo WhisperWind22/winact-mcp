@@ -193,6 +193,31 @@ def _framed_panels(baseline: Any, image: Any, new: Any, unstable: Any, point: tu
             yield box
 
 
+def visible_framed_tooltip(image: Any, point: tuple[int, int]) -> Rectangle | None:
+    """Nominate an already visible card, not evidence of a hover transition."""
+    import numpy as np
+
+    shape = image.shape[:2]
+    height, width = shape
+    x, y = point
+    if not (0 <= x < width and 0 <= y < height and width >= 128 and height >= 96):
+        return None
+    # The static nomination still requires a framed, dark, lettered panel
+    # adjacent to the observed cursor. It must subsequently prove removal.
+    new = np.broadcast_to(True, shape)
+    unstable = np.broadcast_to(False, shape)
+    cards = _framed_panels(image, image, new, unstable, point, (0, 0), .4 * width * height)
+    first = next(cards, None)
+    if first is None:
+        return None
+    for card in cards:
+        if (first.left <= card.left and card.left + card.width <= first.left + first.width
+                and card.top < first.top + first.height):
+            continue
+        return None
+    return first
+
+
 def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int]) -> Rectangle | None:
     """Find one new, stable panel around the pointer in observe pixels.
 

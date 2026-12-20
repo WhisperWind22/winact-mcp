@@ -20,7 +20,8 @@ ReadStatus = Literal['confirmed', 'uncertain', 'unavailable']
 _MAX_PIXELS = 10_000_000
 _MAX_CHARS = 16_384
 _NUMBER = r'[+−-]?(?:[0-9]{1,3}(?: [0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?'
-_FRACTION = re.compile(r'([0-9]{1,9})\s*/\s*([0-9]{1,9})')
+_COUNT = r'(?:[0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3}){1,2})'
+_FRACTION = re.compile(rf'({_COUNT})\s*/\s*({_COUNT})')
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,9 +45,9 @@ def parse_value(text: str, kind: ReadKind) -> ReadValue | None:
         return None
     if kind == 'fraction':
         match = _FRACTION.fullmatch(text)
-        if match is None or not (denominator := int(match[2])):
+        if match is None or not (denominator := int(match[2].replace(' ', ''))):
             return None
-        return {'numerator': int(match[1]), 'denominator': denominator}
+        return {'numerator': int(match[1].replace(' ', '')), 'denominator': denominator}
     if kind == 'percent':
         if not text.endswith('%'):
             return None
@@ -57,9 +58,40 @@ def parse_value(text: str, kind: ReadKind) -> ReadValue | None:
     return int(number) if number == number.to_integral_value() else float(number)
 
 
-def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | None) -> dict[str, Any]:
+def _renderings(pixels: Any) -> tuple[Any, Any, Any | None]:
     import numpy as np
     from PIL import Image
+
+    gray = pixels.max(axis=2)
+    height, width = gray.shape
+    # Give tight regions a quiet border and enlarge the original strokes as
+    # well as the contrast rendering. An unscaled glyph is not a useful
+    # corroborator when WinRT misses it on every small crop.
+    if height * width <= 600_000 and max(height, width) <= 1200:
+        low, high = np.percentile(gray, (50, 98))
+        source = np.pad(gray, 5, constant_values=int(low))
+        shape = (source.shape[1] * 2, source.shape[0] * 2)
+        original = np.asarray(Image.fromarray(source).resize(shape, Image.Resampling.BICUBIC))
+        # Preserve thin antialiased strokes; do not turn percent signs into
+        # guessed digits when the alternative reading lacks the symbol.
+        floor = low + min(24., (high - low) * .12)
+        contrast = np.clip((source.astype(np.float32) - floor) * 2, 0, 255).astype(np.uint8)
+        resampling = Image.Resampling.LANCZOS if np.array_equal(source, contrast) else Image.Resampling.BICUBIC
+        enhanced = np.asarray(Image.fromarray(contrast).resize(shape, resampling))
+        return original, enhanced, source
+    contrast = np.clip((gray.astype(np.int16) - 55) * 2, 0, 255).astype(np.uint8)
+    return gray, contrast, None
+
+
+def _text_signature(text: str, preserve_lines: bool) -> str:
+    if preserve_lines:
+        return '\n'.join(normalize_text(line) for line in text.splitlines() if line.strip())
+    return normalize_text(text)
+
+
+def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | None,
+            *, preserve_lines: bool = False) -> dict[str, Any]:
+    import numpy as np
 
     from winact_mcp.core.item_evidence import _read_crop, ocr_session
 
@@ -71,41 +103,68 @@ def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | N
             return ''
         return _read_crop(gray, russian, timeout=min(4., remaining)).strip()
 
-    gray = pixels.max(axis=2)
-    height, width = gray.shape
-    # Keep color highlights on dark translucent panels. A second rendering
-    # suppresses bleed-through and enlarges glyphs when the engine allows it.
-    contrast = np.clip((gray.astype(np.int16) - 55) * 2, 0, 255).astype(np.uint8)
-    if max(height, width) <= 1600 and height * width <= 1_500_000:
-        contrast = np.asarray(Image.fromarray(contrast).resize((width * 2, height * 2), Image.Resampling.BILINEAR))
+    original, enhanced, source = _renderings(pixels)
+    distinct = not np.array_equal(original, enhanced)
     candidates: list[tuple[str, float]] = []
-    languages = [language] if language != 'auto' else ['en', 'ru']
+    # Some WinRT language models consistently split a percent sign into
+    # digits. A percent field is language-neutral: try a second model, but
+    # insist on reading the literal sign rather than repairing those digits.
+    languages = ['en', 'ru'] if language == 'auto' or (kind == 'percent' and language == 'ru') else [language]
+    disagreements: list[ReadValue] = []
     with ocr_session():
         for lang in languages:
-            first = recognize(gray, lang == 'ru')
-            second = recognize(contrast, lang == 'ru')
-            text = first or second
+            first = recognize(original, lang == 'ru')
+            second = recognize(enhanced, lang == 'ru') if distinct else ''
+            a, b = parse_value(first, kind), parse_value(second, kind)
+            text = first if a is not None else second if b is not None else first or second
             if not text:
                 continue
-            a, b = parse_value(first, kind), parse_value(second, kind)
-            agrees = (normalize_text(first) == normalize_text(second) if kind == 'text' else a == b)
+            if kind == 'text':
+                agrees = a is not None and b is not None and (
+                    _text_signature(first, preserve_lines) == _text_signature(second, preserve_lines))
+            else:
+                values = [value for value in (a, b) if value is not None]
+                if len(values) == 1 and source is not None:
+                    alternate = source
+                    if kind == 'percent' and max(source.shape) <= 830:
+                        from PIL import Image
+
+                        larger = Image.fromarray(source).resize((source.shape[1] * 3, source.shape[0] * 3),
+                                                                Image.Resampling.NEAREST)
+                        alternate = np.asarray(larger)
+                    third = parse_value(recognize(alternate, lang == 'ru'), kind)
+                    if third is not None:
+                        values.append(third)
+                agrees = len(values) >= 2 and all(value == values[0] for value in values)
+                disagreements.extend(values)
             # WinRT does not expose probabilities. This is a repeatability
             # score, not a probability; weak readings always carry a crop.
-            confidence = .85 if a is not None and b is not None and agrees else .40
-            candidates.append((text, confidence))
-    if not candidates:
-        return {'backend': 'windows_ocr', 'available': True}
-    text, confidence = max(candidates, key=lambda pair: pair[1])
-    if any(score == confidence and (
-        normalize_text(candidate) != normalize_text(text) if kind == 'text'
-        else parse_value(candidate, kind) != parse_value(text, kind)
-    ) for candidate, score in candidates):
-        confidence = .40
+            candidates.append((text, .85 if agrees else .40))
+        text, confidence = max(candidates, key=lambda pair: pair[1], default=('', .40))
+        value = parse_value(text, kind)
+        if any(score == confidence and (
+            _text_signature(candidate, preserve_lines) != _text_signature(text, preserve_lines) if kind == 'text'
+            else parse_value(candidate, kind) != value
+        ) for candidate, score in candidates) or any(other != value for other in disagreements):
+            confidence = .40
+        if kind == 'percent' and confidence < .8 and time.monotonic() < end:
+            from winact_mcp.ocr.percent_glyph import percent_boundary
+
+            # OCR cannot supply the unit if it misreads the glyph. Prove the
+            # symbol geometrically and reread only the prefix as a number.
+            boundary = percent_boundary(pixels)
+            if boundary is not None:
+                prefix = _native(pixels[:, :boundary], language, 'number', end)
+                number = prefix.get('text', '')
+                value = parse_value(number, 'number')
+                if prefix.get('confidence', 0) >= .8 and all(other == value for other in disagreements):
+                    text, confidence = number + '%', .85
     return {'available': True, 'backend': 'windows_ocr', 'text': text, 'confidence': confidence}
 
 
 def read_crop(context: ToolContext, pixels: Any, *, language: Language = 'auto',
-              kind: ReadKind = 'text', min_confidence: float = .8, deadline: float | None = None) -> OCRReading:
+              kind: ReadKind = 'text', min_confidence: float = .8, deadline: float | None = None,
+              preserve_lines: bool = False) -> OCRReading:
     """Recognize one RGB crop. Unconfirmed values are always null, never zero-filled."""
     import numpy as np
     import sys
@@ -120,7 +179,7 @@ def read_crop(context: ToolContext, pixels: Any, *, language: Language = 'auto',
         if callable(backend):
             row = backend(pixels, language=language, kind=kind)
         elif sys.platform == 'win32':
-            row = _native(pixels, language, kind, deadline)
+            row = _native(pixels, language, kind, deadline, preserve_lines=preserve_lines)
         else:
             return unavailable
     except (ImportError, OSError, RuntimeError, subprocess.SubprocessError, ValueError):

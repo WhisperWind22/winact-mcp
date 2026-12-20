@@ -52,11 +52,23 @@ class Entry:
     id: str
     point: tuple[int, int]
     footprint: Rectangle
+    bounds: Rectangle
     visual: str
 
     def cells(self) -> set[tuple[int, int]]:
         box = self.footprint
         return {(x, y) for y in range(box.top, box.top + box.height) for x in range(box.left, box.left + box.width)}
+
+    def target(self) -> dict[str, Any]:
+        return {"id": self.id, "x": self.point[0], "y": self.point[1]}
+
+
+@dataclass(frozen=True, slots=True)
+class CellProbe:
+    id: str
+    point: tuple[int, int]
+    bounds: Rectangle
+    visual: str
 
     def target(self) -> dict[str, Any]:
         return {"id": self.id, "x": self.point[0], "y": self.point[1]}
@@ -71,6 +83,7 @@ class Snapshot:
     entries: dict[str, Entry]
     empty: set[tuple[int, int]]
     unknown: list[dict[str, int]]
+    probes: dict[str, CellProbe]
     previous_id: str | None
     expires: float
     copies: dict[str, CopyEvidence] = field(default_factory=dict)
@@ -100,16 +113,27 @@ def _snapshot(frame_id: str, frame: Frame, grid: Rectangle, size: int, rows: int
         x, y, w, h = box["column"] - 1, box["row"] - 1, box["width"], box["height"]
         # Exclude the cell outline, but keep quantity overlays and the full item footprint.
         pixels = frame.pixels[ys[y]+1:ys[y+h]-1, xs[x]+1:xs[x+w]-1]
-        entry = Entry(box["id"], (point["x"], point["y"]), Rectangle(left=x, top=y, width=w, height=h), _digest(pixels))
+        bounds = Rectangle(left=xs[x], top=ys[y], width=xs[x+w]-xs[x], height=ys[y+h]-ys[y])
+        entry = Entry(box["id"], (point["x"], point["y"]), Rectangle(left=x, top=y, width=w, height=h),
+                      bounds, _digest(pixels))
         entries[entry.id] = entry
-    # Estimated occupied backpack tiles never become items or automatic copy points.
+    # Unknown cells are independent read targets, not item footprints. Even
+    # matching clipboard copies cannot establish their size or unique identity.
     occupied = {cell for entry in entries.values() for cell in entry.cells()}
-    unknown = [{"column": x+1, "row": y+1} for y, line in enumerate(data["occupancy"])
-               for x, cell in enumerate(line) if cell != "empty" and (x, y) not in occupied]
+    free = {(cell["column"]-1, cell["row"]-1) for cell in data["empty_cells"]}
+    unknown = []
+    probes = {}
+    for index, target in enumerate(layout["cell_centers"]):
+        y, x = divmod(index, size)
+        if (x, y) in free or (x, y) in occupied:
+            continue
+        unknown.append({"column": x+1, "row": y+1})
+        bounds = Rectangle(left=xs[x], top=ys[y], width=xs[x+1]-xs[x], height=ys[y+1]-ys[y])
+        key = target["id"]
+        probes[key] = CellProbe(key, (target["x"], target["y"]), bounds, _digest(bounds.crop(frame.pixels)))
     binding = (frame.window, frame.region, grid, size, len(ys) - 1, tab_guard, _digest(tab), empty, outline_rgb)
     return Snapshot(secrets.token_hex(16), frame_id, binding, tab_guard, entries,
-                    {(cell["column"]-1, cell["row"]-1) for cell in data["empty_cells"]},
-                    unknown, previous_id, time.monotonic() + _TTL)
+                    free, unknown, probes, previous_id, time.monotonic() + _TTL)
 
 
 def compare_snapshots(before: Snapshot | None, after: Snapshot) -> dict[str, Any]:
@@ -119,7 +143,7 @@ def compare_snapshots(before: Snapshot | None, after: Snapshot) -> dict[str, Any
     removed, added, moved, replaced, stacks, unchanged = [], [], [], [], [], []
     # Copy only changed or previously unread footprints. Visual equality can
     # reuse historical data but never establishes that hidden properties match.
-    inspection: dict[str, Entry] = {}
+    inspection: dict[str, Entry | CellProbe] = {}
     old_pending = dict(old)
     new_pending = dict(new)
     previous_copies = {**before.carried, **before.copies} if before else {}
@@ -205,19 +229,30 @@ def compare_snapshots(before: Snapshot | None, after: Snapshot) -> dict[str, Any
                 replaced.append(key)
         if key not in after.copies:
             inspection[key] = entry
-    evidence = {}
-    for key, entry in new.items():
+    for key, probe in after.probes.items():
+        if key in after.copies:
+            continue
+        prior_probe = before.probes.get(key) if before else None
+        if prior_probe is None or prior_probe.visual != probe.visual:
+            inspection[key] = probe
+        elif (prior := previous_copies.get(key)) is not None:
+            after.carried[key] = prior
+
+    evidence: dict[str, dict[str, Any]] = {}
+    cell_evidence: dict[str, dict[str, Any]] = {}
+    for key in (*after.carried, *after.copies):
         fresh = key in after.copies
-        copied = after.copies[key] if fresh else after.carried.get(key)
-        if copied is not None:
-            evidence[entry.id] = {"fresh": fresh, "fingerprint": copied.fingerprint,
-                                  "stack_size": copied.count, "stable_sha256": copied.stable_sha256}
+        copied = after.copies[key] if fresh else after.carried[key]
+        destination = evidence if key in new else cell_evidence
+        destination[key] = {"fresh": fresh, "fingerprint": copied.fingerprint,
+                            "stack_size": copied.count, "stable_sha256": copied.stable_sha256}
     return {"snapshot_id": after.id, "previous_id": after.previous_id,
             "added": len(added), "removed": len(removed), "moved": len(moved), "unchanged": len(unchanged),
             "unknown": len(after.unknown), "inspect_required": len(inspection), "changed_stacks": len(stacks),
             "added_ids": added, "removed_ids": removed, "moves": moved, "stack_changes": stacks,
             "changed_ids": replaced, "ambiguous_moves": ambiguous, "unknown_cells": after.unknown,
             "inspect_points": [entry.target() for entry in inspection.values()], "item_evidence": evidence,
+            **({"cell_evidence": cell_evidence} if cell_evidence else {}),
             "visual_equality_verifies_properties": False}
 
 
@@ -253,9 +288,12 @@ class InventoryDiff:
             raise FrameRefusal("inventory_inspection_mismatch")
         before = self._get(snapshot.previous_id) if snapshot.previous_id is not None else None
         # Match the action's verified coordinates and ID, not caller-supplied text.
+        # Never bind a later valid copy to a hash of the previous overlay.
+        targets: dict[str, Entry | CellProbe] = {**snapshot.entries, **snapshot.probes}
         copies = {row["id"]: _copy(row) for row in scan.rows if row.get("usable") and row.get("confirmation") in
-                  {"pid_matched", "tooltip_confirmed", "repeat_copy_confirmed"} and row["id"] in snapshot.entries
-                  and snapshot.entries[row["id"]].point == (row["x"], row["y"])}
+                  {"pid_matched", "tooltip_confirmed", "repeat_copy_confirmed"} and row["id"] in targets
+                  and targets[row["id"]].point == (row["x"], row["y"])
+                  and not any(targets[row["id"]].bounds.overlaps(card) for card in scan.initial_occlusions)}
         if not copies:
             raise FrameRefusal("no_verified_inventory_copies")
         snapshot.copies.update(copies)

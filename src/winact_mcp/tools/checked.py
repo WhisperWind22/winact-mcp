@@ -23,7 +23,7 @@ from winact_mcp.core.region_capture import NamedRegion, capture_regions
 from winact_mcp.core.scan import (
     ScanPoint, clear_hover, hover_layout, layout_digest, revalidate_hover, revalidate_series, scan_point, validate_scan,
 )
-from winact_mcp.core.scan_guard import ScanGuard
+from winact_mcp.core.scan_guard import ScanGuard, clear_initial_card
 from winact_mcp.core.sequence import (
     Actions, Button, Direction, Duration, Interval, Method, Position, Steps, Text, execute_sequence,
 )
@@ -443,6 +443,8 @@ class _Checked:
                 op = CheckedAction(self.context, self.target, frame, token, timeout, data)
                 active_guard: Rectangle | ScanGuard = guard
                 data["guard_mode"] = guard_mode
+                if retry_only and resume_id is None:
+                    raise FrameRefusal("resume_required")
                 if tool == "inspect_many":
                     from winact_mcp.extensions import poe2
 
@@ -451,9 +453,22 @@ class _Checked:
                     self._authorize("get_clipboard", token)
                     active_guard = ScanGuard(op, guard, guards, guard_mode=guard_mode,
                                              require_tooltip_match=require_tooltip_match)
-                    layout = layout_digest(frame, points, active_guard, allow_ownerless)
+                initial_occlusions: tuple[Rectangle, ...] = ()
+                if guard_mode == "strict" and resume_id is None:
+                    if any(inputs.registry(self.context).snapshot()["counts"].values()):
+                        raise FrameRefusal("held_input")
+                    tracker = active_guard if isinstance(active_guard, ScanGuard) else None
+                    initial_occlusions = clear_initial_card(op, tracker.explicit if tracker else (guard,),
+                                                            tuple(p.point for p in points), tracker)
+                    if initial_occlusions:
+                        data["initial_tooltip_cleared"] = True
+                        if isinstance(active_guard, ScanGuard):
+                            active_guard = ScanGuard(op, guard, guards, guard_mode=guard_mode,
+                                                     require_tooltip_match=require_tooltip_match)
+                if isinstance(active_guard, ScanGuard):
+                    layout = layout_digest(op.frame, points, active_guard, allow_ownerless)
                 else:
-                    layout = hover_layout(frame, points, guard, guard_mode, token)
+                    layout = hover_layout(op.frame, points, guard, guard_mode, token)
                 if resume_id is not None:
                     if tool == "hover_scan" and guard_mode != "strict":
                         raise FrameRefusal("strict_guard_required")
@@ -464,8 +479,6 @@ class _Checked:
                         revalidate_series(op, points, active_guard, allow_ownerless, layout)
                     else:
                         revalidate_hover(op, points, guard, guard_mode, layout)
-                elif retry_only:
-                    raise FrameRefusal("resume_required")
                 else:
                     state = Checkpoint(layout, start_index)
                 indices = state.page(len(points), retry_only, limit)
@@ -475,7 +488,8 @@ class _Checked:
                 if auto_lease and page:
                     if any(inputs.registry(self.context).snapshot()["counts"].values()):
                         raise FrameRefusal("held_input")
-                    self.target.validate(frame, (), (frame.screen(page[0].point),), frame.cursor, {})
+                    current = op.frame
+                    self.target.validate(current, (), (current.screen(page[0].point),), current.cursor, {})
                     activity = self.lease.begin_activity(token)
                     data.update(self.lease.pulse_activity(activity))
                 scan = self.scans.begin(frame_id, token, tool, len(points))
@@ -485,6 +499,7 @@ class _Checked:
                 scan.observations = state.observations
                 scan.strict = guard_mode == "strict"
                 scan.controls = active_guard.explicit if isinstance(active_guard, ScanGuard) else (guard,)
+                scan.initial_occlusions = initial_occlusions
 
             for index, point in enumerate(page):
                 # No thread-affine capture backend or held input crosses a worker boundary.

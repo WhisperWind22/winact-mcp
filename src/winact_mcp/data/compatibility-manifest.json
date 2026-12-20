@@ -17032,7 +17032,7 @@
               "properties": {
                 "thumb_sample": {
                   "$ref": "#/$defs/Rectangle",
-                  "description": "A uniform crop inside the thumb in the original frame; bound to this layout."
+                  "description": "A crop inside the original thumb with at least one solid vertical column."
                 },
                 "track": {
                   "$ref": "#/$defs/Rectangle",
@@ -17163,7 +17163,7 @@
                   "type": "integer"
                 },
                 "rows": {
-                  "description": "Visible row slots, ordered top to bottom; include the skill-name cell in each row.",
+                  "description": "Visible row slots, ordered top to bottom; include the skill-name cell in each row. Scrolling requires evenly spaced name crops.",
                   "items": {
                     "$ref": "#/$defs/SkillRow"
                   },
@@ -17191,6 +17191,18 @@
                 "title": {
                   "$ref": "#/$defs/Rectangle",
                   "description": "Frame-relative crop of the visible Skills panel heading."
+                },
+                "viewport": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Visible scrolling content, excluding fixed headers and clipped areas. If omitted, checked scrolling uses the calibrated row band and needs expected_skills to verify coverage."
                 }
               },
               "required": [
@@ -18116,7 +18128,7 @@
               "properties": {
                 "thumb_sample": {
                   "$ref": "#/$defs/Rectangle",
-                  "description": "A uniform crop inside the thumb in the original frame; bound to this layout."
+                  "description": "A crop inside the original thumb with at least one solid vertical column."
                 },
                 "track": {
                   "$ref": "#/$defs/Rectangle",
@@ -18247,7 +18259,7 @@
                   "type": "integer"
                 },
                 "rows": {
-                  "description": "Visible row slots, ordered top to bottom; include the skill-name cell in each row.",
+                  "description": "Visible row slots, ordered top to bottom; include the skill-name cell in each row. Scrolling requires evenly spaced name crops.",
                   "items": {
                     "$ref": "#/$defs/SkillRow"
                   },
@@ -18275,6 +18287,18 @@
                 "title": {
                   "$ref": "#/$defs/Rectangle",
                   "description": "Frame-relative crop of the visible Skills panel heading."
+                },
+                "viewport": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Visible scrolling content, excluding fixed headers and clipped areas. If omitted, checked scrolling uses the calibrated row band and needs expected_skills to verify coverage."
                 }
               },
               "required": [

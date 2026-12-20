@@ -176,7 +176,7 @@ def test_inventory_diff_preserves_duplicate_slots_and_copies_only_changed_or_unk
     assert new['unchanged'] == 2
     assert set(new['item_evidence']) == {'c1r1', 'c2r1'}
     assert not any(copy['fresh'] for copy in new['item_evidence'].values())
-    assert {point['id'] for point in new['inspect_points']} == {'c3r1', 'c7r1', 'c8r1'}
+    assert {point['id'] for point in new['inspect_points']} == {'c3r1', 'c7r1', 'c8r1', 'c9r1'}
     point = next(p for p in new['inspect_points'] if p['id'] == 'c3r1')
     with pytest.raises(FrameRefusal, match='inventory_inspection_mismatch'):
         state.attach(new['snapshot_id'], verified('different frame', [(point, 5)]))
@@ -188,3 +188,74 @@ def test_inventory_diff_preserves_duplicate_slots_and_copies_only_changed_or_unk
     changed[0, 0] = 220
     with pytest.raises(FrameRefusal, match='inventory_context_changed'):
         snapshot(state, 'other tab', replace(desktop, pixels=changed), first_id)
+
+
+def test_inventory_diff_reinspects_only_changed_nonempty_cells_without_outline():
+    state = InventoryDiff()
+
+    def capture(key, locations, previous=None):
+        desktop = grid(locations)
+        return state.capture(key, desktop, rect(0, 10, 120, 50), 12, 5, rect(110, 50, 10, 10), None,
+                             rect(0, 0, 20, 8), previous)
+
+    before = capture('before', {(5, 4): 90, (0, 0): 55})
+    assert before['inspect_required'] == before['unknown'] == 2
+    state.attach(before['snapshot_id'], verified('before', [(point, 2) for point in before['inspect_points']]))
+    same = capture('same', {(5, 4): 90, (0, 0): 55}, before['snapshot_id'])
+    assert same['inspect_points'] == []
+    assert not same['cell_evidence']['c6r5']['fresh']
+
+    moved = capture('after', {(6, 4): 90, (0, 0): 55}, same['snapshot_id'])
+    assert moved['moved'] == moved['removed'] == moved['added'] == 0
+    assert moved['inspect_points'] == [{'id': 'c7r5', 'x': 65, 'y': 55}]
+    point, = moved['inspect_points']
+    wrong_point = {**point, 'x': point['x'] + 10}
+    with pytest.raises(FrameRefusal, match='no_verified_inventory_copies'):
+        state.attach(moved['snapshot_id'], verified('after', [(wrong_point, 2)]))
+    updated = state.attach(moved['snapshot_id'], verified('after', [(point, 2)]))
+    assert updated['unknown'] == 2 and updated['item_evidence'] == {}
+    assert updated['cell_evidence']['c7r5']['fresh']
+    assert updated['inspect_points'] == []
+
+    returned = capture('returned', {(5, 4): 90, (0, 0): 55}, moved['snapshot_id'])
+    assert returned['inspect_points'] == [{'id': 'c6r5', 'x': 55, 'y': 55}]
+
+
+def test_inventory_diff_limits_copy_points_when_most_of_the_tab_is_unknown():
+    state = InventoryDiff()
+    tiles = np.full((130, 120, 3), 30, dtype=np.uint8)
+    tiles[:6, :10] = 90
+    tiles[120:, 90:] = 0  # Only three cells match the known-empty reference.
+    tiles[122:128, 52:58] = 170
+
+    def capture(key, pixels, previous=None):
+        return state.capture(key, frame(pixels), rect(0, 10, 120, 120), 12, None, rect(110, 120, 10, 10),
+                             None, rect(0, 0, 20, 8), previous)
+
+    initial = capture('first', tiles)
+    assert initial['unknown'] == 141
+    same = capture('same', tiles, initial['snapshot_id'])
+    assert same['inspect_points'] == []
+    moved_tiles = tiles.copy()
+    moved_tiles[122:128, 52:58] = 30
+    moved_tiles[122:128, 62:68] = 170
+    moved = capture('changed', moved_tiles, same['snapshot_id'])
+    assert moved['unknown'] == 141 and moved['moved'] == 0
+    assert moved['inspect_points'] == [
+        {'id': 'c6r12', 'x': 55, 'y': 125},
+        {'id': 'c7r12', 'x': 65, 'y': 125},
+    ]
+
+
+@pytest.mark.parametrize('outline', [OUTLINE, None])
+def test_inventory_diff_does_not_attach_a_copy_to_initially_occluded_pixels(outline):
+    state = InventoryDiff()
+    desktop = grid({(0, 0): 44, (1, 0): 55})
+    current = state.capture('before', desktop, rect(0, 10, 120, 50), 12, 5, rect(110, 50, 10, 10),
+                            outline, rect(0, 0, 20, 8), None)
+    scan = verified('before', [(point, 2) for point in current['inspect_points']])
+    # Card overlaps outside of the center patch of the first footprint.
+    scan.initial_occlusions = (rect(0, 10, 2, 4),)
+    attached = state.attach(current['snapshot_id'], scan)
+    assert set(attached['item_evidence' if outline else 'cell_evidence']) == {'c2r1'}
+    assert attached['inspect_points'] == [{'id': 'c1r1', 'x': 5, 'y': 15}]

@@ -20,6 +20,8 @@ _CHAR_LAYOUT = dict(title=_CHARACTER, fields={"active_weapon_set": _SET, "evasio
 def _reader(monkeypatch, labels):
     def read(_context, pixels, **kwargs):
         text = labels.get(int(pixels[0, 0, 0]))
+        if text and not kwargs.get("preserve_lines"):
+            text = " ".join(text.split())
         return OCRReading(text, text, .95 if text else .45, "confirmed" if text else "uncertain", "fixture")
 
     monkeypatch.setattr("winact_mcp.ocr.reading.read_crop", read)
@@ -87,6 +89,32 @@ def test_character_does_not_toggle_again_when_window_changes_during_swap(monkeyp
     run(desktop, scenario, "poe2")
 
 
+@pytest.mark.parametrize(("numeric", "generic", "value"), [
+    (("49%", 49, .95, "confirmed"), "50%", 49),
+    (("49%", None, .45, "uncertain"), "Уклонение: 50%", None),
+    (("49 ?", None, .45, "uncertain"), "50%", None),
+    (("Уклонение: 50%", None, .45, "uncertain"), "Уклонение: 50%", 50),
+])
+def test_character_percentage_requires_confirmed_number_or_labelled_field(monkeypatch, numeric, generic, value):
+    desktop = Wardrobe()
+
+    def read(_context, pixels, *, kind, **kwargs):
+        mark = int(pixels[0, 0, 0])
+        if mark == 22 and kind == "percent":
+            return OCRReading(*numeric, "fixture")
+        text = {20: "Персонаж", 21: "I", 22: generic}.get(mark)
+        return OCRReading(text, text, .95, "confirmed", "fixture")
+
+    monkeypatch.setattr("winact_mcp.ocr.reading.read_crop", read)
+
+    async def scenario(observe, call):
+        result, _ = await call("poe2_character_snapshot", **_args(desktop, await observe()), layout=_CHAR_LAYOUT)
+        assert result["status"] == "ok", result
+        assert result["data"]["weapon_sets"]["I"]["evasion_percent"] == value
+
+    run(desktop, scenario, "poe2")
+
+
 class SkillsDesktop(GestureDesktop):
     def __init__(self):
         super().__init__()
@@ -98,9 +126,11 @@ class SkillsDesktop(GestureDesktop):
 
     def draw_page(self):
         self.pixels[5, 1] = 31 + self.page
+        self.pixels[9:18, 4:7] = 0
         for i in range(5):
             self.pixels[9 + 2 * i, 4] = 50 + i + 2 * self.page
             self.pixels[9 + 2 * i, 5] = 70 if i + 2 * self.page != 7 else 71
+            self.pixels[9 + 2 * i, 6] = 72
 
     def wheel_step(self, direction, modifiers):
         self.events.append(direction)
@@ -110,7 +140,8 @@ class SkillsDesktop(GestureDesktop):
 
 def test_skills_one_request_covers_nine_instances_and_reports_inactive_skill(monkeypatch):
     desktop = SkillsDesktop()
-    labels = {40: "Skills", 70: "Enabled", 71: "Disabled", **{50 + i: f"Skill {i}" for i in range(9)}}
+    labels = {40: "Skills", 70: "Enabled", 71: "Disabled", 72: "Volley\nPierce",
+              **{50 + i: f"Skill {i}" for i in range(9)}}
     _reader(monkeypatch, labels)
 
     async def scenario(observe, call):
@@ -118,15 +149,106 @@ def test_skills_one_request_covers_nine_instances_and_reports_inactive_skill(mon
             "title": rect(6, 5, 1, 1), "scroll_target": rect(20, 16, 1, 1),
             "scroll_state": {"region": rect(1, 5, 1, 1), "samples": {
                 key: rect(2 + i, 5, 1, 1) for i, key in enumerate(("top", "middle", "bottom", "all"))}},
-            "rows": [{"fields": {"skill": rect(4, 9 + 2 * i, 1, 1), "enabled": rect(5, 9 + 2 * i, 1, 1)}}
-                     for i in range(5)], "expected_skills": 9,
+            "rows": [{"fields": {"skill": rect(4, 9 + 2 * i, 1, 1), "enabled": rect(5, 9 + 2 * i, 1, 1),
+                                  "supports": rect(6, 9 + 2 * i, 1, 1)}} for i in range(5)], "expected_skills": 9,
         })
         assert result["status"] == "ok", result
         data = result["data"]
         assert data["coverage_verified"] and data["nonworking"] == [7]
         assert [row["skill"] for row in data["skills"]] == [f"Skill {i}" for i in range(9)]
-        assert "supports" in data["skills"][0]["unconfirmed"]
+        assert data["skills"][0]["supports"] == ["Volley", "Pierce"]
+        assert "mana_cost" in data["skills"][0]["unconfirmed"]
         assert desktop.events == ["up", "down", "down"]
+
+    run(desktop, scenario, "poe2")
+
+
+class PixelScrollSkillsDesktop(GestureDesktop):
+    tool_profile = "poe2"
+    offsets = (0, 3, 9, 14, 18)
+
+    def __init__(self, case):
+        super().__init__()
+        self.pixels.fill(0)
+        self.pixels[4, 6] = 40
+        self.case = case
+        self.page = 0 if case in {"stationary", "ambiguous", "lost_panel"} else 1
+        self.draw_page()
+
+    def draw_page(self):
+        shift = 0 if self.case == "stationary" else self.offsets[self.page]
+        self.pixels[6:22, 4:7] = 0
+        for index in range(9):
+            y = 6 + index * 4 - shift
+            if 6 <= y and y + 2 <= 22:
+                # Two distinct instances render exactly the same name.
+                code = 52 if index == 3 or self.case == "ambiguous" else 50 + index
+                self.pixels[y, 4] = code
+                self.pixels[y + 1, 5] = 95
+                disabled = index == 7 or (self.case == "enabled_conflict" and index == 4 and self.page == 2)
+                self.pixels[y, 6] = 71 if disabled else 72 if index == 8 else 70
+        self.pixels[4:22, 28:30] = (10, 10, 10)
+        thumb = 4 + self.page * 3
+        self.pixels[thumb:thumb + 6, 28] = 30
+        self.pixels[thumb:thumb + 6, 29] = 31
+
+    def wheel_step(self, direction, modifiers):
+        self.events.append(direction)
+        self.page += 1 if direction == "down" else -1
+        self.draw_page()
+        if self.case == "lost_panel":
+            self.pixels[4, 6] = 0
+
+
+@pytest.mark.parametrize("case", [
+    "complete", "unreadable", "enabled_unknown", "enabled_conflict", "stationary", "ambiguous", "lost_panel",
+])
+def test_skill_pages_follow_pixel_displacement_not_slots_or_names(monkeypatch, case):
+    desktop = PixelScrollSkillsDesktop(case)
+    labels = {40: "Skills", 70: "Enabled", 71: "Disabled", **{50 + i: f"Skill {i}" for i in range(9)}}
+    if case == "unreadable":
+        del labels[56]
+    if case != "enabled_unknown":
+        labels[72] = "Enabled"
+    _reader(monkeypatch, labels)
+
+    async def scenario(observe, call):
+        blocked = case in {"stationary", "ambiguous", "lost_panel"}
+        phase = 6 if blocked else 7
+        result, _ = await call("poe2_skills_snapshot", **_args(desktop, await observe()), layout={
+            "title": rect(6, 4, 1, 1), "scroll_target": rect(20, 16, 1, 1),
+            "scroll_state": {"track": rect(28, 4, 2, 18), "thumb_sample": rect(28, 5 if blocked else 8, 2, 3)},
+            "rows": [{"fields": {"skill": rect(4, phase + 4 * i, 2, 2),
+                                  "enabled": rect(6, phase + 4 * i, 1, 1)}} for i in range(4)],
+            "expected_skills": 9,
+            **({"viewport": rect(4, 6, 3, 16)} if blocked else {}),
+        })
+        if case == "lost_panel":
+            assert result["error"] == "skills_panel_unverified", result
+            assert desktop.events == ["down"]
+            return
+        assert result["status"] == "ok", result
+        data = result["data"]
+        if blocked:
+            assert data["coverage_error"] == "skill_row_displacement_unverified"
+            assert not data["coverage_verified"] and data["nonworking"] is None
+            assert len(data["skills"]) == 4
+            assert desktop.events == ["down"]
+            return
+
+        names = [f"Skill {i}" for i in range(9)]
+        names[3] = names[2]
+        if case == "unreadable":
+            names[6] = None
+        assert [row["skill"] for row in data["skills"]] == names
+        assert data["reached_top"] and data["reached_bottom"]
+        assert data["confirmed_nonworking"] == [7]
+        assert data["nonworking"] == ([7] if case == "complete" else None)
+        if case == "enabled_conflict":
+            assert "enabled" in data["skills"][4]["ambiguous_fields"]
+        assert data["coverage_verified"] == (case != "unreadable")
+        assert data["coverage_error"] == ("skill_row_unreadable" if case == "unreadable" else None)
+        assert desktop.events == ["up", "down", "down", "down", "down"]
 
     run(desktop, scenario, "poe2")
 

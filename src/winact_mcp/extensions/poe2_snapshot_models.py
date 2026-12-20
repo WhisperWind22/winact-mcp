@@ -72,7 +72,7 @@ class SkillRow(Layout):
 
 class Scrollbar(Layout):
     track: Rectangle = Field(description="Vertical scrollbar track, excluding borders and arrows.")
-    thumb_sample: Rectangle = Field(description="A uniform crop inside the thumb in the original frame; bound to this layout.")
+    thumb_sample: Rectangle = Field(description="A crop inside the original thumb with at least one solid vertical column.")
 
 
 class SkillsLayout(Layout):
@@ -82,7 +82,13 @@ class SkillsLayout(Layout):
         description="Scrollbar track and thumb sample, or a calibrated visual indicator for top, middle, bottom or all."
     )
     rows: Annotated[list[SkillRow], Field(min_length=1, max_length=24)] = Field(
-        description="Visible row slots, ordered top to bottom; include the skill-name cell in each row."
+        description="Visible row slots, ordered top to bottom; include the skill-name cell in each row. "
+                    "Scrolling requires evenly spaced name crops."
+    )
+    viewport: Rectangle | None = Field(
+        default=None, description="Visible scrolling content, excluding fixed headers and clipped areas. "
+                                  "If omitted, checked scrolling uses the calibrated row band and needs expected_skills "
+                                  "to verify coverage."
     )
     expected_skills: Annotated[StrictInt, Field(ge=1, le=96)] | None = Field(
         default=None, description="Known installed count, if visible. A mismatch leaves coverage unconfirmed."

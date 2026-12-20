@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import replace
 from itertools import combinations
+import time
 from typing import Any, NoReturn
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.core.tooltip import _changed, _changed_lettering, find_tooltip
+from winact_mcp.core.tooltip import _changed, _changed_lettering, find_tooltip, visible_framed_tooltip
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 
 
@@ -286,6 +287,125 @@ def _card_present(original: Any, card: Any, current: Any) -> bool:
     return bool((remaining & lit).sum() > threshold)
 
 
+def _same_copy_ink(before: Any, after: Any) -> bool:
+    """Recognize a change in brightness, not a different title or line."""
+    import numpy as np
+
+    if min(before.shape[:2]) < 24:
+        return False
+    old = before[2:-2, 5:-5].max(axis=2)
+    new = after[2:-2, 5:-5].max(axis=2)
+    lit = old >= 90
+    if np.count_nonzero(lit) < 32:
+        return False
+    gain = float(np.median(new[lit] / old[lit]))
+    if not .8 <= gain <= 1.25:
+        return False
+    # Check every channel, including dim coloured glyphs. Luminance alone
+    # could classify a change in the modifier color as harmless lighting.
+    return bool(np.all(np.abs(before[2:-2, 5:-5] * gain - after[2:-2, 5:-5]) <= 16))
+
+
+def _capture_at(op: CheckedAction, cursor: Point) -> Any:
+    op.target.check(op.frame, cursor)
+    current = op.target.capture(op.frame.region)
+    op.target.check(op.frame, cursor)
+    if op.target.cursor() != cursor:
+        raise FrameRefusal("cursor_moved")
+    inputs.lease(op.context).check_expiry()
+    op.frame.check_age()
+    return current
+
+
+def clear_initial_card(op: CheckedAction, explicit: tuple[Rectangle, ...],
+                       points: tuple[Point, ...], tracker: ScanGuard | None = None) -> tuple[Rectangle, ...]:
+    """Park off a visible card before establishing a new scan's private baseline."""
+    import numpy as np
+
+    frame = op.frame
+    point = frame.cursor[0] - frame.region.left, frame.cursor[1] - frame.region.top
+    card = visible_framed_tooltip(frame.pixels, point)
+    if card is None:
+        return ()
+    controls = tracker.controls if tracker else explicit
+    tabs = tracker._tabs if tracker else ()
+    parking = tracker._parking if tracker else explicit
+    # An explicit guard or active-tab witness must be visible on both sides
+    # of the park. Pixels behind the initial card cannot authenticate one.
+    protected = (*explicit, *tabs)
+    safe = next((box for box in parking if not box.overlaps(card) and box.center != point), None)
+    if safe is None or any(box.overlaps(card) for box in protected):
+        raise FrameRefusal("tooltip_overlap")
+    patches = tuple(frame.patch(*p) for p in points)
+    checks = tuple(dict.fromkeys((safe, card, *controls, *patches)))
+    op.execute(safe.center, checks, hover=True,
+               pixel_match=_delivery_match(op, checks, controls, tabs, exact=True))
+    op.frame = replace(frame, cursor=frame.screen(safe.center))
+    inputs.sleep(op.context, .12)
+    old_card = card.crop(frame.pixels)
+    dark = np.broadcast_to(np.uint8(0), old_card.shape)
+    attempts = max(2, min(op.timeout // 50, 12))
+    def capture() -> Any:
+        pixels = _capture_at(op, op.frame.cursor)
+        for box in protected:
+            old, new = box.crop(frame.pixels), box.crop(pixels)
+            if not same_pixels(old, new):
+                op.data.update(_metrics(controls.index(box), old, new,
+                                        "active_tab_changed" if box in tabs else "control_changed"))
+                raise FrameRefusal("guard_changed")
+        return pixels
+
+    first = None
+    for attempt in range(attempts + 1):
+        clean = capture()
+        if _card_present(dark, old_card, card.crop(clean)):
+            first = None
+        else:
+            # Check two parked observations and prove the original panel
+            # against the now-visible backing, not merely a color change.
+            if first is not None and find_tooltip(clean, frame.pixels, frame.pixels, point) == card:
+                break
+            first = clean
+        if attempt == attempts:
+            raise FrameRefusal("tooltip_not_cleared")
+        inputs.sleep(op.context, .05)
+
+    revealed = replace(op.frame, pixels=clean)
+    anchors, _, clean_tabs, clean_grid = _anchors(revealed) if tracker else ([], [], (), None)
+    protected = (*protected, *clean_tabs)
+    if any(box.overlaps(card) for box in protected):
+        raise FrameRefusal("tooltip_overlap")
+    covers = [card]
+    # A visible initial card may have a directly associated slot tint or
+    # shortcut legend. Prove those independently; don't absorb later drift.
+    tint = _highlight(revealed, frame.pixels, frame.pixels, point, clean_grid)
+    keys = _shortcut_panel(revealed, frame.pixels, frame.pixels, point)
+    covers.extend(cover for cover in (tint, keys)
+                  if cover is not None and not any(cover.overlaps(box) for box in protected))
+    grid = tracker.grid if tracker else None
+    for box in dict.fromkeys((*protected, *controls, *anchors, *patches,
+                              *(region for region in (grid, clean_grid) if region is not None))):
+        parts: tuple[Rectangle, ...] = (box,)
+        if box not in protected:
+            for cover in covers:
+                parts = tuple(piece for part in parts for piece in _outside(part, cover))
+        for part in parts:
+            original = part.crop(frame.pixels)
+            for pixels in (first, clean):
+                current = part.crop(pixels)
+                if not same_pixels(current, original):
+                    op.data.update(_metrics(controls.index(box) if box in controls else len(controls),
+                                            original, current,
+                                            "active_tab_changed" if box in (*tabs, *clean_tabs)
+                                            else "grid_changed" if box in (grid, clean_grid)
+                                            else "item_patch_changed" if box in patches else "control_changed"))
+                    raise FrameRefusal("guard_changed")
+        if box in patches and not same_pixels(box.crop(first), box.crop(clean)):
+            raise FrameRefusal("scan_context_changed")
+    op.frame = revealed
+    return tuple(covers)
+
+
 class ScanGuard:
     def __init__(self, op: CheckedAction, primary: Rectangle, extra: list[Rectangle] | None = None, *,
                  guard_mode: GuardMode = "strict", require_tooltip_match: bool = True) -> None:
@@ -316,6 +436,7 @@ class ScanGuard:
         self._card: tuple[Rectangle, Any] | None = None
         self._highlight: Rectangle | None = None
         self._previous: Any = None
+        self._copy_settle_until = 0.0
         if self.guard_mode == "relaxed":
             self._warned: set[tuple[int, str]] = set()
 
@@ -355,15 +476,7 @@ class ScanGuard:
         return self._card
 
     def _capture(self, cursor: Point) -> Any:
-        op = self.op
-        op.target.check(op.frame, cursor)
-        current = op.target.capture(op.frame.region)
-        op.target.check(op.frame, cursor)
-        if op.target.cursor() != cursor:
-            raise FrameRefusal("cursor_moved")
-        inputs.lease(op.context).check_expiry()
-        op.frame.check_age()
-        return current
+        return _capture_at(self.op, cursor)
 
     def _refuse(self, box: Rectangle, current: Any, reason: str = "control_changed") -> NoReturn:
         index = self.controls.index(box) if box in self.controls else len(self.controls)
@@ -392,6 +505,8 @@ class ScanGuard:
         warn = self._warn if self.guard_mode == "relaxed" else None
         self.op.execute(point, regions, before_copy=before_copy,
                         pixel_match=_delivery_match(self.op, regions, self.controls, self._tabs, warn=warn))
+        if self.guard_mode == "strict":
+            self._copy_settle_until = time.monotonic() + .25
 
     def _mask(self, box: Rectangle, first: Any, second: Any, point: Point) -> None:
         frame = self.op.frame
@@ -447,6 +562,40 @@ class ScanGuard:
         if self.guard_mode == "relaxed":
             self._warn_changes(current, point)
             return current
+        if self._card is not None and time.monotonic() < self._copy_settle_until:
+            bounds, original = self._card
+            first = bounds.crop(current)
+            if not _same_card(original, first):
+                self._copy_settle_until = 0.0
+                # Key release can redraw the same card. Observe only, once
+                # per delivered chord, without expanding its exclusion mask.
+                changed = self._changed_control(current)
+                if changed is not None:
+                    self._refuse(changed, current)
+                patch = self.op.frame.patch(*point)
+                hovered = patch.crop(self._previous)
+                if not same_pixels(patch.crop(current), hovered):
+                    self._refuse(patch, current, "item_patch_changed")
+                if not _same_copy_ink(original, first):
+                    self._refuse(bounds, current, "tooltip_changed")
+                for _ in range(3):
+                    inputs.sleep(self.op.context, .05)
+                    latest = self._capture(cursor)
+                    changed = self._changed_control(latest)
+                    if changed is not None:
+                        self._refuse(changed, latest)
+                    if not same_pixels(patch.crop(latest), hovered):
+                        self._refuse(patch, latest, "item_patch_changed")
+                    settled = bounds.crop(latest)
+                    if not (_same_card(original, settled) or _same_copy_ink(original, settled)):
+                        self._refuse(bounds, latest, "tooltip_changed")
+                    if _same_card(first, settled):
+                        self._card = bounds, settled
+                        current = latest
+                        break
+                    first = settled
+                else:
+                    self._refuse(bounds, latest, "tooltip_changed")
         changed = self._changed_control(current)
         if changed is not None:
             # Tint and tooltip can settle at different times. Never replace

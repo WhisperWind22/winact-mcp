@@ -69,6 +69,7 @@ class Scan:
     operation_id: str = field(default_factory=lambda: secrets.token_hex(16))
     strict: bool = False
     controls: tuple[Rectangle, ...] = ()
+    initial_occlusions: tuple[Rectangle, ...] = ()
 
     def progress(self) -> dict[str, Any]:
         index = self.start_index + len(self.rows)
