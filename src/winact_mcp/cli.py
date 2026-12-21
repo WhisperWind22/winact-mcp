@@ -10,7 +10,7 @@ import argparse
 from contextlib import nullcontext
 import logging
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Never
 
 if TYPE_CHECKING:
     from .runtime import RuntimeConfig
@@ -31,8 +31,18 @@ def _extension_help() -> str:
     return " ".join(parts)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        # argparse interpolates untrusted values into unknown-argument, type,
+        # and choice errors. This launcher has no MCP tool parameters.
+        self.usage_error("invalid arguments; see --help")
+
+    def usage_error(self, message: str) -> Never:
+        super().error(message)
+
+
+def build_parser() -> _ArgumentParser:
+    parser = _ArgumentParser(
         prog="winact-mcp",
         description="Local Windows GUI automation server for MCP.",
     )
@@ -121,25 +131,25 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(arguments)
     if args.json and not (args.doctor or args.check_connection):
-        parser.error("--json requires --doctor or --check-connection")
+        parser.usage_error("--json requires --doctor or --check-connection")
     if args.doctor:
         if any(value is not None for value in (args.transport, args.tool_profile, args.host,
                                                 args.port, args.sse_port)) or args.extension:
-            parser.error("--doctor accepts only --config and --json")
+            parser.usage_error("--doctor accepts only --config and --json")
         from .doctor import run_doctor
 
         return run_doctor(config_path=args.config, json_output=args.json)
     if args.serve_dual and args.transport == "stdio":
-        parser.error("--serve-dual serves only HTTP and SSE")
+        parser.usage_error("--serve-dual serves only HTTP and SSE")
     if args.check_connection:
         if any(value is not None for value in (
             args.config, args.transport, args.tool_profile, args.sse_port
         )) or args.extension:
-            parser.error("--check-connection accepts only --host, --port and --json")
+            parser.usage_error("--check-connection accepts only --host, --port and --json")
         if args.host not in (None, "127.0.0.1", "::1"):
-            parser.error("--check-connection requires a literal 127.0.0.1 or ::1 address")
+            parser.usage_error("--check-connection requires a literal 127.0.0.1 or ::1 address")
         if args.port is not None and not 1 <= args.port <= 65535:
-            parser.error("--check-connection requires a port from 1 to 65535")
+            parser.usage_error("--check-connection requires a port from 1 to 65535")
         if not _networking_allowed():
             return 2
         from .connection import run_connection_check
@@ -185,8 +195,13 @@ def _serve(args: argparse.Namespace) -> int:
 
     try:
         extensions = normalize_extension_names(args.extension, tool_profile=args.tool_profile)
+    except ValueError:
+        print("winact-mcp: unknown extension; see --help", file=sys.stderr)
+        return 2
+    try:
         validate_extension_mode(extensions, transport=args.transport, tool_profile=args.tool_profile)
     except ValueError as exc:
+        # The resolved extension and transport come from fixed catalogs.
         print(f"winact-mcp: {exc}", file=sys.stderr)
         return 2
     try:
@@ -195,14 +210,16 @@ def _serve(args: argparse.Namespace) -> int:
             sse_port=args.sse_port if args.serve_dual else args.port,
             default_sse_port=8766 if args.serve_dual else None,
         )
-    except ValueError as exc:
-        print(f"winact-mcp: invalid runtime config: {exc}", file=sys.stderr)
+    except ValueError:
+        print("winact-mcp: invalid runtime config; see --doctor", file=sys.stderr)
         return 2
+    from .diagnostics.log_policy import private_transport_logs
+
     try:
         # Even with input disabled, a controller can still manipulate windows.
         read_only = args.tool_profile in {"observe", "diagnostics"}
         ownership = nullcontext() if read_only else acquire_desktop_owner()
-        with ownership:
+        with ownership, private_transport_logs():
             return _serve_runtime(args, config, extensions)
     except DesktopOwnerError as exc:
         print(f"winact-mcp: {exc}", file=sys.stderr)
@@ -217,8 +234,8 @@ def _serve_runtime(args: argparse.Namespace, config: RuntimeConfig, extensions: 
 
     try:
         context = build_tool_context(config)
-    except ValueError as exc:
-        print(f"winact-mcp: invalid runtime config: {exc}", file=sys.stderr)
+    except ValueError:
+        print("winact-mcp: invalid runtime config; see --doctor", file=sys.stderr)
         return 2
     try:
         if args.serve_dual:
@@ -231,7 +248,7 @@ def _serve_runtime(args: argparse.Namespace, config: RuntimeConfig, extensions: 
                     tool_profile=args.tool_profile,
                 ))
             except (ValueError, OSError, RuntimeError) as exc:
-                logging.getLogger(__name__).exception("Dual desktop startup failed")
+                logging.getLogger(__name__).error("Dual desktop startup failed (%s)", type(exc).__name__)
                 print(f"winact-mcp: dual transport startup failed ({type(exc).__name__})", file=sys.stderr)
                 return 2
             return 0

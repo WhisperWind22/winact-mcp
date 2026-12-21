@@ -45,12 +45,37 @@ _GEM_DETAIL = re.compile(
     re.IGNORECASE,
 )
 _REQUIREMENTS = {"requires", "requirements", "требуется", "требования"}
+_CUT_GEM_CLASSES = {
+    "skill gems", "support gems", "spirit gems", "камни умений", "камни поддержки", "камни духа",
+}
+_GEM_LEVELS = {"level", "уровень", "ур.", "ур"}
+_GEM_VALUE_FIELDS = {
+    "cost", "resource cost", "mana cost", "spirit reservation", "reservation", "cost multiplier",
+    "attack speed", "attack damage", "cast time", "cooldown time", "sockets",
+    "расход ресурсов", "удержано ресурсов", "скорость атаки", "урон от атаки",
+    "добавленное время атаки", "лимит кристаллов льда", "вызывает взрывов", "перезарядка",
+    "лимит колоколов", "гнезда", "гнёзда",
+}
+_WEAPONS = {
+    "any martial weapon", "quarterstaff", "bow", "crossbow", "spear", "mace", "flail", "axe", "sword",
+    "dagger", "wand", "staff", "sceptre", "unarmed", "shield",
+    "любое боевое оружие", "боевой посох", "лук", "арбалет", "копьё", "копье", "булава", "цеп", "топор",
+    "меч", "кинжал", "жезл", "посох", "скипетр", "без оружия", "щит",
+}
 _ATTRIBUTES = {
     "level": "level", "уровень": "level", "ур": "level",
     "strength": "strength", "str": "strength", "сила": "strength", "сил": "strength",
     "dexterity": "dexterity", "dex": "dexterity", "ловкость": "dexterity", "ловк": "dexterity",
     "intelligence": "intelligence", "int": "intelligence", "интеллект": "intelligence", "инт": "intelligence",
 }
+
+
+class ItemFormatError(ValueError):
+    """Stable failure reason safe to report without including clipboard data."""
+
+    def __init__(self, reason: str = "ambiguous_structure") -> None:
+        super().__init__(_INVALID)
+        self.reason = reason
 
 
 def matches_process(name: str) -> bool:
@@ -65,10 +90,10 @@ def _field(line: str) -> tuple[str, str]:
 
 def _number(value: str, maximum: int = 100) -> int:
     if not re.fullmatch(r"[0-9]{1,4}", value):
-        raise ValueError(_INVALID)
+        raise ItemFormatError()
     number = int(value)
     if not 1 <= number <= maximum:
-        raise ValueError(_INVALID)
+        raise ItemFormatError()
     return number
 
 
@@ -80,13 +105,13 @@ def _add_requirement(requirements: dict[str, int], token: str) -> None:
     else:
         words = clean.split()
         if len(words) != 2:
-            raise ValueError(_INVALID)
+            raise ItemFormatError()
         label, amount = words
         if label.isdecimal():
             label, amount = amount, label
     key = _ATTRIBUTES.get(label.removesuffix("."))
     if key is None or key in requirements:
-        raise ValueError(_INVALID)
+        raise ItemFormatError()
     requirements[key] = _number(amount, 100 if key == "level" else 9999)
 
 
@@ -97,68 +122,93 @@ def _header(lines: list[str], standard_only: bool) -> tuple[str | None, str | No
     label, value = _field(lines[index])
     if label in _CLASS_LABELS:
         if not value or ":" in value:
-            raise ValueError(_INVALID)
+            raise ItemFormatError()
         item_class = value
         index += 1
     if index < len(lines):
         rarity_label, value = _field(lines[index])
         if rarity_label in _RARITIES:
             if item_class and (rarity_label == "редкость") != label.startswith("класс"):
-                raise ValueError(_INVALID)
+                raise ItemFormatError()
             if value.casefold() not in _RARITIES[rarity_label]:
-                raise ValueError(_INVALID)
+                raise ItemFormatError("unsupported_format" if value else "ambiguous_structure")
             rarity = value
             index += 1
     if index >= len(lines):
-        raise ValueError(_INVALID)
+        raise ItemFormatError()
     name = lines[index].strip()
     gem = None if standard_only else _UNCUT.fullmatch(name)
     if gem:
         # Some copies put the gem level in the title, others on its own line.
         evidence = bool(gem["level"]) or any(_GEM_DETAIL.fullmatch(line.strip()) for line in lines[index + 1:])
         return item_class, rarity, [name], index + 1, evidence
+    if index == 0:
+        raise ItemFormatError("unsupported_format")
     if index != 2 or len(lines) < 5:
-        raise ValueError(_INVALID)
+        raise ItemFormatError()
     divider = 3 if lines[3].strip() == _DIVIDER else 4
     names = [line.strip() for line in lines[2:divider]]
     if lines[divider].strip() != _DIVIDER or any(
         not name or ":" in name or name == _DIVIDER for name in names
     ):
-        raise ValueError(_INVALID)
+        raise ItemFormatError()
     return item_class, rarity, names, divider + 1, False
 
 
 def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
     """Parse one bounded English or Russian item copy without guessing missing levels."""
-    if not isinstance(text, str) or not 0 < len(text) <= _MAX_CHARS:
-        raise ValueError(_INVALID)
+    if not isinstance(text, str) or not text:
+        raise ItemFormatError("unsupported_format")
+    if len(text) > _MAX_CHARS:
+        raise ItemFormatError("text_limit_exceeded")
     if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text):
-        raise ValueError(_INVALID)
+        raise ItemFormatError("malformed_text")
     lines = text.removeprefix("\ufeff").strip().splitlines()
-    if not lines or len(lines) > _MAX_LINES or any(len(line) > _MAX_LINE_CHARS for line in lines):
-        raise ValueError(_INVALID)
+    if not lines:
+        raise ItemFormatError("unsupported_format")
+    if len(lines) > _MAX_LINES or any(len(line) > _MAX_LINE_CHARS for line in lines):
+        raise ItemFormatError("text_limit_exceeded")
     item_class, rarity, names, body, has_stat = _header(lines, standard_only)
+    cut_gem = ((item_class or "").casefold() in _CUT_GEM_CLASSES
+               and (rarity or "").casefold() in {"gem", "камень"} and _UNCUT.fullmatch(names[0]) is None)
+    if cut_gem and (len(names) != 1 or lines[-1].strip() == _DIVIDER):
+        raise ItemFormatError()
     requirements: dict[str, int] = {}
     properties: list[str] = []
-    item_level = None
+    item_level = gem_level = None
+    weapon_seen = False
     multiline = False
     for raw in lines[body:]:
         line = raw.strip()
         if not line or line == _DIVIDER:
             if multiline and not requirements:
-                raise ValueError(_INVALID)
+                raise ItemFormatError()
             multiline = False
             continue
         label, value = _field(line)
         if label in _CLASS_LABELS or label in _RARITIES:
-            raise ValueError(_INVALID)
-        if label in {"item level", "уровень предмета"}:
+            raise ItemFormatError()
+        if cut_gem and label in _GEM_VALUE_FIELDS and not value:
+            raise ItemFormatError()
+        if cut_gem and label in _GEM_LEVELS:
+            if gem_level is not None or multiline:
+                raise ItemFormatError()
+            gem_level = _number(value)
+            properties.append(line)
+        elif label in {"item level", "уровень предмета"}:
             if item_level is not None:
-                raise ValueError(_INVALID)
+                raise ItemFormatError()
             item_level = _number(value)
         elif label in _REQUIREMENTS:
+            # Cut gems can list character stats and weapon eligibility on separate lines.
+            if cut_gem and not multiline and value.casefold() in _WEAPONS:
+                if weapon_seen:
+                    raise ItemFormatError()
+                weapon_seen = True
+                properties.append(line)
+                continue
             if requirements or multiline or ":" not in line:
-                raise ValueError(_INVALID)
+                raise ItemFormatError()
             multiline = not value
             if value:
                 for token in value.split(","):
@@ -168,13 +218,14 @@ def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
         elif multiline:
             _add_requirement(requirements, line)
         else:
-            # A standalone Level: is a gem property, not a character requirement.
             properties.append(line)
             if not has_stat and label and value and any(char.isdecimal() for char in value):
                 has_stat = True
-    if (multiline and not requirements) or not (item_level or requirements or has_stat):
-        raise ValueError(_INVALID)
-    return {
+    if (multiline and not requirements) or (cut_gem and gem_level is None) or not (
+        gem_level or item_level or requirements or has_stat
+    ):
+        raise ItemFormatError()
+    item = {
         "name": names[0],
         "base_type": names[1] if len(names) == 2 else None,
         "item_class": item_class,
@@ -184,6 +235,9 @@ def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
         "requirements": requirements,
         "properties": properties,
     }
+    if gem_level is not None:
+        item["gem_level"] = gem_level
+    return item
 
 
 # Match only the current count. Capacity, costs, modifiers and even the rest of

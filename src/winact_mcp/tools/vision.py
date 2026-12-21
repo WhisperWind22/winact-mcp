@@ -145,9 +145,11 @@ def wait_for_state(context: ToolContext, hwnd: Hwnd,
             require_read(context, tool)
             _lease_check(lease, control_lease_token)
             target = _target(context)
-            origin = target.observe(hwnd, condition.region)
+            probe = StateProbe(condition)
+            samples = probe.points_in(condition.region)
+            origin = target.observe(hwnd, condition.region, sample_points=samples)
             box = Rectangle(left=0, top=0, width=origin.region.width, height=origin.region.height)
-            points = region_points(origin, box)
+            points = region_points(origin, box, sample_points=samples)
             first = True
 
             def check() -> None:
@@ -160,9 +162,9 @@ def wait_for_state(context: ToolContext, hwnd: Hwnd,
                 if first:
                     first = False
                     return origin.pixels
-                return sample_region(target, origin, box)
+                return sample_region(target, origin, box, sample_points=samples)
 
-            result = poll_state(context, StateProbe(condition), sample, check, timeout_ms=timeout_ms, poll_ms=poll_ms)
+            result = poll_state(context, probe, sample, check, timeout_ms=timeout_ms, poll_ms=poll_ms)
             data = {**result.as_dict(), 'input_sent': False}
             return ToolResultEnvelope(tool=tool, status='ok' if result.matched else 'error',
                                       error=None if result.matched else 'state_timeout', text=_json(data), data=data)

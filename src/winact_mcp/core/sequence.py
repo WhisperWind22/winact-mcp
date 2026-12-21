@@ -15,7 +15,7 @@ from winact_mcp.core.effect import EffectSpace, EffectWatch, scope
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.vision import bounds, region_points, require_read, sample_region
 from winact_mcp.core.vision_state import (
-    Condition, NumberCondition, PollInterval, StateProbe, TextCondition, poll_state, validate_static,
+    Condition, NumberCondition, PollInterval, StateProbe, TextCondition, VisibleCondition, poll_state, validate_static,
 )
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
@@ -42,12 +42,41 @@ class Position(_Model):
         return self.x, self.y
 
 
+class ExpectedTransition(_Model):
+    """Check fresh destination pixels after a title or foreground change; never reuse the source frame."""
+
+    hwnd: Annotated[StrictInt, Field(gt=0, description='Expected foreground window handle after input.')]
+    pid: Annotated[StrictInt, Field(gt=0, description='Expected foreground process ID after input.')]
+    condition: VisibleCondition = Field(description='Expected pixel signature in destination window coordinates.')
+
+    def verify(self, op: CheckedAction) -> None:
+        change = op.data.get('target_transition', {})
+        if op.data['input_sent'] is not True:
+            op.data['transition_verification'] = {'status': 'unknown', 'reason': 'input_not_confirmed'}
+            return
+        if not (change.get('hwnd_changed') or change.get('title_changed')):
+            op.data['transition_verification'] = {'status': 'unknown', 'reason': 'transition_not_observed'}
+            return
+        probe = StateProbe(self.condition)
+        try:
+            op.verify_transition(hwnd=self.hwnd, pid=self.pid, region=self.condition.region,
+                                 points=probe.points_in(self.condition.region),
+                                 matches=lambda pixels: probe.evaluate(op.context, pixels, time.monotonic()) is True)
+        except Exception:
+            # A capture/backend error cannot replace the original input refusal.
+            op.data['transition_verification'] = {'status': 'unknown', 'reason': 'observation_unavailable'}
+
+
 class _Verified(_Model):
     effect: Rectangle | None = None
     effect_space: EffectSpace = 'frame'
     timeout_ms: Duration | None = None
     when: Condition | None = Field(default=None, description='Require this immediate visual state before sending input.')
     verify_state: Condition | None = Field(default=None, description='Wait for this visual state after one delivery.')
+    verify_transition: ExpectedTransition | None = Field(
+        default=None, description='After a title or foreground change, verify the explicit destination. '
+                                  'Stops the sequence and never authorizes more input.',
+    )
     skip_if_satisfied: StrictBool = Field(
         default=False, description='Skip input if the requested postcondition already matches. '
                                    'Requires when and a static verify_state.',
@@ -114,7 +143,7 @@ Actions = Annotated[list[Action], Field(min_length=1, max_length=12)]
 def _validate(op: CheckedAction, actions: list[Action], require_effect: bool, mode: GuardMode) -> None:
     # Reject bad later coordinates or keys before a first, possibly irreversible click.
     total_ms = 0
-    for step in actions:
+    for index, step in enumerate(actions):
         conditions: tuple[Condition | None, ...] = ()
         if isinstance(step, CheckState):
             conditions = (step.condition,)
@@ -126,17 +155,27 @@ def _validate(op: CheckedAction, actions: list[Action], require_effect: bool, mo
             if step.when is not None or step.verify_state is not None:
                 if mode != 'strict':
                     raise FrameRefusal('state_requires_strict_guard')
+            if step.verify_transition is not None:
+                if mode == 'off':
+                    raise FrameRefusal('transition_requires_guard')
+                if step.verify_state is not None:
+                    raise FrameRefusal('conflicting_postconditions')
             if step.skip_if_satisfied:
                 if step.when is None or step.verify_state is None:
                     raise FrameRefusal('skip_requires_pre_and_postconditions')
                 validate_static(step.verify_state)
-            if step.effect and step.verify_state:
-                raise FrameRefusal('conflicting_postconditions')
             if step.effect:
-                scope(op, step.effect, step.effect_space)
-            elif step.effect_space != 'frame' or (step.verify_state is None and (
-                require_effect or step.timeout_ms is not None
-            )):
+                try:
+                    scope(op, step.effect, step.effect_space)
+                except FrameRefusal as exc:
+                    if str(exc) in {'outside_window', 'outside_frame'}:
+                        op.data['field'] = f'actions[{index}].effect_space'
+                    raise
+            elif step.effect_space != 'frame':
+                op.data['field'] = f'actions[{index}].effect_space'
+                raise FrameRefusal('effect_required')
+            elif step.verify_state is None and (step.timeout_ms is not None or
+                                                require_effect and step.verify_transition is None):
                 raise FrameRefusal('effect_required')
             if step.effect is not None or step.verify_state is not None:
                 total_ms += op.timeout if step.timeout_ms is None else step.timeout_ms
@@ -172,20 +211,75 @@ def _state_check(op: CheckedAction, cursor: Point) -> None:
     inputs.lease(op.context).check_expiry()
 
 
-def _wait_state(op: CheckedAction, probe: StateProbe, cursor: Point, timeout: int, poll: int = 75) -> None:
-    state = poll_state(op.context, probe,
-                       lambda: sample_region(op.target, op.frame, probe.condition.region, cursor=cursor),
-                       lambda: _state_check(op, cursor), timeout_ms=timeout, poll_ms=poll)
-    op.data['state'] = state.as_dict()
+def _wait_state(op: CheckedAction, probe: StateProbe, cursor: Point, timeout: int, poll: int = 75,
+                *, before_sample: Callable[[], None] | None = None) -> None:
+    region = probe.condition.region
+    points = probe.points_in(region)
+
+    def sample() -> Any:
+        if before_sample is not None:
+            before_sample()
+        return sample_region(op.target, op.frame, region, cursor=cursor, sample_points=points)
+
+    op.data['task_result'] = 'unknown'
+    state = poll_state(op.context, probe, sample, lambda: _state_check(op, cursor), timeout_ms=timeout, poll_ms=poll)
+    evidence = state.as_dict()
+    result = 'verified' if state.matched else 'mismatch' if state.last == 'mismatch' else 'unknown'
+    # The last sample can match after the deadline; that is not a confirmation.
+    task_evidence = ({**evidence, 'state': 'unknown', 'reason': 'deadline_exceeded'}
+                     if not state.matched and state.last == 'confirmed' else evidence)
+    op.data.update(state=evidence, task_evidence=task_evidence, task_result=result)
     if not state.matched:
         raise FrameRefusal('state_timeout' if timeout else 'state_not_confirmed')
-    op.data.update(effect_verified=True, last_confirmed_step='state_confirmed')
+    op.data['last_confirmed_step'] = 'state_confirmed'
+
+
+def _verify_both(op: CheckedAction, watch: EffectWatch, post: StateProbe, cursor: Point) -> None:
+    # Observe both under one time budget. A missing visual effect must not
+    # swallow the time available to observe the requested state.
+    deadline = time.monotonic() + op.timeout / 1000
+
+    def sample_effect() -> None:
+        if not op.data['effect_verified']:
+            try:
+                watch.verify(cursor)
+            except FrameRefusal as exc:
+                if str(exc) != 'verification_failed':
+                    raise
+            finally:
+                op.last = watch.op.last
+
+    watch.op.timeout = 0
+    _wait_state(op, post, cursor, op.timeout, before_sample=sample_effect)
+    if op.data['effect_verified']:
+        return
+
+    # The earlier state may no longer hold when a delayed effect arrives.
+    # It cannot authorize the next input until measured again after that effect.
+    op.data['task_result'] = 'unknown'
+    op.data.pop('state')
+    op.data.pop('task_evidence')
+    op.data['last_confirmed_step'] = 'input_sent'
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0:
+        raise FrameRefusal('verification_failed')
+    watch.op.timeout = remaining
+    try:
+        watch.verify(cursor)
+    finally:
+        op.last = watch.op.last
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0:
+        op.data['task_evidence'] = {'state': 'unknown', 'reason': 'deadline_exceeded'}
+        raise FrameRefusal('state_timeout')
+    _wait_state(op, post, cursor, remaining)
 
 
 def _prepare_state(op: CheckedAction, step: _Verified, guard: Rectangle | None
                    ) -> tuple[Callable[[Point], None] | None, StateProbe | None]:
     """Take only private evidence; never authorize from an unconfirmed reading."""
     when, verify = step.when, step.verify_state
+    pre = StateProbe(when) if when is not None else None
     post = StateProbe(verify) if verify is not None else None
     current = op.frame
     if guard and when is not None:
@@ -193,7 +287,8 @@ def _prepare_state(op: CheckedAction, step: _Verified, guard: Rectangle | None
     if step.skip_if_satisfied:
         assert post is not None
         region = post.condition.region
-        crop = sample_region(op.target, op.frame, region, cursor=op.frame.cursor)
+        crop = sample_region(op.target, op.frame, region, cursor=op.frame.cursor,
+                             sample_points=post.points_in(region))
         matched = post.evaluate(op.context, crop, time.monotonic())
         _state_check(op, op.frame.cursor)
         if matched is None:
@@ -202,7 +297,8 @@ def _prepare_state(op: CheckedAction, step: _Verified, guard: Rectangle | None
             # Recheck the postcondition and independent panel anchor from the
             # same capture before reporting a no-input success.
             area = bounds([region, guard]) if guard else region
-            pixels = sample_region(op.target, current, area, cursor=current.cursor)
+            pixels = sample_region(op.target, current, area, cursor=current.cursor,
+                                   sample_points=post.points_in(area))
             if guard and not same_pixels(
                 guard.crop(current.pixels),
                 pixels[guard.top-area.top:guard.top+guard.height-area.top,
@@ -214,17 +310,19 @@ def _prepare_state(op: CheckedAction, step: _Verified, guard: Rectangle | None
             if not same_pixels(crop, cells):
                 raise FrameRefusal('state_changed')
             _state_check(op, current.cursor)
-            op.data.update(status='skipped', effect_verified=True, last_confirmed_step='already_satisfied')
+            op.data.update(status='skipped', task_result='verified', last_confirmed_step='already_satisfied',
+                           task_evidence={'state': 'confirmed', 'matched': True, 'source': 'before_input'})
             return None, post
-    if when is not None:
+    if pre is not None:
         # A preceding step may have opened a different panel. Adopt its
         # coordinate patches only after verifying the fresh precondition.
         full = Rectangle(left=0, top=0, width=current.region.width, height=current.region.height)
-        pixels = sample_region(op.target, current, full, cursor=current.cursor)
+        pixels = sample_region(op.target, current, full, cursor=current.cursor,
+                               sample_points=pre.points_in(full))
         if guard and not same_pixels(guard.crop(current.pixels), guard.crop(pixels)):
             raise FrameRefusal('guard_changed')
-        reference = when.region.crop(pixels)
-        if StateProbe(when).evaluate(op.context, reference, time.monotonic()) is not True:
+        reference = pre.condition.region.crop(pixels)
+        if pre.evaluate(op.context, reference, time.monotonic()) is not True:
             raise FrameRefusal('precondition_not_confirmed')
         _state_check(op, current.cursor)
         op.frame = replace(current, pixels=pixels)
@@ -237,8 +335,10 @@ def _prepare_state(op: CheckedAction, step: _Verified, guard: Rectangle | None
             post.evaluate(op.context, crop, time.monotonic())
             if post.baseline is None:
                 raise FrameRefusal('baseline_not_confirmed')
-        if when is not None:
-            op.target.validate(op.frame, (when.region,), region_points(op.frame, when.region), cursor, {})
+        if pre is not None:
+            region = pre.condition.region
+            points = region_points(op.frame, region, sample_points=pre.points_in(region))
+            op.target.validate(op.frame, (region,), points, cursor, {})
         if guard and when is not None:
             op.target.validate(current, (guard,), (), cursor, {})
         _state_check(op, cursor)
@@ -265,7 +365,10 @@ def _perform(op: CheckedAction, step: Action, guard: Rectangle | None, mode: Gua
     elif isinstance(step, Drag):
         cursor = op.frame.screen(step.start.point)
     if isinstance(step, _Verified) and step.effect:
-        watch = EffectWatch(op, step.effect, step.effect_space)
+        # A dual check samples the visual effect without waiting during each
+        # state probe. Keep its temporary timeout off the gesture's action.
+        effect_op = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, op.data) if post else op
+        watch = EffectWatch(effect_op, step.effect, step.effect_space)
     if prepare is not None or watch is not None:
         start = cursor
 
@@ -296,35 +399,53 @@ def _perform(op: CheckedAction, step: Action, guard: Rectangle | None, mode: Gua
             op.target.validate(op.frame, (), (), cursor, {})
             inputs.lease(op.context).check_expiry()
             remaining -= delay
-    if watch:
+    if watch is not None and post is not None:
+        _verify_both(op, watch, post, cursor)
+    elif watch is not None:
         watch.verify(cursor)
-    if post is not None:
+    elif post is not None:
         _wait_state(op, post, cursor, op.timeout)
     return cursor
 
 
-def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle | None,
-                     mode: GuardMode, stop_on_error: bool, require_effect: bool) -> None:
-    if guard:
-        guard.crop(op.frame.pixels)
-    _validate(op, actions, require_effect, mode)
-    rows: list[dict[str, Any]] = []
-    op.data['steps'] = rows
+def _task_expectation(condition: Condition) -> dict[str, Any]:
+    expectation = condition.model_dump(exclude={'text'}, exclude_none=True)
+    if isinstance(condition, TextCondition) and condition.text is not None:
+        expectation['expected_text_redacted'] = True
+    return expectation
+
+
+def _execute_steps(op: CheckedAction, actions: list[Action], guard: Rectangle | None,
+                   mode: GuardMode, stop_on_error: bool, require_effect: bool,
+                   rows: list[dict[str, Any]]) -> None:
     first_error = None
     for index, step in enumerate(actions):
         row: dict[str, Any] = {'index': index, 'type': step.type, 'input_sent': False, 'effect_verified': False,
-               'last_confirmed_step': 'none', 'status': 'error'}
+                              'task_result': 'not_checked', 'last_confirmed_step': 'none', 'status': 'error'}
         rows.append(row)
+        condition = step.condition if isinstance(step, CheckState) else (
+            step.verify_state if isinstance(step, _Verified) else None
+        )
+        transition = step.verify_transition if isinstance(step, _Verified) else None
+        if condition is not None:
+            row['task_expectation'] = _task_expectation(condition)
+        elif transition is not None:
+            row['task_expectation'] = transition.model_dump()
         timeout = step.timeout_ms if isinstance(step, _Verified) and step.timeout_ms is not None else op.timeout
         child = CheckedAction(op.context, op.target, op.frame, op.token, timeout, row)
+        pixel_mismatch = False
         try:
             inputs.lease(op.context).check_expiry()
             op.target.validate(op.frame, (), (), op.frame.cursor, {})
             try:
                 cursor = _perform(child, step, guard, mode)
             except FrameRefusal as exc:
-                # Only a failed visual postcondition is safe to continue past.
-                if stop_on_error or require_effect or str(exc) != 'verification_failed':
+                # Continue mode only applies to pixel-only steps with a
+                # sampled (but unmet) visual effect, not uncertain delivery.
+                pixel_mismatch = (str(exc) == 'verification_failed'
+                                  and row['input_sent'] is True and 'diff_ratio' in row)
+                if (stop_on_error or require_effect or condition is not None
+                        or transition is not None or not pixel_mismatch):
                     raise
                 first_error = str(exc)
                 row['error'] = first_error
@@ -335,6 +456,8 @@ def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle 
                     cursor = op.frame.screen(step.end.point)
             op.target.validate(op.frame, (), (), cursor, {})
             inputs.lease(op.context).check_expiry()
+            if transition is not None:
+                raise FrameRefusal('target_transition_not_observed')
             op.frame = replace(op.frame, cursor=cursor)
             if 'error' not in row:
                 if row['status'] != 'skipped':
@@ -342,16 +465,35 @@ def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle 
                 op.data['last_confirmed_step'] = f'step_{index}'
         except FrameRefusal as exc:
             row['error'] = str(exc)
+            child.record_target_change(exc, child.delivery_stage())
+            if 'target_transition' in row:
+                op.data['target_transition'] = {'step_index': index, **row['target_transition']}
             raise
         except ControlLeaseExpiredError:
             row['error'] = 'control_lease_expired'
             raise
+        except Exception:
+            row['error'] = 'operation_unavailable'
+            raise
         finally:
+            if transition is not None:
+                transition.verify(child)
+                verification = row['transition_verification']
+                op.data['transition_verification'] = {'step_index': index, **verification}
+                if row['input_sent'] is not False:
+                    row.update(task_result=verification['status'], task_evidence=verification)
+            if (row['status'] == 'error' and row['input_sent'] is not False
+                    and not pixel_mismatch and row['task_result'] == 'not_checked'):
+                row['task_result'] = 'unknown'
+            if row['task_result'] == 'unknown' and 'task_evidence' not in row:
+                row['task_evidence'] = {'state': 'unknown', 'reason': row['error']}
             if child.last is not None:
                 op.last = child.last
             if isinstance(step, _Verified):
+                confirmed = (row['task_result'] == 'verified' if condition is not None or transition is not None
+                             else row['effect_verified'])
                 row['confirmation'] = ('already_satisfied' if row['status'] == 'skipped' else
-                                       'verified' if row['effect_verified'] else
+                                       'verified' if confirmed else
                                        'unverified' if row['input_sent'] is not False else 'not_sent')
             if row['input_sent'] is None or op.data['input_sent'] is False:
                 op.data['input_sent'] = row['input_sent']
@@ -359,6 +501,31 @@ def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle 
                 op.data['pointer_moved'] = True
     if first_error:
         raise FrameRefusal(first_error)
-    effects = [r for r in rows if r['type'] not in {'wait', 'check_state'}]
-    evidence = effects or [r for r in rows if r['type'] == 'check_state']
-    op.data['effect_verified'] = bool(evidence) and all(r['effect_verified'] for r in evidence)
+
+
+def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle | None,
+                     mode: GuardMode, stop_on_error: bool, require_effect: bool) -> None:
+    if guard:
+        guard.crop(op.frame.pixels)
+    _validate(op, actions, require_effect, mode)
+    rows: list[dict[str, Any]] = []
+    op.data['steps'] = rows
+    try:
+        _execute_steps(op, actions, guard, mode, stop_on_error, require_effect, rows)
+    finally:
+        inputs_only = [row for row in rows if row['type'] not in {'wait', 'check_state'}]
+        op.data['effect_verified'] = bool(inputs_only) and all(row['effect_verified'] for row in inputs_only)
+        for row in reversed(rows):
+            result = row['task_result']
+            if result == 'not_checked':
+                continue
+            if result == 'verified' and (len(rows) < len(actions) or row is not rows[-1]
+                                         and rows[-1]['status'] == 'error'):
+                op.data.update(task_result='unknown',
+                               task_evidence={'step_index': rows[-1]['index'], 'state': 'unknown',
+                                              'reason': 'sequence_incomplete'})
+            else:
+                op.data.update(task_result=result, task_evidence={'step_index': row['index'], **row['task_evidence']})
+                if 'task_expectation' in row:
+                    op.data['task_expectation'] = row['task_expectation']
+            break

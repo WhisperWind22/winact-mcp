@@ -181,6 +181,7 @@ _PARAMETERS: dict[str, str] = {
     "verify": "Request observed postconditions when supported. True requires verification; false disables optional verification, not target or policy checks.",
     "verify_condition": "Structured visual postcondition for the action engine, such as {kind: changed}; no input replay is implied.",
     "verify_region": "Verification crop with left, top, width and height; used when expect_region is absent.",
+    "verify_transition": "After an observed title or foreground-window change, check the destination HWND, PID and a positive pixel signature in destination window coordinates. This does not prove input success or authorize more input; use a fresh observe before acting again.",
     "visible_only": "Limit discovery to visible windows when true.",
     "window_title": "Window-title filter for discovery; omit to leave it unrestricted.",
     "x": "Horizontal coordinate in virtual desktop pixels; negative values can occur on monitors left of the primary.",

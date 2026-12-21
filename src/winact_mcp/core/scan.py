@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from hashlib import sha256
 import re
@@ -15,6 +16,7 @@ from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.scan_guard import ScanGuard, _card_present, _delivery_match, guard_diagnostics
+from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.scan_results import Scan
 
@@ -221,22 +223,34 @@ def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
 
 def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ownerless: bool,
                   images: bool, delay: int, ref: str,
-                  capture_fallback: bool = True,
-                  transfer: bool = False) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
-    from winact_mcp.extensions.poe2 import _MAX_CHARS, parse_item
+                  capture_fallback: bool = True, transfer: bool = False,
+                  on_copy: Callable[[], None] | None = None) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
+    from winact_mcp.extensions.poe2 import _MAX_CHARS, ItemFormatError, parse_item
 
     baseline = guard.begin(point)
     row: dict[str, Any] = {"usable": False, "fresh": False}
     image = None
+    previous_receipt = op.data.get("action_receipt")
     try:
-        update, hovered = copy_at(op, point, guard, allow_ownerless=allow_ownerless)
+        try:
+            update, hovered = copy_at(op, point, guard, allow_ownerless=allow_ownerless)
+        finally:
+            if on_copy is not None and op.data.get("last_confirmed_step") == "copy_sent":
+                receipt = op.data.get("action_receipt")
+                if receipt is not None and receipt is not previous_receipt and receipt["status"] == "COMPLETED":
+                    on_copy()
     except OwnerRefusal as exc:
-        row.update(status=str(exc), owner_verified=False, owner_status=exc.reason)
+        row.update(status=str(exc), owner_verified=False, owner_status=exc.reason,
+                   failure_stage="association", failure_reason=str(exc),
+                   retryable=exc.reason in {"owner_lookup_failed", "pid_unavailable", "freshness_expired"})
     except FrameRefusal as exc:
-        if str(exc) == "clipboard_owner_unavailable":
-            row.update(status=str(exc), owner_verified=False, owner_status="unavailable")
-        elif str(exc) in _LOCAL_FAILURES:
-            row["status"] = _LOCAL_FAILURES[str(exc)]
+        code = str(exc)
+        if code == "clipboard_owner_unavailable":
+            row.update(status=code, owner_verified=False, owner_status="unavailable",
+                       failure_stage="association", failure_reason=code, retryable=False)
+        elif code in _LOCAL_FAILURES:
+            row.update(status=_LOCAL_FAILURES[code], failure_stage="copy",
+                       failure_reason=code, retryable=True)
         else:
             raise
     else:
@@ -245,11 +259,12 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
                    owner_status=update.owner_status or ("pid_matched" if update.owner_verified else "null_owner"))
         try:
             item = parse_item(update.text, standard_only=transfer)
-        except ValueError:
+        except ItemFormatError as exc:
+            row.update(format_valid=False, failure_stage="parse", failure_reason=exc.reason, retryable=False)
             if transfer:
                 row["status"] = "invalid_item_format"
             else:
-                row.update(status="unparsed", format_valid=False, raw_text=update.text[:_MAX_CHARS])
+                row.update(status="unparsed", raw_text=update.text[:_MAX_CHARS])
                 if len(update.text) > _MAX_CHARS:
                     row["raw_text_truncated"] = True
         else:
@@ -271,10 +286,12 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
             if confirmation in {"pid_matched", "fresh_copy", "tooltip_confirmed", "repeat_copy_confirmed"}:
                 row.update(status="ok", usable=True, item=item, text=update.text, text_ref=ref,
                            fingerprint=sha256(update.text.encode()).hexdigest())
-            elif confirmation in {"copy_mismatch", "tooltip_mismatch", "item_position_changed"}:
-                row["status"] = confirmation
             else:
-                row.update(status="unconfirmed", item=item)
+                row.update(failure_stage="association", failure_reason=confirmation, retryable=confirmation in _LOCAL_FAILURES)
+                if confirmation in {"copy_mismatch", "tooltip_mismatch", "item_position_changed"}:
+                    row["status"] = confirmation
+                else:
+                    row.update(status="unconfirmed", item=item)
     if capture_fallback and row["status"] == "clipboard_owner_unavailable" and op.context.check_policy("screenshot", {}):
         image = sample_tooltip(op, point, guard, baseline, delay)
     guard.finish(point, image)
@@ -410,14 +427,30 @@ def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
 
 
 def scan_point(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle | ScanGuard, *,
-               images: bool, delay: int, allow_ownerless: bool = False, compact: bool = False,
+               point_index: int, images: bool, delay: int, allow_ownerless: bool = False, compact: bool = False,
                guard_mode: GuardMode = "strict") -> None:
     row = p.model_dump()
     if isinstance(guard, ScanGuard):
-        evidence, image = inspect_point(op, p.point, guard, allow_ownerless=allow_ownerless,
-                                        images=images, delay=delay, ref=f"text:{p.id}", capture_fallback=not compact)
+        copied = False
+
+        def note_copy() -> None:
+            nonlocal copied
+            copied = True
+
+        try:
+            evidence, image = inspect_point(op, p.point, guard, allow_ownerless=allow_ownerless,
+                                            images=images, delay=delay, ref=f"text:{p.id}",
+                                            capture_fallback=images or not compact, on_copy=note_copy)
+        except Exception as exc:
+            if copied and scan.checkpoint is not None:
+                reason = (str(exc) if isinstance(exc, FrameRefusal) else
+                          "control_lease_expired" if isinstance(exc, ControlLeaseExpiredError) else
+                          "operation_unavailable")
+                stage = "guard" if reason == "guard_changed" else "post_copy"
+                scan.checkpoint.interrupt_copy(point_index, stage, reason)
+            raise
         row.update(evidence)
-        images |= not compact and row["status"] == "clipboard_owner_unavailable"
+        images = not compact and (images or row["status"] == "clipboard_owner_unavailable")
     else:
         image = _hover(op, scan, p, guard, delay, guard_mode)
         row.update(status="unverified", usable=False)

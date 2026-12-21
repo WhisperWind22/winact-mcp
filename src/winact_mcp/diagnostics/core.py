@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from codecs import BOM_UTF8, BOM_UTF16_BE, BOM_UTF16_LE, BOM_UTF32_BE, BOM_UTF32_LE
 import html
 import json
 import zipfile
@@ -76,11 +77,7 @@ def to_jsonable(value: Any) -> Any:
 
 def sanitize_diagnostic(value: Any) -> Any:
     """Convert and redact a value before diagnostic output."""
-    converted = to_jsonable(value)
-    redacted = redact_sensitive(converted)
-    if isinstance(redacted, str):
-        return redact_text(redacted)
-    return redacted
+    return redact_sensitive(to_jsonable(value))
 
 
 def serialize_diagnostic(value: Any, *, indent: int | None = None) -> str:
@@ -93,15 +90,65 @@ def serialize_diagnostic(value: Any, *, indent: int | None = None) -> str:
     )
 
 
-def _tail_text(path: Path, max_bytes: int) -> str:
-    size = path.stat().st_size
+_WIDE_ENCODINGS = (
+    (BOM_UTF32_LE, "utf-32-le", (2, 3)), (BOM_UTF32_BE, "utf-32-be", (0, 1)),
+    (BOM_UTF16_LE, "utf-16-le", (1,)), (BOM_UTF16_BE, "utf-16-be", (0,)),
+)
+
+
+def _log_encoding(prefix: bytes) -> tuple[str, int, int] | None:
+    """Recognize text with a BOM or a consistent zero-byte lane, not mixed encodings."""
+    for bom, encoding, _ in _WIDE_ENCODINGS:
+        if prefix.startswith(bom):
+            return encoding, len(bom), len(bom)
+    if b"\0" not in prefix:
+        return "utf-8", len(BOM_UTF8) if prefix.startswith(BOM_UTF8) else 0, 1
+    for width in (4, 2):
+        matches = []
+        for bom, encoding, high in _WIDE_ENCODINGS:
+            if len(bom) != width:
+                continue
+            zeros = [prefix[i::width].count(0) for i in range(width)]
+            limit = len(prefix) // width
+            low = 0 if encoding.endswith("-le") else width - 1
+            if limit >= 4 and zeros[low] * 4 < limit and all(zeros[i] * 2 > limit for i in high):
+                matches.append((encoding, 0, width))
+        if matches:
+            return matches[0] if len(matches) == 1 else None
+    return None
+
+
+def _decode_log(payload: bytes, layout: tuple[str, int, int], *, offset: int = 0) -> str | None:
+    encoding, bom, width = layout
+    if offset:
+        start = (-offset + bom) % width
+        newline = "\n".encode(encoding)
+        end = payload.find(newline, start)
+        while end >= 0 and (end - start) % width:
+            end = payload.find(newline, end + 1)
+        if end < 0:
+            return ""
+        payload = payload[end + width:]
+    else:
+        payload = payload[bom:]
+    try:
+        text = payload.decode(encoding, errors="replace" if width == 1 else "strict")
+    except UnicodeError:
+        return None
+    if any(ord(char) < 32 and char not in "\t\r\n" for char in text):
+        return None
+    return text
+
+
+def _tail_text(path: Path, max_bytes: int) -> str | None:
     with path.open("rb") as handle:
-        if size > max_bytes:
-            handle.seek(max(0, size - max_bytes))
-            # Discard a partial first line when tailing a large file.
-            handle.readline()
-        payload = handle.read(max_bytes + 1)
-    return payload[:max_bytes].decode("utf-8", errors="replace")
+        layout = _log_encoding(handle.read(4096))
+        if layout is None:
+            return None
+        size = handle.seek(0, 2)
+        start = max(0, size - max_bytes)
+        handle.seek(start)
+        return _decode_log(handle.read(max_bytes), layout, offset=start)
 
 
 def read_jsonl_tail(
@@ -126,6 +173,8 @@ def read_jsonl_tail(
     records: list[dict[str, Any]] = []
     parse_errors = 0
     text = _tail_text(candidate, max(1, int(max_bytes)))
+    if text is None:
+        return [], 1
     max_records = max(1, int(lines))
     for raw in text.splitlines():
         try:
@@ -140,7 +189,7 @@ def read_jsonl_tail(
             parse_errors += 1
             if project_events:
                 continue
-            record = {"_parse_error": type(exc).__name__, "raw": redact_text(raw[-2000:])}
+            record = {"_parse_error": type(exc).__name__, "raw": redact_text(raw)[-2000:]}
         if action_id and record.get("action_id") != action_id:
             continue
         if tool and record.get("tool") != tool:
@@ -271,22 +320,38 @@ def _safe_arcname(name: Any, fallback: str) -> str:
     return str(path)
 
 
-def _attachment_bytes(path: Path, *, max_bytes: int = _MAX_ATTACHMENT_BYTES) -> bytes:
-    """Redact bounded UTF-8 text attachments and preserve bounded binary bytes."""
-    if path.stat().st_size > max_bytes:
-        raise ValueError("diagnostics_attachment_too_large")
-    payload = path.read_bytes()
+def _redact_json_text(text: str) -> str:
+    try:
+        return json.dumps(redact_sensitive(json.loads(text)))
+    except ValueError:
+        return redact_text(text)
+    except RecursionError:
+        return '"[REDACTED]"'
+
+
+def _attachment_bytes(path: Path, *, max_bytes: int = _MAX_ATTACHMENT_BYTES) -> bytes | None:
+    """Redact text including rotations; don't pass through unrecognized binary attachments."""
+    with path.open("rb") as handle:
+        payload = handle.read(max_bytes + 1)
     if len(payload) > max_bytes:
         raise ValueError("diagnostics_attachment_too_large")
-    if path.suffix.lower() not in _TEXT_ATTACHMENT_SUFFIXES:
+    suffix = next((value.lower() for value in reversed(path.suffixes)
+                   if value.lower() in _TEXT_ATTACHMENT_SUFFIXES), None)
+    if suffix is None and (
+        (path.suffix.lower() == ".png" and payload.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (path.suffix.lower() in (".jpg", ".jpeg") and payload.startswith(b"\xff\xd8\xff"))
+        or (path.suffix.lower() == ".webp" and payload.startswith(b"RIFF") and payload[8:12] == b"WEBP")
+    ):
         return payload
-    try:
-        text = payload.decode("utf-8")
-    except UnicodeDecodeError:
-        return payload
-    if "\x00" in text:
-        return payload
-    return redact_text(text).encode("utf-8")
+    layout = _log_encoding(payload[:4096])
+    text = _decode_log(payload, layout) if layout is not None else None
+    if text is None:
+        return b"[REDACTED]" if suffix is not None else None
+    if suffix == ".json":
+        return _redact_json_text(text).encode("utf-8")
+    # JSON lines can also be in .log and rotated files. Keep original line
+    # ending presence for ordinary text attachments.
+    return "\n".join(_redact_json_text(line) for line in text.split("\n")).encode("utf-8")
 
 
 def build_diagnostics_bundle(
@@ -335,12 +400,15 @@ def build_diagnostics_bundle(
             if source_path.stat().st_size > max_attachment_bytes:
                 omitted.append({"name": archive_name, "reason": "attachment_too_large"})
                 continue
-            payload = _attachment_bytes(source_path, max_bytes=max_attachment_bytes)
-            if not can_add(archive_name, len(payload)):
+            attachment = _attachment_bytes(source_path, max_bytes=max_attachment_bytes)
+            if attachment is None:
+                omitted.append({"name": archive_name, "reason": "attachment_encoding_unverified"})
+                continue
+            if not can_add(archive_name, len(attachment)):
                 omitted.append({"name": archive_name, "reason": "bundle_limit_exceeded"})
                 continue
-            archive.writestr(archive_name, payload)
-            aggregate_bytes += len(payload)
+            archive.writestr(archive_name, attachment)
+            aggregate_bytes += len(attachment)
             written.append(archive_name)
     payload = buffer.getvalue()
     if len(payload) > max_bundle_bytes:

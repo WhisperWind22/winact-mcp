@@ -96,7 +96,7 @@ class _StoredFrame:
     frame: Frame
     size: int
     timer: Timer
-    retain_image: bool
+    image_ref: str | None
     spent: bool = False
     view: tuple[str, str, int] | None = None
 
@@ -161,7 +161,8 @@ class FrameStore:
         timer = Timer(frame.expires - now, self._expire, args=(key,))
         timer.daemon = True
         timer.start()
-        self._frames[key] = _StoredFrame(frame, size, timer, retain_image and frame.pending is None)
+        image_ref = f"image:{secrets.token_hex(16)}" if retain_image and frame.pending is None else None
+        self._frames[key] = _StoredFrame(frame, size, timer, image_ref)
         return key
 
     def _get(self, key: str) -> Frame:
@@ -171,21 +172,36 @@ class FrameStore:
         entry.frame.check_age()
         return entry.frame
 
-    def reference(self, key: str) -> Frame:
+    def image_ref(self, key: str) -> str:
         entry = self._frames.get(key)
-        if entry is None or not entry.retain_image:
+        if entry is None or entry.image_ref is None:
+            raise FrameRefusal("image_reference_unavailable")
+        return entry.image_ref
+
+    def reference(self, key: str) -> Frame:
+        """Look up retained pixels by internal frame ID, even after input spent it."""
+        entry = self._frames.get(key)
+        if entry is None or entry.image_ref is None:
             raise FrameRefusal("image_reference_unavailable")
         entry.frame.check_age()
         return entry.frame
 
+    def image_reference(self, key: str) -> Frame:
+        """Look up retained pixels without changing the input capability or TTL."""
+        for entry in self._frames.values():
+            if entry.image_ref == key:
+                entry.frame.check_age()
+                return entry.frame
+        raise FrameRefusal("image_reference_unavailable")
+
     def latest(self, frame: Frame, *, view: tuple[str, str, int] | None = None) -> tuple[str, Frame] | None:
         now = time.monotonic()
-        for key, entry in reversed(self._frames.items()):
+        for entry in reversed(self._frames.values()):
             candidate = entry.frame
-            if (entry.retain_image and (view is None or entry.view == view)
+            if (entry.image_ref is not None and (view is None or entry.view == view)
                     and candidate.expires > now and candidate.window == frame.window
                     and candidate.region == frame.region):
-                return key, candidate
+                return entry.image_ref, candidate
         return None
 
     def mark_view(self, key: str, view: tuple[str, str, int]) -> None:
@@ -207,7 +223,7 @@ class FrameStore:
     def consume(self, key: str, *, continuation: bool) -> Frame:
         frame = self._get(key)
         entry = self._frames[key]
-        if entry.retain_image:
+        if entry.image_ref is not None:
             entry.spent = True
         else:
             self.discard(key, reason="consumed")

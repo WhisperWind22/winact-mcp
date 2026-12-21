@@ -11,7 +11,9 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, TypeAdapter
 
 from winact_mcp.extensions.poe2 import _DIVIDER, _MAX_CHARS, _ItemCopy, _validated_copy
+from winact_mcp.extensions.poe2_listing import COMPOSITION_KEY, ListingCheck, ListingChecks
 from winact_mcp.schemas import ToolResultEnvelope
+from winact_mcp.state.frames import FrameRefusal
 
 if TYPE_CHECKING:
     from winact_mcp.tools.context import ToolContext
@@ -150,12 +152,16 @@ def _diff(before: _ItemCopy, after: _ItemCopy) -> list[dict[str, Any]]:
     return changes
 
 
+_Before = Annotated[StrictStr, Field(max_length=_MAX_CHARS, description="First complete English or Russian item copy.")]
+_After = Annotated[StrictStr, Field(max_length=_MAX_CHARS, description="Second complete English or Russian item copy.")]
+_Start = Annotated[ItemPosition | None, Field(description="First observed slot, if known.")]
+_End = Annotated[ItemPosition | None, Field(description="Second observed slot, if known.")]
+_Movement = Annotated[_History | None, Field(description="Ordered observed positions; not proof of a move.")]
+
+
 def compare_items(
-    before: Annotated[StrictStr, Field(max_length=_MAX_CHARS, description="First complete English or Russian item copy.")],
-    after: Annotated[StrictStr, Field(max_length=_MAX_CHARS, description="Second complete English or Russian item copy.")],
-    before_position: Annotated[ItemPosition | None, Field(description="First observed slot, if known.")] = None,
-    after_position: Annotated[ItemPosition | None, Field(description="Second observed slot, if known.")] = None,
-    movement_history: Annotated[_History | None, Field(description="Ordered observed positions; not proof of a move.")] = None,
+    before: _Before, after: _After,
+    before_position: _Start = None, after_position: _End = None, movement_history: _Movement = None,
 ) -> ToolResultEnvelope:
     """Compare stable item text and locate every changed line without returning raw text."""
     try:
@@ -303,4 +309,29 @@ def compare_loadouts(
 
 
 def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:
-    return {"compare_items": compare_items, "compare_loadouts": compare_loadouts}
+    checks = ListingChecks()
+    context.backends[COMPOSITION_KEY] = checks
+
+    def compare(
+        before: _Before | None = None, after: _After | None = None,
+        before_position: _Start = None, after_position: _End = None, movement_history: _Movement = None,
+        listing_check: Annotated[ListingCheck | None, Field(description=(
+            "Optional live listing verification, without input. Phase before reads dialog and a shop baseline "
+            "using a verified source-copy reference. Phase after checks the resulting lot and ~b/o after "
+            "separate confirmation, including when the confirmation reply was lost. Omit offline arguments."
+        ))] = None,
+    ) -> ToolResultEnvelope:
+        if listing_check is None:
+            if before is None or after is None:
+                return _result("compare_items", {}, "invalid_item_evidence")
+            return compare_items(before, after, before_position, after_position, movement_history)
+        if any(value is not None for value in (before, after, before_position, after_position, movement_history)):
+            return _result("compare_items", {}, "mixed_listing_evidence")
+        try:
+            return _result("compare_items", checks.run(listing_check))
+        except FrameRefusal as exc:
+            return _result("compare_items", {}, str(exc))
+        except ValueError:
+            return _result("compare_items", {}, "invalid_listing_evidence")
+
+    return {"compare_items": compare, "compare_loadouts": compare_loadouts}

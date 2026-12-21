@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from winact_mcp.backends import AvailabilityState, BackendUnavailableError
+from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.backends.win32 import (
     PyWin32WindowBackend,
     Win32MonitorEnumerator,
@@ -77,6 +78,52 @@ def test_pywin32_window_adapter_imports_only_when_created() -> None:
     assert imports == ["win32gui", "win32process"]
     assert backend.active_window_handle() == 42  # type: ignore[union-attr]
     assert backend.window_title(42) == "Window 42"  # type: ignore[union-attr]
+
+
+@pytest.mark.parametrize(("order", "overlay", "expected"), [
+    ((20, 10), (-115, 148, -114, 149), False),
+    ((20, 10), (-200, 148, -199, 149), True),
+    ((10, 20), (-115, 148, -114, 149), True),
+])
+def test_paired_crop_ownership_uses_native_z_order_and_screen_coordinates(order, overlay, expected):
+    class Gui:
+        def GetWindow(self, handle, relation):
+            if relation == 0:
+                return order[0]
+            index = order.index(handle) + (1 if relation == 2 else -1)
+            return order[index] if 0 <= index < len(order) else 0
+
+        def IsWindow(self, handle):
+            return handle in order
+
+        def IsWindowVisible(self, handle):
+            return True
+
+        def IsIconic(self, handle):
+            return False
+
+        def GetWindowRect(self, handle):
+            assert handle == 20 and order[0] == 20
+            return overlay
+
+    backend = PyWin32WindowBackend(module_loader=lambda name: Gui())
+    assert backend.regions_unoccluded(10, (CaptureRegion(-117, 147, 8, 6),)) is expected
+
+
+def test_paired_crop_ownership_requires_a_consistent_z_order():
+    class Gui:
+        def GetWindow(self, handle, relation):
+            return {0: 20, 2: 10, 3: 30}[relation]
+
+        def IsWindow(self, handle):
+            return True
+
+        def IsWindowVisible(self, handle):
+            return False
+
+    backend = PyWin32WindowBackend(module_loader=lambda name: Gui())
+    with pytest.raises(RuntimeError, match="window_order_unavailable"):
+        backend.regions_unoccluded(10, (CaptureRegion(-117, 147, 8, 6),))
 
 
 def test_pywin32_uia_snapshot_delegates_to_worker_not_window_list() -> None:

@@ -254,7 +254,7 @@ def test_fifty_item_page_keeps_unparsed_preview_out_of_confirmed_refs_and_resume
         result, _ = await call("inspect_many", frame_id=key, limit=50, **args)
         data = result["data"]
         assert data["processed"] == data["next_index"] == 50
-        assert data["retry_indices"] == [1, 3] and data["confirmed"] == 48
+        assert data["retry_indices"] == [] and data["confirmed"] == 48
         assert "Unknown item format" not in str(result)
         query = dict(frame_id=key, control_lease_token=desktop.token)
         page, _ = await call("operation_results", **query)
@@ -270,8 +270,13 @@ def test_fifty_item_page_keeps_unparsed_preview_out_of_confirmed_refs_and_resume
             assert result["error"] == "scan_context_changed"
         desktop.pixels[:] = 128
         retried, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **args)
-        assert retried["data"]["retry_indices"] == [3] and retried["data"]["confirmed"] == 1
+        assert retried["error"] == "no_pending_points" and len(desktop.events) == 50
         assert "Unknown item format" not in str(retried)
+        resumed, _ = await call("inspect_many", frame_id=(await observe())["frame_id"],
+                                **(args | {"retry_only": False}))
+        assert [r["index"] for r in resumed["data"]["results"]] == [50]
+        assert resumed["data"]["confirmed"] == 1 and resumed["data"]["retry_indices"] == []
+        assert "Unknown item format" not in str(resumed)
         desktop.token = desktop.lease.acquire(owner="replacement", ttl_ms=30000, force=True)["lease"]["token"]
         refused, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], **args)
         assert refused["error"] == "scan_context_changed" and len(desktop.events) == 51

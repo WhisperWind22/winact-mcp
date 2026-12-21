@@ -186,15 +186,16 @@ class Trial:
             finally:
                 run.minimum_budget = reserve
 
-    def sets(self, *, gems: bool, requirements_only: bool = False) -> tuple[
+    def sets(self, *, gems: bool, requirements_only: bool = False, original_last: bool = False) -> tuple[
         dict[str, dict[str, Any]], dict[str, Counter[tuple[Any, ...]]]
     ]:
         rows: dict[str, dict[str, Any]] = {}
         skill_sets: dict[str, Counter[tuple[Any, ...]]] = {}
         other: WeaponSet = "II" if self.original == "I" else "I"
         run, layout = self.run, self.character
+        order = (other, self.original) if original_last else (self.original, other)
         try:
-            for wanted in (self.original, other):
+            for wanted in order:
                 select_set(run, layout, wanted)
                 if requirements_only:
                     rows[wanted] = {key: run.read(key, cell) if (cell := layout.fields.get(key)) is not None else None
@@ -229,7 +230,9 @@ class Trial:
         if self.phase == "candidate_equipped":
             self.move(p.equipped, p.candidate, p.candidate_fingerprint, "candidate_returned")
         self.move(p.return_slot, p.equipped, p.original_fingerprint, "original_returned")
-        restored, restored_gems = self.sets(gems=True)
+        # The rejected trial may have left the original set with unverified
+        # stats. Read it after a checked switch back, using the same two taps.
+        restored, restored_gems = self.sets(gems=True, original_last=True)
         self.slots_verified()
         slots_restored = all(slot_match(box.crop(run.pixels), initial)
                              for box, initial in zip(self.slots, self.original_slots, strict=True))

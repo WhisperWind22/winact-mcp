@@ -26,10 +26,10 @@ def overview(pixels: Any) -> Any:
     return np.asarray(image)
 
 
-def validate_named_regions(regions: list[NamedRegion]) -> None:
+def validate_named_regions(regions: list[NamedRegion], *, paired: bool = False) -> None:
     if not regions or len({r.id for r in regions}) != len(regions):
         raise FrameRefusal("invalid_regions")
-    width = max(r.width for r in regions)
+    width = max(r.width for r in regions) * (2 if paired else 1)
     height = sum(r.height for r in regions)
     if width > MAX_CAPTURE_WIDTH or height > MAX_CAPTURE_HEIGHT or width * height > MAX_CAPTURE_PIXELS:
         raise FrameRefusal("regions_too_large")
@@ -53,6 +53,41 @@ def crop_sheet(frame: Frame, regions: list[tuple[str, Rectangle]]) -> tuple[list
             "sheet": {"left": 0, "top": offset, "width": region.width, "height": region.height},
         })
         offset += region.height
+    return rows, sheet
+
+
+def comparison_sheet(
+    before: Frame, after: Frame, regions: list[tuple[str, Rectangle]],
+) -> tuple[list[dict[str, Any]], Any] | None:
+    """Place the same named native crops side by side; never fill missing evidence."""
+    import numpy as np
+
+    if before.window != after.window:
+        return None
+    dx = after.region.left - before.region.left
+    dy = after.region.top - before.region.top
+    if any(r.left + dx < 0 or r.top + dy < 0 or r.left + dx + r.width > before.region.width
+           or r.top + dy + r.height > before.region.height for _, r in regions):
+        return None
+    column = max(r.width for _, r in regions)
+    sheet = np.zeros((sum(r.height for _, r in regions), 2 * column, 3), dtype=np.uint8)
+    rows = []
+    top = 0
+    for name, r in regions:
+        origin = [after.region.left + r.left, after.region.top + r.top]
+        row: dict[str, Any] = {
+            "id": name, "origin": origin,
+            "window_origin": [origin[0] - after.window.bounds.left, origin[1] - after.window.bounds.top],
+        }
+        for phase, frame, left, x, y in (
+            ("before", before, 0, r.left + dx, r.top + dy),
+            ("after", after, column, r.left, r.top),
+        ):
+            sheet[top:top + r.height, left:left + r.width] = frame.pixels[y:y + r.height, x:x + r.width]
+            row[phase] = {"frame_origin": [x, y],
+                          "sheet": {"left": left, "top": top, "width": r.width, "height": r.height}}
+        rows.append(row)
+        top += r.height
     return rows, sheet
 
 

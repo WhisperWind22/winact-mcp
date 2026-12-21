@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, Literal
 
 from winact_mcp.state.frames import Rectangle
 
@@ -11,6 +11,7 @@ _MIN_WIDTH, _MIN_HEIGHT = 8, 6
 _MAX_WIDTH, _MAX_HEIGHT = 1536, 1536
 _MAX_PLAIN_WIDTH = 1024
 _MAX_GAP = 96
+_WEAK_CARD_CONTRAST = 20
 
 
 def _changed(a: Any, b: Any, tolerance: int) -> Any:
@@ -218,7 +219,15 @@ def visible_framed_tooltip(image: Any, point: tuple[int, int]) -> Rectangle | No
     return first
 
 
+TooltipStatus = Literal["invalid_samples", "unchanged", "unstable", "geometry_unverified", "ambiguous", "found"]
+
+
 def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int]) -> Rectangle | None:
+    return probe_tooltip(baseline, first, second, point)[0]
+
+
+def probe_tooltip(baseline: Any, first: Any, second: Any,
+                  point: tuple[int, int]) -> tuple[Rectangle | None, TooltipStatus]:
     """Find one new, stable panel around the pointer in observe pixels.
 
     Inputs are aligned HxWx3 uint8 frames. Only 8x6 through 1024x1536 panels
@@ -231,11 +240,11 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
 
     if (baseline.ndim != 3 or baseline.shape[2] != 3
             or any(a.shape != baseline.shape or a.dtype != np.uint8 for a in (baseline, first, second))):
-        return None
+        return None, "invalid_samples"
     height, width = baseline.shape[:2]
     x, y = point
     if not (0 <= x < width and 0 <= y < height):
-        return None
+        return None, "invalid_samples"
 
     # One extra pixel on each side prevents a larger change from being cut to fit.
     dx, dy = _MAX_WIDTH + _MAX_GAP + 1, _MAX_HEIGHT + 160 + 1
@@ -243,9 +252,11 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
     area = np.s_[y0:y + dy + 1, x0:x + dx + 1]
     new = _changed(baseline[area], second[area], 16)
     if not new.any():
-        return None
+        return None, "unchanged"
     unstable = _changed(first[area], second[area], 6)
     new &= ~unstable
+    if not new.any():
+        return None, "unstable"
     result = None
     for card in _framed_panels(baseline[area], second[area], new, unstable, point,
                                (x0, y0), 0.4 * width * height):
@@ -256,7 +267,7 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
             if (result.left <= card.left and result.left + result.width >= card.left + card.width
                     and card.top < result.top + result.height):
                 continue
-            return None
+            return None, "ambiguous"
         result = card
     decorated = result is not None
     for x1, t, r, b in _panels(new):
@@ -285,9 +296,9 @@ def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int])
         if sum(not edge for edge in _edges(baseline, *bounds)) < 2:
             continue
         if result is not None:
-            return None
+            return None, "ambiguous"
         result = candidate
-    return result
+    return (result, "found") if result is not None else (None, "geometry_unverified")
 
 
 def contact_sheet(entries: list[tuple[str, Any | None]], columns: int) -> Any:

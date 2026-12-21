@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from winact_mcp.backends.capture import MAX_CAPTURE_HEIGHT, MAX_CAPTURE_PIXELS, MAX_CAPTURE_WIDTH, CaptureRegion
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.checked_action import CheckedAction
+from winact_mcp.core.checked_action import CheckedAction, TargetStage
 from winact_mcp.core.verification import evaluate_condition
 from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
 
@@ -40,24 +40,30 @@ class EffectWatch:
             raise FrameRefusal('invalid_rgb')
         self.baseline: Any = None
         op.data.update(effect=box.model_dump(), effect_space=space, timeout_ms=op.timeout)
+        op.record_effect_geometry(self.region)
 
-    def _sample(self, cursor: Point) -> Any:
+    def _sample(self, cursor: Point, stage: TargetStage) -> Any:
         op = self.op
         x, y = self.center
         point = (self.region.left + x, self.region.top + y)
-        op.target.validate(op.frame, (), (point,), cursor, {})
-        inputs.lease(op.context).check_expiry()
-        pixels = op.target.capture(self.region)
-        op.target.validate(op.frame, (), (point,), cursor, {})
-        inputs.lease(op.context).check_expiry()
-        return pixels
+        lease = inputs.lease(op.context)
+        try:
+            op.target.validate(op.frame, (), (point,), cursor, {})
+            lease.check_expiry()
+            pixels = op.target.capture(self.region)
+            op.target.validate(op.frame, (), (point,), cursor, {})
+            lease.check_expiry()
+            return pixels
+        except FrameRefusal as exc:
+            op.record_target_change(exc, stage)
+            raise
 
     def _color(self, pixels: Any) -> bool:
         x, y = self.center
         return bool((pixels[y, x] == self.rgb).all())
 
     def begin(self, cursor: Point) -> None:
-        self.baseline = self._sample(cursor)
+        self.baseline = self._sample(cursor, "preflight")
         if self.rgb is not None and self._color(self.baseline):
             raise FrameRefusal('already_matched')
 
@@ -66,7 +72,7 @@ class EffectWatch:
         deadline = time.monotonic() + op.timeout / 1000
         remaining = op.timeout
         while True:
-            op.last = self._sample(cursor)
+            op.last = self._sample(cursor, "post_input")
             if self.rgb is None:
                 verdict = evaluate_condition('changed', before=self.baseline, after=op.last)
                 op.data['diff_ratio'] = verdict['diff_ratio']

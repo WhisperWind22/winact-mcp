@@ -124,6 +124,7 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
     check = inputs.preflight(context, tool, args, x=x, y=y, expected_hwnd=frame.window.hwnd,
                              fail_on_mismatch=True, require_control_lease=True, control_lease_token=op.token)
     if isinstance(check, ToolResultEnvelope):
+        op.diagnose_target_refusal(check.error or "", "preflight", *screen)
         raise FrameRefusal(check.error or "input_refused")
     if inputs.action_engine(context) is None:
         raise FrameRefusal("action_engine_unavailable")
@@ -174,6 +175,7 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
             delivery.check()
         except FrameRefusal as exc:
             refusal = str(exc)
+            op.record_target_change(exc, op.delivery_stage())
             raise
         except ActionDeliveryError as exc:
             op.data["input_sent"] = bool(op.data.get("input_sent") or exc.inserted)
@@ -182,7 +184,10 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
     result = inputs.execute_input_plan(context, plan, deliver_fn=deliver, backend_resolver=lambda _: backend)
     op.data["action_receipt"] = bounded_action_receipt(result)
     if result.status != "COMPLETED":
-        raise FrameRefusal(refusal or result.status.lower())
+        error = refusal or result.status.lower()
+        if refusal is None:
+            op.diagnose_target_refusal(error, op.delivery_stage(), *hits)
+        raise FrameRefusal(error)
 
 
 def scroll(op: CheckedAction, point: Point, direction: str, steps: int, interval_ms: int,
@@ -228,6 +233,7 @@ def keypress(op: CheckedAction, key: str, modifiers: Sequence[str], duration_ms:
                     d.held.key_up(name, d.name)
                 raise
             op.data["input_sent"] = True
+        op.data["last_confirmed_step"] = "pressed"
         d.wait(duration_ms)
         for name in reversed(keys):
             d.backend.key_up(name)

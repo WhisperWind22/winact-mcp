@@ -125,7 +125,8 @@ def test_fifty_points_and_one_bad_copy_preserve_later_refs_and_sheet():
                                     options=dict(limit=50, timeout_ms=0, delay_ms=0,
                                                  require_tooltip_match=False, capture_tooltips=True))
         data = result['data']
-        assert data['processed'] == 50 and data['confirmed'] == 49 and data['retry_indices'] == [1]
+        assert data['processed'] == 50 and data['confirmed'] == 49 and data['retry_indices'] == []
+        assert data['read_summary']['reasons'] == {'parse': {'unsupported_format': 1}}
         assert data['results'][1]['raw_text'] == 'unrecognized' and data['results'][-1]['text_ref'] == 'text:49'
         assert len(d.events) == 50 and blocks[0].type == 'image'
 

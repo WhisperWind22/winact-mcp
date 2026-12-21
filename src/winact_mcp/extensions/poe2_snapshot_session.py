@@ -28,6 +28,9 @@ class Session:
         self.samples: dict[Rectangle, Any] = {}
         self.thumbs: dict[Scrollbar, tuple[tuple[int, Any], ...]] = {}
         self.minimum_budget = 0
+        self.weapon_swap_pending = False
+        self.unverified_weapon_stats: set[tuple[str, Rectangle]] = set()
+        self.weapon_stat_baselines: dict[tuple[str, Rectangle], Any] = {}
         self.memo: dict[tuple[ReadKind, bool, tuple[int, ...], bytes], OCRReading] = {}
         self.capture()
 
@@ -135,6 +138,39 @@ class Session:
         if not self.stable(changes, baseline, cursor):
             raise FrameRefusal("panel_effect_unverified")
 
+    def settle_weapon_stats(self, stats: dict[str, Cell], baseline: Any,
+                            identity: tuple[Rectangle, ...]) -> None:
+        """Attribute each stat only after its own value changes and its pixels settle under the new set."""
+        fields = {(key, region(cell)): cell for key, cell in stats.items()}
+        self.unverified_weapon_stats = set(fields)
+        self.weapon_stat_baselines = {ref: self._read_cell(ref[0], cell, baseline) for ref, cell in fields.items()}
+        provable = {ref for ref, value in self.weapon_stat_baselines.items() if value is not None}
+        if not provable:
+            return
+        initial = previous = self.pixels
+        deadline = time.monotonic() + self.op.timeout / 1000
+        while deadline - time.monotonic() >= self.settle:
+            inputs.sleep(self.op.context, self.settle)
+            current = self.capture()
+            if any(not same_pixels(box.crop(initial), box.crop(current)) for box in identity):
+                raise FrameRefusal("weapon_set_unverified")
+            late = time.monotonic() > deadline
+            unverified = fields.keys() - provable
+            for ref in provable:
+                key, box = ref
+                if (late and ref in self.unverified_weapon_stats) or not same_pixels(
+                    box.crop(previous), box.crop(current)
+                ):
+                    unverified.add(ref)
+                    continue
+                value = self._read_cell(key, fields[ref], current)
+                if value is None or value == self.weapon_stat_baselines[ref]:
+                    unverified.add(ref)
+            self.unverified_weapon_stats = unverified
+            if not provable.intersection(unverified):
+                return
+            previous = current
+
     def hover(self, hit: Rectangle, changes: tuple[Rectangle, ...]) -> bool:
         baseline = self.pixels
         cursor = self.op.frame.screen(hit.center)
@@ -196,14 +232,14 @@ class Session:
     def text(self, region: Rectangle, pixels: Any = None, *, preserve_lines: bool = False) -> str | None:
         return _confirmed_text(self._ocr(region, pixels, "text", preserve_lines=preserve_lines))
 
-    def _percent(self, region: Rectangle, pixels: Any) -> str | None:
-        result = self._ocr(region, pixels, "percent")
-        if result.text and parse_value(clean(result.text), "percent") is not None:
+    def _numeric(self, region: Rectangle, pixels: Any, kind: ReadKind) -> str | None:
+        result = self._ocr(region, pixels, kind)
+        if result.text and parse_value(clean(result.text), kind) is not None:
             return _confirmed_text(result)
         # A known label may require text OCR. Do not use it to override
         # uncertain bare numeric evidence, or to supply a bare number itself.
         text = self.text(region, pixels)
-        return text if text and parse_value(clean(text), "percent") is None else None
+        return text if text and parse_value(clean(text), kind) is None else None
 
     def state(self, cell: StateSamples, pixels: Any = None) -> str | None:
         pixels = self.pixels if pixels is None else pixels
@@ -212,10 +248,20 @@ class Session:
         return matches[0] if len(matches) == 1 else None
 
     def read(self, key: str, cell: Cell, pixels: Any = None) -> Any:
+        ref = (key, region(cell))
+        if ref in self.unverified_weapon_stats:
+            return None
+        value = self._read_cell(key, cell, pixels)
+        # Subsequent captures may lose the proven changed value.
+        return None if ref in self.weapon_stat_baselines and value == self.weapon_stat_baselines[ref] else value
+
+    def _read_cell(self, key: str, cell: Cell, pixels: Any) -> Any:
         if isinstance(cell, StateSamples):
             raw = self.state(cell, pixels)
         elif key == "evasion_percent" or key.endswith("_resistance"):
-            raw = self._percent(cell, pixels)
+            raw = self._numeric(cell, pixels, "percent")
+        elif key == "level":
+            raw = self._numeric(cell, pixels, "number")
         else:
             raw = self.text(cell, pixels, preserve_lines=key == "supports")
         return None if raw is None else parse_cell(key, raw)

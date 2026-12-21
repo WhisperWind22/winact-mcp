@@ -27,7 +27,7 @@ _Guard = Annotated[Rectangle, Field(description="Stable frame-relative nonintera
 _Language = Annotated[Language, Field(description="Language of the local PoE 2 UI; auto tries installed recognizers.")]
 _Timeout = Annotated[StrictInt, Field(ge=350, le=3000, description="Maximum polling/copy time per checked step in milliseconds.")]
 _Settle = Annotated[StrictInt, Field(ge=50, le=250, description="Interval between confirming visual samples in milliseconds.")]
-_Character = Annotated[CharacterLayout, Field(description="Calibrated current Character title, weapon indicator and stat crops.")]
+_Character = Annotated[CharacterLayout, Field(description="Calibrated Character title, independent weapon controls and stats.")]
 _Skills = Annotated[SkillsLayout, Field(description="Calibrated Skills title, scrollbar, row fields and optional tooltip crops.")]
 _Constraints = Annotated[Constraints, Field(description="Caller-supplied inclusive stat floors, evaluated separately per weapon set.")]
 
@@ -49,7 +49,7 @@ def tool_handlers(context: ToolContext, *, checked: _Checked) -> dict[str, ToolH
         frame_id: _Frame, control_lease_token: _Lease, guard: _Guard, layout: _Character,
         constraints: _Constraints | None = None,
         check_weapon_sets: Annotated[list[WeaponSet], Field(max_length=2, description=(
-            "Read the active set when omitted; otherwise explicitly authorize checked X weapon-set taps for listed sets."
+            "When omitted, read visible stats without input. Checked X taps require both calibrated weapon controls."
         ))] | None = None,
         restore_original_set: Annotated[StrictBool, Field(description="Restore the originally verified set when changed.")] = True,
         language: _Language = "auto", timeout_ms: _Timeout = 1000, settle_ms: _Settle = 80,

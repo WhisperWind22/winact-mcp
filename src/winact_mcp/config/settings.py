@@ -34,24 +34,25 @@ SENSITIVE_KEYWORDS = (
 )
 
 
-_REDACTED_TEXT_MARKERS = (
-    "bearer ",
-    "token=",
-    "resume_id=",
-    "continuation_id=",
-    "password=",
-    "passwd=",
-    "secret=",
-    "api_key=",
-    "apikey=",
-    "authorization:",
-    "cookie:",
+_BEARER_RE = re.compile(r"""(?i)\bbearer[ \t]+[^\s,;"'\]}]+""")
+_SECRET_KEY = (
+    r"(?:[a-z0-9_-]+[_-])?token|(?:mcp[_-])?session[_-]id|resume[_-]id|continuation[_-]id|"
+    r"secret|password|passwd|api[_-]?key|authorization|credential|cookie|auth"
 )
-
-_BEARER_RE = re.compile(r"(?i)\bbearer\s+[^\s,;]+")
 _KEY_VALUE_RE = re.compile(
-    r"(?i)\b(token|renew_token|resume_id|continuation_id|secret|password|passwd|api[_-]?key|apikey|authorization|credential|cookie|auth)"
-    r"(\s*[:=]\s*)([^\s,;]+)"
+    rf"""(?ix)(?P<prefix>
+        (?<![\w-]) (?:
+            --(?:{_SECRET_KEY})(?:=|[ \t]+)
+          | (?:{_SECRET_KEY})["']?[ \t]*[:=][ \t]*
+        )
+    )
+    (?P<value>
+        "[^"\\\r\n]*(?:\\[^\r\n][^"\\\r\n]*)*(?:"|$)
+      | '[^'\\\r\n]*(?:\\[^\r\n][^'\\\r\n]*)*(?:'|$)
+      | \[REDACTED\]
+      | [^\s,;\]}}&#]+
+    )""",
+    re.MULTILINE,
 )
 _PRIVATE_PATH_RES = (
     re.compile(r"/Users/[^/\s]+"),
@@ -151,10 +152,13 @@ def _has_control_or_space(value: str) -> bool:
 
 def redact_text(value: str, replacement: str = "[REDACTED]") -> str:
     """Redact secret-like unstructured text and private user-home paths."""
-    redacted = _BEARER_RE.sub(f"Bearer {replacement}", value)
-    redacted = _KEY_VALUE_RE.sub(
-        lambda match: f"{match.group(1)}{match.group(2)}{replacement}", redacted
-    )
+    def replace_value(match: re.Match[str]) -> str:
+        first = match["value"][0]
+        quote = first if first in "\"'" else ""
+        return f"{match['prefix']}{quote}{replacement}{quote}"
+
+    redacted = _BEARER_RE.sub(lambda _: f"Bearer {replacement}", value)
+    redacted = _KEY_VALUE_RE.sub(replace_value, redacted)
     for pattern in _PRIVATE_PATH_RES:
         redacted = pattern.sub(replacement, redacted)
     return redacted
@@ -478,9 +482,12 @@ def validate_runtime_config(
     }
 
 
-def _is_sensitive_key(key: Any) -> bool:
-    normalized = str(key).lower().replace("-", "_")
-    if normalized == "auth":
+def _is_sensitive_key(key: str, value: Any) -> bool:
+    normalized = key.lower().replace("-", "_")
+    # Windows logon session IDs are integers, not MCP session references.
+    if normalized in ("auth", "mcp_session_id") or (
+        normalized == "session_id" and isinstance(value, str)
+    ):
         return True
     if any(marker in normalized for marker in SENSITIVE_KEYWORDS if marker != "auth"):
         return True
@@ -493,9 +500,9 @@ def redact_sensitive(value: Any, replacement: str = "[REDACTED]") -> Any:
         result: dict[str, Any] = {}
         for key, item in value.items():
             key_text = str(key)
-            result[key_text] = (
+            result[redact_text(key_text, replacement)] = (
                 replacement
-                if _is_sensitive_key(key_text)
+                if _is_sensitive_key(key_text, item)
                 else redact_sensitive(item, replacement)
             )
         return result

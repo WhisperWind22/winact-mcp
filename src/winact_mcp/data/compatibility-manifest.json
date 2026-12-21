@@ -7805,7 +7805,7 @@
             },
             "capture_mode": {
               "default": "full",
-              "description": "Full native pixels, downscaled overview, changed native crops, or just an action frame ID.",
+              "description": "Full native pixels, a read-only downscaled overview, changed native crops, or just an action frame ID.",
               "enum": [
                 "full",
                 "overview",
@@ -8085,6 +8085,75 @@
         "description": "Click once with optional modifiers. Check input_sent separately from effect_verified. Never replay on timeout.",
         "inputSchema": {
           "$defs": {
+            "ColorSample": {
+              "additionalProperties": false,
+              "properties": {
+                "rgb": {
+                  "items": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "title": "Rgb",
+                  "type": "array"
+                },
+                "tolerance": {
+                  "default": 0,
+                  "maximum": 48,
+                  "minimum": 0,
+                  "title": "Tolerance",
+                  "type": "integer"
+                },
+                "x": {
+                  "minimum": 0,
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "minimum": 0,
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "rgb"
+              ],
+              "title": "ColorSample",
+              "type": "object"
+            },
+            "ExpectedTransition": {
+              "additionalProperties": false,
+              "description": "Check fresh destination pixels after a title or foreground change; never reuse the source frame.",
+              "properties": {
+                "condition": {
+                  "$ref": "#/$defs/VisibleCondition",
+                  "description": "Expected pixel signature in destination window coordinates."
+                },
+                "hwnd": {
+                  "description": "Expected foreground window handle after input.",
+                  "exclusiveMinimum": 0,
+                  "title": "Hwnd",
+                  "type": "integer"
+                },
+                "pid": {
+                  "description": "Expected foreground process ID after input.",
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "hwnd",
+                "pid",
+                "condition"
+              ],
+              "title": "ExpectedTransition",
+              "type": "object"
+            },
             "NamedRegion": {
               "additionalProperties": false,
               "properties": {
@@ -8156,6 +8225,44 @@
               ],
               "title": "Rectangle",
               "type": "object"
+            },
+            "VisibleCondition": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "color",
+                    "panel",
+                    "tooltip",
+                    "checkbox",
+                    "button",
+                    "loading"
+                  ],
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "region": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Area containing only the evidence for this condition."
+                },
+                "samples": {
+                  "description": "Distinct region-local pixel samples of the expected state, all of which must match. Use a positive signature for hidden, unchecked, disabled or loaded, not a failed visible match.",
+                  "items": {
+                    "$ref": "#/$defs/ColorSample"
+                  },
+                  "maxItems": 16,
+                  "minItems": 2,
+                  "title": "Samples",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "region",
+                "kind",
+                "samples"
+              ],
+              "title": "VisibleCondition",
+              "type": "object"
             }
           },
           "properties": {
@@ -8180,6 +8287,12 @@
               "default": false,
               "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
               "title": "Compact",
+              "type": "boolean"
+            },
+            "compare_regions": {
+              "default": false,
+              "description": "Return a side-by-side before/after comparison for return_regions; before uses the original observed frame.",
+              "title": "Compare Regions",
               "type": "boolean"
             },
             "control_lease_token": {
@@ -8340,6 +8453,18 @@
               "description": "Observation budget in milliseconds (0–5000). Never retries input.",
               "title": "Timeout Ms",
               "type": "integer"
+            },
+            "verify_transition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ExpectedTransition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "After an observed title or foreground-window change, check the destination HWND, PID and a positive pixel signature in destination window coordinates. This does not prove input success or authorize more input; use a fresh observe before acting again."
             },
             "x": {
               "description": "Zero-based horizontal pixel in the original observe image.",
@@ -9861,6 +9986,31 @@
         "description": "Compare supplied PoE 2 item copies offline. Separate supported charge changes from stable differences. Equal properties alone cannot identify an instance.",
         "inputSchema": {
           "$defs": {
+            "DialogLayout": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                "currency": {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                "heading": {
+                  "$ref": "#/$defs/Landmark"
+                },
+                "item": {
+                  "$ref": "#/$defs/Rectangle"
+                }
+              },
+              "required": [
+                "heading",
+                "item",
+                "amount",
+                "currency"
+              ],
+              "title": "DialogLayout",
+              "type": "object"
+            },
             "ItemPosition": {
               "additionalProperties": false,
               "properties": {
@@ -9894,14 +10044,247 @@
               ],
               "title": "ItemPosition",
               "type": "object"
+            },
+            "Landmark": {
+              "additionalProperties": false,
+              "properties": {
+                "region": {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                "text": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "region",
+                "text"
+              ],
+              "title": "Landmark",
+              "type": "object"
+            },
+            "ListingAfter": {
+              "additionalProperties": false,
+              "properties": {
+                "check_id": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Check Id",
+                  "type": "string"
+                },
+                "control_lease_token": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Control Lease Token",
+                  "type": "string"
+                },
+                "lot": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ScanCopy"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null
+                },
+                "phase": {
+                  "const": "after",
+                  "title": "Phase",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "phase",
+                "control_lease_token",
+                "check_id"
+              ],
+              "title": "ListingAfter",
+              "type": "object"
+            },
+            "ListingBefore": {
+              "additionalProperties": false,
+              "properties": {
+                "control_lease_token": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "title": "Control Lease Token",
+                  "type": "string"
+                },
+                "dialog": {
+                  "$ref": "#/$defs/DialogLayout"
+                },
+                "expected": {
+                  "$ref": "#/$defs/ListingPrice"
+                },
+                "hwnd": {
+                  "exclusiveMinimum": 0,
+                  "title": "Hwnd",
+                  "type": "integer"
+                },
+                "language": {
+                  "default": "auto",
+                  "enum": [
+                    "auto",
+                    "en",
+                    "ru"
+                  ],
+                  "title": "Language",
+                  "type": "string"
+                },
+                "phase": {
+                  "const": "before",
+                  "title": "Phase",
+                  "type": "string"
+                },
+                "shop": {
+                  "$ref": "#/$defs/ShopBaseline"
+                },
+                "source": {
+                  "$ref": "#/$defs/ScanCopy"
+                }
+              },
+              "required": [
+                "phase",
+                "control_lease_token",
+                "hwnd",
+                "source",
+                "expected",
+                "dialog",
+                "shop"
+              ],
+              "title": "ListingBefore",
+              "type": "object"
+            },
+            "ListingPrice": {
+              "additionalProperties": false,
+              "properties": {
+                "amount": {
+                  "description": "Positive decimal amount.",
+                  "pattern": "^[0-9]{1,9}(?:[.,][0-9]{1,6})?$",
+                  "title": "Amount",
+                  "type": "string"
+                },
+                "currency": {
+                  "enum": [
+                    "exalted",
+                    "divine",
+                    "chaos"
+                  ],
+                  "title": "Currency",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "amount",
+                "currency"
+              ],
+              "title": "ListingPrice",
+              "type": "object"
+            },
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            },
+            "ScanCopy": {
+              "additionalProperties": false,
+              "description": "A usable row from the latest strict inspect_item/inspect_many on this lease.",
+              "properties": {
+                "operation_id": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Operation Id",
+                  "type": "string"
+                },
+                "text_ref": {
+                  "pattern": "^text:[a-zA-Z0-9_.:-]{1,128}$",
+                  "title": "Text Ref",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "operation_id",
+                "text_ref"
+              ],
+              "title": "ScanCopy",
+              "type": "object"
+            },
+            "ShopBaseline": {
+              "additionalProperties": false,
+              "properties": {
+                "destination": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Window-relative footprint where the new lot is expected."
+                },
+                "empty_reference": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Window-relative empty cell of the same shop grid."
+                },
+                "frame_id": {
+                  "description": "Saved observe frame of the shop before opening the dialog.",
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Frame Id",
+                  "type": "string"
+                },
+                "heading": {
+                  "$ref": "#/$defs/Landmark"
+                }
+              },
+              "required": [
+                "frame_id",
+                "heading",
+                "destination",
+                "empty_reference"
+              ],
+              "title": "ShopBaseline",
+              "type": "object"
             }
           },
           "properties": {
             "after": {
+              "anyOf": [
+                {
+                  "description": "Second complete English or Russian item copy.",
+                  "maxLength": 16384,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
               "description": "Second complete English or Russian item copy.",
-              "maxLength": 16384,
-              "title": "After",
-              "type": "string"
+              "title": "After"
             },
             "after_position": {
               "anyOf": [
@@ -9916,10 +10299,19 @@
               "description": "Second observed slot, if known."
             },
             "before": {
+              "anyOf": [
+                {
+                  "description": "First complete English or Russian item copy.",
+                  "maxLength": 16384,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
               "description": "First complete English or Russian item copy.",
-              "maxLength": 16384,
-              "title": "Before",
-              "type": "string"
+              "title": "Before"
             },
             "before_position": {
               "anyOf": [
@@ -9932,6 +10324,22 @@
               ],
               "default": null,
               "description": "First observed slot, if known."
+            },
+            "listing_check": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ListingBefore"
+                },
+                {
+                  "$ref": "#/$defs/ListingAfter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional live listing verification, without input. Phase before reads dialog and a shop baseline using a verified source-copy reference. Phase after checks the resulting lot and ~b/o after separate confirmation, including when the confirmation reply was lost. Omit offline arguments.",
+              "title": "Listing Check"
             },
             "movement_history": {
               "anyOf": [
@@ -9961,11 +10369,7 @@
               "type": "string"
             }
           },
-          "required": [
-            "before",
-            "after"
-          ],
-          "title": "compare_itemsArguments",
+          "title": "compareArguments",
           "type": "object"
         },
         "name": "compare_items",
@@ -12946,6 +13350,75 @@
         "description": "Press a physical scan-code key with optional modifiers in the foreground window.",
         "inputSchema": {
           "$defs": {
+            "ColorSample": {
+              "additionalProperties": false,
+              "properties": {
+                "rgb": {
+                  "items": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "title": "Rgb",
+                  "type": "array"
+                },
+                "tolerance": {
+                  "default": 0,
+                  "maximum": 48,
+                  "minimum": 0,
+                  "title": "Tolerance",
+                  "type": "integer"
+                },
+                "x": {
+                  "minimum": 0,
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "minimum": 0,
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "rgb"
+              ],
+              "title": "ColorSample",
+              "type": "object"
+            },
+            "ExpectedTransition": {
+              "additionalProperties": false,
+              "description": "Check fresh destination pixels after a title or foreground change; never reuse the source frame.",
+              "properties": {
+                "condition": {
+                  "$ref": "#/$defs/VisibleCondition",
+                  "description": "Expected pixel signature in destination window coordinates."
+                },
+                "hwnd": {
+                  "description": "Expected foreground window handle after input.",
+                  "exclusiveMinimum": 0,
+                  "title": "Hwnd",
+                  "type": "integer"
+                },
+                "pid": {
+                  "description": "Expected foreground process ID after input.",
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "hwnd",
+                "pid",
+                "condition"
+              ],
+              "title": "ExpectedTransition",
+              "type": "object"
+            },
             "NamedRegion": {
               "additionalProperties": false,
               "properties": {
@@ -13017,6 +13490,44 @@
               ],
               "title": "Rectangle",
               "type": "object"
+            },
+            "VisibleCondition": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "color",
+                    "panel",
+                    "tooltip",
+                    "checkbox",
+                    "button",
+                    "loading"
+                  ],
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "region": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Area containing only the evidence for this condition."
+                },
+                "samples": {
+                  "description": "Distinct region-local pixel samples of the expected state, all of which must match. Use a positive signature for hidden, unchecked, disabled or loaded, not a failed visible match.",
+                  "items": {
+                    "$ref": "#/$defs/ColorSample"
+                  },
+                  "maxItems": 16,
+                  "minItems": 2,
+                  "title": "Samples",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "region",
+                "kind",
+                "samples"
+              ],
+              "title": "VisibleCondition",
+              "type": "object"
             }
           },
           "properties": {
@@ -13024,6 +13535,12 @@
               "default": false,
               "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
               "title": "Compact",
+              "type": "boolean"
+            },
+            "compare_regions": {
+              "default": false,
+              "description": "Return a side-by-side before/after comparison for return_regions; before uses the original observed frame.",
+              "title": "Compare Regions",
               "type": "boolean"
             },
             "control_lease_token": {
@@ -13155,6 +13672,18 @@
               "minimum": 0,
               "title": "Settle Ms",
               "type": "integer"
+            },
+            "verify_transition": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ExpectedTransition"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "After an observed title or foreground-window change, check the destination HWND, PID and a positive pixel signature in destination window coordinates. This does not prove input success or authorize more input; use a fresh observe before acting again."
             }
           },
           "required": [
@@ -14197,6 +14726,18 @@
                   "description": "Wait for this visual state after one delivery.",
                   "title": "Verify State"
                 },
+                "verify_transition": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ExpectedTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "After a title or foreground change, verify the explicit destination. Stops the sequence and never authorizes more input."
+                },
                 "when": {
                   "anyOf": [
                     {
@@ -14405,6 +14946,18 @@
                   "description": "Wait for this visual state after one delivery.",
                   "title": "Verify State"
                 },
+                "verify_transition": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ExpectedTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "After a title or foreground change, verify the explicit destination. Stops the sequence and never authorizes more input."
+                },
                 "when": {
                   "anyOf": [
                     {
@@ -14452,6 +15005,35 @@
                 "end"
               ],
               "title": "Drag",
+              "type": "object"
+            },
+            "ExpectedTransition": {
+              "additionalProperties": false,
+              "description": "Check fresh destination pixels after a title or foreground change; never reuse the source frame.",
+              "properties": {
+                "condition": {
+                  "$ref": "#/$defs/VisibleCondition",
+                  "description": "Expected pixel signature in destination window coordinates."
+                },
+                "hwnd": {
+                  "description": "Expected foreground window handle after input.",
+                  "exclusiveMinimum": 0,
+                  "title": "Hwnd",
+                  "type": "integer"
+                },
+                "pid": {
+                  "description": "Expected foreground process ID after input.",
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "hwnd",
+                "pid",
+                "condition"
+              ],
+              "title": "ExpectedTransition",
               "type": "object"
             },
             "Keypress": {
@@ -14560,6 +15142,18 @@
                   "default": null,
                   "description": "Wait for this visual state after one delivery.",
                   "title": "Verify State"
+                },
+                "verify_transition": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ExpectedTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "After a title or foreground change, verify the explicit destination. Stops the sequence and never authorizes more input."
                 },
                 "when": {
                   "anyOf": [
@@ -14895,6 +15489,18 @@
                   "description": "Wait for this visual state after one delivery.",
                   "title": "Verify State"
                 },
+                "verify_transition": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ExpectedTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "After a title or foreground change, verify the explicit destination. Stops the sequence and never authorizes more input."
+                },
                 "when": {
                   "anyOf": [
                     {
@@ -15169,6 +15775,18 @@
                   "description": "Wait for this visual state after one delivery.",
                   "title": "Verify State"
                 },
+                "verify_transition": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/ExpectedTransition"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "After a title or foreground change, verify the explicit destination. Stops the sequence and never authorizes more input."
+                },
                 "when": {
                   "anyOf": [
                     {
@@ -15327,6 +15945,12 @@
               "default": false,
               "description": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
               "title": "Compact",
+              "type": "boolean"
+            },
+            "compare_regions": {
+              "default": false,
+              "description": "Return a side-by-side before/after comparison for return_regions; before uses the original observed frame.",
+              "title": "Compare Regions",
               "type": "boolean"
             },
             "control_lease_token": {
@@ -16311,13 +16935,71 @@
               ],
               "title": "Rectangle",
               "type": "object"
+            },
+            "Transfer": {
+              "additionalProperties": false,
+              "properties": {
+                "destination_after": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Destination After",
+                  "type": "string"
+                },
+                "destination_before": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Destination Before",
+                  "type": "string"
+                },
+                "destination_id": {
+                  "anyOf": [
+                    {
+                      "pattern": "^c[1-9][0-9]?r[1-9][0-9]?$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Destination Id"
+                },
+                "source_after": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Source After",
+                  "type": "string"
+                },
+                "source_before": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Source Before",
+                  "type": "string"
+                },
+                "source_id": {
+                  "pattern": "^c[1-9][0-9]?r[1-9][0-9]?$",
+                  "title": "Source Id",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source_before",
+                "source_after",
+                "destination_before",
+                "destination_after",
+                "source_id"
+              ],
+              "title": "Transfer",
+              "type": "object"
             }
           },
           "properties": {
+            "bind_transfer": {
+              "default": false,
+              "description": "Bind this capture to the current lease for transfer reconciliation.",
+              "title": "Bind Transfer",
+              "type": "boolean"
+            },
             "control_lease_token": {
               "anyOf": [
                 {
-                  "description": "Current lease token; required only when attaching copies.",
+                  "description": "Current lease token for attaching copies or transfer evidence.",
                   "type": "string"
                 },
                 {
@@ -16487,6 +17169,19 @@
               ],
               "default": null,
               "description": "Stable evidence of the selected tab, outside its grid."
+            },
+            "transfer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Transfer",
+                  "description": "Read-only reconciliation of two lease-bound snapshots per panel and a live cursor check."
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Read-only reconciliation of two lease-bound snapshots per panel and a live cursor check."
             }
           },
           "title": "inventory_diffArguments",
@@ -16572,7 +17267,7 @@
                       }
                     ]
                   },
-                  "description": "Frame-relative value crops for the currently visible stats, plus the active set indicator (I or II).",
+                  "description": "Frame-relative stat crops. The optional active_weapon_set label is reported but does not prove activation.",
                   "maxProperties": 24,
                   "minProperties": 1,
                   "propertyNames": {
@@ -16609,6 +17304,18 @@
                 "title": {
                   "$ref": "#/$defs/Rectangle",
                   "description": "Frame-relative crop of the visible Character panel heading."
+                },
+                "weapon_set_controls": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/WeaponSetControls"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Separate I and II controls classified against on/off visual samples. Required for swapping."
                 }
               },
               "required": [
@@ -16754,13 +17461,30 @@
               ],
               "title": "StateSamples",
               "type": "object"
+            },
+            "WeaponSetControls": {
+              "additionalProperties": false,
+              "properties": {
+                "i": {
+                  "$ref": "#/$defs/StateSamples"
+                },
+                "ii": {
+                  "$ref": "#/$defs/StateSamples"
+                }
+              },
+              "required": [
+                "i",
+                "ii"
+              ],
+              "title": "WeaponSetControls",
+              "type": "object"
             }
           },
           "properties": {
             "check_weapon_sets": {
               "anyOf": [
                 {
-                  "description": "Read the active set when omitted; otherwise explicitly authorize checked X weapon-set taps for listed sets.",
+                  "description": "When omitted, read visible stats without input. Checked X taps require both calibrated weapon controls.",
                   "items": {
                     "enum": [
                       "I",
@@ -16776,7 +17500,7 @@
                 }
               ],
               "default": null,
-              "description": "Read the active set when omitted; otherwise explicitly authorize checked X weapon-set taps for listed sets.",
+              "description": "When omitted, read visible stats without input. Checked X taps require both calibrated weapon controls.",
               "title": "Check Weapon Sets"
             },
             "constraints": {
@@ -16819,7 +17543,7 @@
             },
             "layout": {
               "$ref": "#/$defs/CharacterLayout",
-              "description": "Calibrated current Character title, weapon indicator and stat crops."
+              "description": "Calibrated Character title, independent weapon controls and stats."
             },
             "response_mode": {
               "default": "compact",
@@ -17157,7 +17881,7 @@
                 "max_scrolls": {
                   "default": 12,
                   "description": "Bound for each top/bottom traversal; one checked wheel notch at a time.",
-                  "maximum": 20,
+                  "maximum": 32,
                   "minimum": 0,
                   "title": "Max Scrolls",
                   "type": "integer"
@@ -17906,7 +18630,7 @@
                       }
                     ]
                   },
-                  "description": "Frame-relative value crops for the currently visible stats, plus the active set indicator (I or II).",
+                  "description": "Frame-relative stat crops. The optional active_weapon_set label is reported but does not prove activation.",
                   "maxProperties": 24,
                   "minProperties": 1,
                   "propertyNames": {
@@ -17943,6 +18667,18 @@
                 "title": {
                   "$ref": "#/$defs/Rectangle",
                   "description": "Frame-relative crop of the visible Character panel heading."
+                },
+                "weapon_set_controls": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/WeaponSetControls"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Separate I and II controls classified against on/off visual samples. Required for swapping."
                 }
               },
               "required": [
@@ -18253,7 +18989,7 @@
                 "max_scrolls": {
                   "default": 12,
                   "description": "Bound for each top/bottom traversal; one checked wheel notch at a time.",
-                  "maximum": 20,
+                  "maximum": 32,
                   "minimum": 0,
                   "title": "Max Scrolls",
                   "type": "integer"
@@ -18336,12 +19072,29 @@
               ],
               "title": "StateSamples",
               "type": "object"
+            },
+            "WeaponSetControls": {
+              "additionalProperties": false,
+              "properties": {
+                "i": {
+                  "$ref": "#/$defs/StateSamples"
+                },
+                "ii": {
+                  "$ref": "#/$defs/StateSamples"
+                }
+              },
+              "required": [
+                "i",
+                "ii"
+              ],
+              "title": "WeaponSetControls",
+              "type": "object"
             }
           },
           "properties": {
             "character": {
               "$ref": "#/$defs/CharacterLayout",
-              "description": "Calibrated current Character title, weapon indicator and stat crops."
+              "description": "Calibrated Character title, independent weapon controls and stats."
             },
             "confirm_try_on": {
               "description": "Explicitly authorize moving these two items, checked X/G taps, and inverse moves on rejection. A verified accepted trial leaves the candidate equipped and the original in the reserved slot.",
@@ -39876,6 +40629,10 @@
                 "middle"
               ]
             },
+            "compare_regions": {
+              "default": false,
+              "type": "boolean"
+            },
             "control_lease_token": {
               "type": "string"
             },
@@ -39971,6 +40728,12 @@
             "shift": {
               "default": false,
               "type": "boolean"
+            },
+            "verify_transition": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "x": {
               "type": "integer"
@@ -40940,7 +41703,10 @@
           "properties": {
             "after": {
               "maxLength": 16384,
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "after_position": {
               "type": [
@@ -40950,12 +41716,28 @@
             },
             "before": {
               "maxLength": 16384,
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "before_position": {
               "type": [
                 "object",
                 "null"
+              ]
+            },
+            "listing_check": {
+              "anyOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "movement_history": {
@@ -40977,10 +41759,6 @@
               ]
             }
           },
-          "required": [
-            "before",
-            "after"
-          ],
           "type": "object"
         },
         "name": "compare_items",
@@ -42735,6 +43513,10 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "compare_regions": {
+              "default": false,
+              "type": "boolean"
+            },
             "control_lease_token": {
               "type": "string"
             },
@@ -42808,6 +43590,12 @@
               "maximum": 5000,
               "minimum": 0,
               "type": "integer"
+            },
+            "verify_transition": {
+              "type": [
+                "object",
+                "null"
+              ]
             }
           },
           "required": [
@@ -43287,6 +44075,10 @@
               "maxItems": 12,
               "minItems": 1,
               "type": "array"
+            },
+            "compare_regions": {
+              "default": false,
+              "type": "boolean"
             },
             "control_lease_token": {
               "type": "string"
@@ -43773,6 +44565,10 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "bind_transfer": {
+              "default": false,
+              "type": "boolean"
+            },
             "control_lease_token": {
               "type": [
                 "string",
@@ -43855,6 +44651,12 @@
               ]
             },
             "tab_guard": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "transfer": {
               "type": [
                 "object",
                 "null"

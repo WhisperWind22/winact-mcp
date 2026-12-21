@@ -17,7 +17,7 @@ from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core import gestures, input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.effect import EffectSpace, EffectWatch
-from winact_mcp.core.frame_images import crop_sheet, delta_regions, overview, validate_named_regions
+from winact_mcp.core.frame_images import comparison_sheet, crop_sheet, delta_regions, overview, validate_named_regions
 from winact_mcp.core.frame_target import FrameTarget, same_pixels
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
 from winact_mcp.core.scan import (
@@ -25,7 +25,7 @@ from winact_mcp.core.scan import (
 )
 from winact_mcp.core.scan_guard import ScanGuard, clear_initial_card
 from winact_mcp.core.sequence import (
-    Actions, Button, Direction, Duration, Interval, Method, Position, Steps, Text, execute_sequence,
+    Actions, Button, Direction, Duration, ExpectedTransition, Interval, Method, Position, Steps, Text, execute_sequence,
 )
 from winact_mcp.schemas import ImagePayload, ImageToolResultEnvelope, ToolResultEnvelope, full_response
 from winact_mcp.state.control_state import ControlLeaseExpiredError, LeaseActivity
@@ -37,7 +37,7 @@ from winact_mcp.state.scan_results import Checkpoint, Scan, ScanResults
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
 from winact_mcp.tools.inventory_diff import InventoryDiff
-from winact_mcp.tools.observe import _MAX_BINARY_BYTES, _MAX_FRAME_PIXELS, _capture_frame, _json
+from winact_mcp.tools.observe import _MAX_BINARY_BYTES, _MAX_FRAME_PIXELS, _capture_frame, _json, _region_in_window
 
 Lifetime = Annotated[StrictInt, Field(ge=1, le=120)]
 Quality = Annotated[StrictInt, Field(ge=1, le=100)]
@@ -53,7 +53,7 @@ ImageFormat = Annotated[Literal["png", "jpeg", "webp"], Field(description=(
     "PNG preserves text and fine detail; select JPEG or WebP for overviews only when the client supports it."
 ))]
 CaptureMode = Annotated[Literal["full", "overview", "delta", "id_only"], Field(description=(
-    "Full native pixels, downscaled overview, changed native crops, or just an action frame ID."
+    "Full native pixels, a read-only downscaled overview, changed native crops, or just an action frame ID."
 ))]
 BaselineFrame = Annotated[str, Field(description=(
     "Image reference to compare in delta mode; defaults to the latest matching capture."
@@ -73,6 +73,9 @@ OriginalRef = Annotated[str, Field(description="Retrieve native PNG by image_ref
 ReturnRegions = Annotated[list[NamedRegion], Field(min_length=1, max_length=16, description=(
     "Named window-relative result crops to transmit after input. Implies return_frame."
 ))]
+CompareRegions = Annotated[StrictBool, Field(description=(
+    "Return a side-by-side before/after comparison for return_regions; before uses the original observed frame."
+))]
 Settle = Annotated[StrictInt, Field(ge=0, le=5000, description=(
     "Milliseconds to wait after input before collecting a result frame; the target and cursor must remain stable."
 ))]
@@ -81,12 +84,17 @@ IdOnly = Annotated[StrictBool, Field(description="Issue a fresh guarded result f
 _TARGET_FAILURES = frozenset({"target_mismatch", "window_or_display_changed", "display_topology_unavailable"})
 
 
+def _frame_remaining_ms(frame: Frame) -> int:
+    return max(0, int((frame.expires - time.monotonic()) * 1000))
+
+
 def _capture_metadata(frame: Frame) -> dict[str, Any]:
     window, scope = frame.window, frame.region
     return {
-        "expires_in_ms": max(0, int((frame.expires - time.monotonic()) * 1000)),
+        "expires_in_ms": _frame_remaining_ms(frame),
         "hwnd": window.hwnd, "process_id": window.pid, "process": window.process,
         "title": window.title, "window_rect": window.bounds.as_monitor(), "region": scope.as_monitor(),
+        "region_in_window": _region_in_window(scope, window.bounds),
         "topology_generation": window.generation, "scale": 1,
         "coordinate_space": "virtual_physical_px", "origin": [scope.left, scope.top],
     }
@@ -124,6 +132,10 @@ def _image(tool: str, data: dict[str, Any], pixels: Any = None,
             raise FrameRefusal("image_unavailable") from None
         # Never lose the delivery receipt because a diagnostic image was too large.
         result.data["image_unavailable"] = True
+        if result.data.get("evidence_pair", {}).get("status") == "captured":
+            result.data["evidence_pair"] = {
+                "operation_id": result.data["operation_id"], "status": "unavailable", "reason": "image_unavailable",
+            }
         result.text = _json(result.data)
         return result
     result.image = ImagePayload(media_type=media, width=width, height=height, bytes=len(payload))
@@ -185,13 +197,14 @@ class _Checked:
                     raise FrameRefusal("policy_denied")
                 self.scans.require_idle()
                 if original_ref is not None:
-                    frame = self.frames.reference(original_ref)
+                    frame = self.frames.image_reference(original_ref)
                     if hwnd != frame.window.hwnd:
                         raise FrameRefusal("image_reference_mismatch")
                     self.target.check(frame)
                     data = _capture_metadata(frame)
                     del data["expires_in_ms"]
-                    return _image("observe", {**data, "image_ref": original_ref, "historical": True}, frame.pixels)
+                    return _image("observe", {**data, "image_ref": original_ref, "historical": True,
+                                              "actionable": False}, frame.pixels)
                 if capture_mode != "delta" and (baseline_frame_id is not None or ignore_regions):
                     raise FrameRefusal("delta_options_require_delta")
                 frame = self.target.observe(hwnd, region, ttl_seconds=ttl_seconds)
@@ -220,11 +233,18 @@ class _Checked:
                         view = None
                         delta_data["same_as"] = previous[0]
                 key = self.frames.issue(frame, retain_image=True)
-                data = {**_capture_metadata(frame), "frame_id": key, "image_ref": key, **delta_data}
-                if capture_mode == "overview" and pixels is not None:
-                    pixels = overview(pixels)
-                    data.update(image_scale_x=pixels.shape[1] / frame.region.width,
-                                image_scale_y=pixels.shape[0] / frame.region.height)
+                data = {**_capture_metadata(frame), "image_ref": self.frames.image_ref(key), **delta_data}
+                if capture_mode == "overview":
+                    # Retain the original image for original_ref/deduplication,
+                    # but retire the action capability before returning any ID.
+                    self.frames.consume(key, continuation=False)
+                    data["actionable"] = False
+                    if pixels is not None:
+                        pixels = overview(pixels)
+                        data.update(image_scale_x=pixels.shape[1] / frame.region.width,
+                                    image_scale_y=pixels.shape[0] / frame.region.height)
+                else:
+                    data["frame_id"] = key
                 result = _image("observe", data, pixels, image_format=image_format, jpeg_quality=jpeg_quality)
                 if view is not None:
                     self.frames.mark_view(key, view)
@@ -246,7 +266,11 @@ class _Checked:
             baseline_id, baseline = prior
         else:
             try:
-                baseline = self.frames.reference(baseline_id)
+                if baseline_id.startswith("image:"):
+                    baseline = self.frames.image_reference(baseline_id)
+                else:
+                    baseline = self.frames.reference(baseline_id)
+                    baseline_id = self.frames.image_ref(baseline_id)
             except FrameRefusal:
                 return frame.pixels, frame, {"delta_status": "baseline_unavailable"}
             if baseline.window != frame.window or baseline.region != frame.region:
@@ -485,6 +509,11 @@ class _Checked:
                 if not indices and (retry_only or not state.confirmed):
                     raise FrameRefusal("no_pending_points")
                 page = [points[i] for i in indices]
+                transfer_targets = {}
+                if guard_mode == "strict" and isinstance(active_guard, ScanGuard):
+                    transfer_targets = self.inventory.inspection_targets(
+                        self.target, op.frame, token, points, active_guard.explicit,
+                    )
                 if auto_lease and page:
                     if any(inputs.registry(self.context).snapshot()["counts"].values()):
                         raise FrameRefusal("held_input")
@@ -529,11 +558,16 @@ class _Checked:
                             clear_hover(op, scan, guard)
                             revalidate_hover(op, points, guard, guard_mode, layout)
                         op.frame = replace(op.frame, expires=time.monotonic() + FRAME_TTL)
-                    scan_point(op, scan, point, active_guard, images=images, delay=delay,
+                    transfer_target = transfer_targets.get(point.id)
+                    if isinstance(active_guard, ScanGuard):
+                        active_guard.inventory_footprint = transfer_target[1] if transfer_target else None
+                    scan_point(op, scan, point, active_guard, point_index=indices[index], images=images, delay=delay,
                                allow_ownerless=allow_ownerless, compact=compact, guard_mode=guard_mode)
                     row = scan.rows[-1]
                     row["index"] = indices[index]
                     state.advance(indices[index], row)
+                    if transfer_target is not None and row["usable"]:
+                        scan.inventory_evidence[point.id] = transfer_target[0]
             more = state.next_index < len(points)
             data["effect_verified"] = bool(scan.rows) and all(row["status"] == "ok" for row in scan.rows)
             data["last_confirmed_step"] = ("page_completed" if more else "scan_completed") if page else "layout_verified"
@@ -570,7 +604,7 @@ class _Checked:
                                        if summarize and tool == "inspect_many" else scan.rows)
                     self.scans.finish(scan)
                     self.history.record(frame_id, token, tool, data, error)
-        if scan and tool == "inspect_many" and scan.rows and (images or scan.images):
+        if scan and tool == "inspect_many" and scan.rows and not compact and (images or scan.images):
             from winact_mcp.core.tooltip import contact_sheet
 
             sheet = contact_sheet([(point.id, scan.images.get(f"image:{point.id}")) for point in page], columns)
@@ -596,7 +630,7 @@ class _Checked:
 
         with ocr_session():
             return await self._scan("inspect_many", frame_id, control_lease_token, points, guard,
-                                    timeout_ms, delay_ms, columns, capture_tooltips and not compact,
+                                    timeout_ms, delay_ms, columns, capture_tooltips,
                                     self._poe2_allow_ownerless and allow_ownerless, start_index,
                                     guards, resume_id, retry_only, compact, guard_mode, require_tooltip_match, limit,
                                     auto_lease)
@@ -664,7 +698,11 @@ class _Checked:
         snapshot_id: Annotated[str, Field(description="Current snapshot ID when attaching a finished inspect_many scan.")] | None = None,
         inspection_operation_id: Annotated[str, Field(
             description="Live inspect_many operation using this frame, inspect_points and tab_guard as a guard.")] | None = None,
-        control_lease_token: Annotated[str, Field(description="Current lease token; required only when attaching copies.")] | None = None,
+        control_lease_token: Annotated[str, Field(description="Current lease token for attaching copies or transfer evidence.")] | None = None,
+        bind_transfer: Annotated[StrictBool, Field(
+            description="Bind this capture to the current lease for transfer reconciliation.")] = False,
+        transfer: Annotated[InventoryDiff.Transfer, Field(
+            description="Read-only reconciliation of two lease-bound snapshots per panel and a live cursor check.")] | None = None,
     ) -> ToolResultEnvelope:
         from winact_mcp.extensions.grid_calibration import calibrate
 
@@ -673,8 +711,18 @@ class _Checked:
             try:
                 if not all(self.context.check_policy(name, {}) for name in (tool, "grid_scan", "screenshot")):
                     raise FrameRefusal("policy_denied")
-                if snapshot_id is not None:
-                    if (any(value is not None for value in (
+                if transfer is not None:
+                    if bind_transfer or any(value is not None for value in (
+                            frame_id, region, size, rows, empty_reference, outline_rgb, tab_guard, previous_id,
+                            snapshot_id, inspection_operation_id)):
+                        raise FrameRefusal("invalid_inventory_evidence")
+                    token = control_lease_token or ""
+                    self._authorize(tool, token)
+                    self._authorize("get_clipboard", token)
+                    data = self.inventory.reconcile(transfer, token, self.target)
+                    self.lease.check_expiry()
+                elif snapshot_id is not None:
+                    if (bind_transfer or any(value is not None for value in (
                             frame_id, region, size, rows, empty_reference, outline_rgb, tab_guard, previous_id))
                             or inspection_operation_id is None):
                         raise FrameRefusal("invalid_inventory_evidence")
@@ -697,11 +745,18 @@ class _Checked:
                         region, size = calibrate(frame.pixels, size)
                     elif size is None:
                         raise FrameRefusal("invalid_grid_size")
+                    token = None
+                    if bind_transfer:
+                        token = control_lease_token or ""
+                        self._authorize(tool, token)
+                        self.target.validate(frame, (region, tab_guard, empty_reference), (), frame.cursor, {})
+                        self.lease.check_expiry()
                     data = self.inventory.capture(frame_id, frame, region, size, rows, empty_reference, outline_rgb,
-                                                  tab_guard, previous_id)
+                                                  tab_guard, previous_id, token=token)
                 return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
-            except FrameRefusal as exc:
-                return ToolResultEnvelope(tool=tool, status="error", error=str(exc), text="{}")
+            except (FrameRefusal, ControlLeaseExpiredError) as exc:
+                reason = str(exc) if isinstance(exc, FrameRefusal) else "control_lease_expired"
+                return ToolResultEnvelope(tool=tool, status="error", error=reason, text="{}")
 
     def pan_checked(self, frame_id: str, start: tuple[StrictInt, StrictInt], end: tuple[StrictInt, StrictInt],
                     guard: Rectangle, landmarks: list[Rectangle], control_lease_token: str,
@@ -718,12 +773,17 @@ class _Checked:
              return_frame: bool = False, compact: bool = False, image_format: ImageFormat = "png",
              jpeg_quality: int = 85, return_regions: list[NamedRegion] | None = None,
              settle_ms: int = 0, id_only: bool = False, panel_guard: Rectangle | None = None,
+             expected_transition: ExpectedTransition | None = None, compare_regions: bool = False,
              **initial: Any) -> ImageToolResultEnvelope:
         data = {"operation_id": secrets.token_hex(16), "input_sent": False,
                 "effect_verified": False, "last_confirmed_step": "none", **initial}
         error = None
         op = None
         consumed = False
+        if compare_regions:
+            data["evidence_pair"] = {
+                "operation_id": data["operation_id"], "status": "unavailable", "reason": "after_unavailable",
+            }
         return_frame = return_frame or return_regions is not None or id_only or settle_ms > 0
         with self.lease.operation():
             try:
@@ -735,31 +795,48 @@ class _Checked:
                     raise FrameRefusal("invalid_timeout")
                 if any(inputs.registry(self.context).snapshot()["counts"].values()):
                     raise FrameRefusal("held_input")
+                op = CheckedAction(self.context, self.target, frame, token, timeout, data)
+                if expected_transition is not None and data.get("guard_mode") == "off":
+                    raise FrameRefusal("transition_requires_guard")
+                if compare_regions and (not return_regions or id_only):
+                    raise FrameRefusal("comparison_requires_return_regions")
                 scope = frame.region
                 crops: list[tuple[str, Rectangle]] = []
                 if return_frame:
                     self._authorize("observe", token)
                     self._authorize("screenshot", token)
-                    scope, crops = self._result_scope(frame, return_regions)
+                    scope, crops = self._result_scope(frame, return_regions, paired=compare_regions)
                 self.target.check_state(frame)
-                op = CheckedAction(self.context, self.target, frame, token, timeout, data)
+                before_failure = self._pair_before(frame, scope, crops) if compare_regions else None
                 action(op)
+                if expected_transition is not None:
+                    raise FrameRefusal("target_transition_not_observed")
                 if return_frame:
-                    self._attach_result_frame(op, frame, scope, crops, settle_ms, id_only or compact, panel_guard)
+                    self._attach_result_frame(op, frame, scope, crops, settle_ms, id_only or compact, panel_guard,
+                                              compare_regions=compare_regions, before_failure=before_failure)
             except FrameRefusal as exc:
                 error = str(exc)
+                if op is not None:
+                    op.record_target_change(exc, op.delivery_stage())
             except ControlLeaseExpiredError:
                 error = "control_lease_expired"
             except Exception:
                 error = "operation_unavailable"
+            if op is not None and expected_transition is not None:
+                expected_transition.verify(op)
+                data["task_result"] = (data["transition_verification"]["status"]
+                                       if data["input_sent"] is not False else "not_checked")
             if return_frame and error is not None:
                 data["result_frame_status"] = "not_captured"
             if error == "stale_frame":
                 data["frame_invalid_reason"] = "expired" if consumed else self.frames.invalid_reason(frame_id)
+                if data["frame_invalid_reason"] == "expired":
+                    data["source_expires_in_ms"] = 0
             if error in _TARGET_FAILURES:
                 self.frames.discard(reason=error)
             # A stale replay or wrong owner must never overwrite the original receipt.
             if consumed:
+                data["source_expires_in_ms"] = _frame_remaining_ms(frame)
                 self.history.record(frame_id, token, tool, data, error)
                 if tool == "move_verified" and not error and data.get("mode") in ("poe2", "recover"):
                     self.move_journal.record(token, frame_id, data)
@@ -775,8 +852,9 @@ class _Checked:
                                 data["history_ref"] = scan.rows[0]["history_ref"]
                     _save_details(scan, data, error)
                     self.scans.finish(scan)
-        show_evidence = (not compact and (return_frame or not self.compact or error or not data["effect_verified"])
-                         and (not id_only or error is not None))
+        show_evidence = (data.get("evidence_pair", {}).get("status") == "captured"
+                         or (not compact and (return_frame or not self.compact or error or not data["effect_verified"])
+                             and (not id_only or error is not None)))
         if compact:
             data = _summary(data, omit_text=True)
             data.pop("action_receipt", None)
@@ -785,23 +863,71 @@ class _Checked:
         return _image(tool, data, op.last if op and show_evidence else None, error,
                       image_format="png" if return_regions else image_format, jpeg_quality=jpeg_quality)
 
-    def _result_scope(self, frame: Frame, regions: list[NamedRegion] | None
+    def _result_scope(self, frame: Frame, regions: list[NamedRegion] | None, *, paired: bool
                       ) -> tuple[CaptureRegion, list[tuple[str, Rectangle]]]:
         if regions is None:
             return frame.region, []
-        validate_named_regions(regions)
+        validate_named_regions(regions, paired=paired)
         scope = self.target.result_scope(frame, list(regions))
         dx = frame.window.bounds.left - scope.left
         dy = frame.window.bounds.top - scope.top
         crops = [(r.id, Rectangle(left=r.left + dx, top=r.top + dy, width=r.width, height=r.height)) for r in regions]
         return scope, crops
 
+    @staticmethod
+    def _pair_bounds(scope: CaptureRegion, crops: list[tuple[str, Rectangle]]) -> tuple[CaptureRegion, ...]:
+        return tuple(CaptureRegion(scope.left + r.left, scope.top + r.top, r.width, r.height) for _, r in crops)
+
+    def _pair_before(self, frame: Frame, scope: CaptureRegion, crops: list[tuple[str, Rectangle]]) -> str | None:
+        regions = self._pair_bounds(scope, crops)
+        old = frame.region
+        left, top = min(r.left for r in regions), min(r.top for r in regions)
+        right = max(r.left + r.width for r in regions)
+        bottom = max(r.top + r.height for r in regions)
+        if (left < old.left or top < old.top or right > old.left + old.width or bottom > old.top + old.height):
+            return "before_not_comparable"
+        failure = self.target.regions_unoccluded(frame, regions)
+        if failure is not None:
+            return f"before_{failure}"
+        # Check the original observation against a newly ownership-checked
+        # capture. A clear Z-order now cannot certify old foreign pixels.
+        try:
+            current = self.target.capture(CaptureRegion(left, top, right - left, bottom - top))
+        except (OSError, FrameRefusal):
+            return "before_capture_unavailable"
+        failure = self.target.regions_unoccluded(frame, regions)
+        if failure is not None:
+            return f"before_{failure}"
+        frame.check_age()
+        self.lease.check_expiry()
+        for r in regions:
+            x, y = r.left - left, r.top - top
+            original_x, original_y = r.left - old.left, r.top - old.top
+            if not same_pixels(
+                current[y:y + r.height, x:x + r.width],
+                frame.pixels[original_y:original_y + r.height, original_x:original_x + r.width],
+            ):
+                return "before_changed"
+        return None
+
     def _attach_result_frame(self, op: CheckedAction, original: Frame, scope: CaptureRegion,
                              crops: list[tuple[str, Rectangle]], settle_ms: int, hide: bool,
-                             panel_guard: Rectangle | None) -> None:
+                             panel_guard: Rectangle | None, *, compare_regions: bool,
+                             before_failure: str | None) -> None:
         try:
             regions = tuple(r for _, r in crops)
-            fresh = op.result_frame(scope, settle_ms, regions)
+            failure = before_failure
+            check_pair = compare_regions and failure is None and op.data["input_sent"] is True
+            projected = self._pair_bounds(scope, crops) if check_pair else ()
+
+            def check_evidence() -> None:
+                nonlocal failure
+                if failure is None:
+                    reason = self.target.regions_unoccluded(original, projected)
+                    if reason is not None:
+                        failure = f"after_{reason}"
+
+            fresh = op.result_frame(scope, settle_ms, regions, check_evidence=check_evidence if check_pair else None)
             guards = original.guards + ((panel_guard,) if panel_guard is not None else ())
             dx, dy = original.region.left - scope.left, original.region.top - scope.top
             if guards and (dx or dy):
@@ -810,14 +936,28 @@ class _Checked:
             fresh = replace(fresh, guards=guards or regions or (_whole_frame(fresh),))
             details = _capture_metadata(fresh)
             pixels = None
-            if not hide:
-                if crops:
-                    details["regions"], pixels = crop_sheet(fresh, crops)
-                else:
-                    pixels = fresh.pixels
+            comparison = None
+            if check_pair and failure is None:
+                comparison = comparison_sheet(original, fresh, crops)
+            if comparison is not None:
+                pairs, pixels = comparison
+                details["evidence_pair"] = {
+                    "operation_id": op.data["operation_id"], "status": "captured", "actionable": False,
+                    "regions": pairs,
+                }
+            else:
+                if compare_regions:
+                    op.data["evidence_pair"]["reason"] = (
+                        failure or "before_not_comparable" if op.data["input_sent"] is True else "input_not_sent"
+                    )
+                if not hide:
+                    if crops:
+                        details["regions"], pixels = crop_sheet(fresh, crops)
+                    else:
+                        pixels = fresh.pixels
             key = self.frames.issue(fresh, retain_image=not crops)
             if not crops:
-                details["image_ref"] = key
+                details["image_ref"] = self.frames.image_ref(key)
             op.data.update(details, frame_id=key, result_frame_status="captured")
             op.last = pixels
         except ControlLeaseExpiredError:
@@ -838,7 +978,9 @@ class _Checked:
                     image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
                     duration_ms: Duration = 0, effect_space: EffectSpace = "frame",
                     return_regions: ReturnRegions | None = None, settle_ms: Settle = 0,
-                    id_only: IdOnly = False) -> ImageToolResultEnvelope:
+                    id_only: IdOnly = False,
+                    verify_transition: ExpectedTransition | None = None,
+                    compare_regions: CompareRegions = False) -> ImageToolResultEnvelope:
         def click(op: CheckedAction) -> None:
             watch = EffectWatch(op, effect, effect_space, rgb) if effect_space == "window" else None
             cursor = op.frame.screen((x, y))
@@ -850,7 +992,8 @@ class _Checked:
 
         return self._run(
             "act_checked", frame_id, control_lease_token, timeout_ms, click,
-            guard_mode=guard_mode, ctrl=ctrl, button=button, shift=shift, alt=alt,
+            expected_transition=verify_transition, compare_regions=compare_regions, guard_mode=guard_mode, ctrl=ctrl,
+            button=button, shift=shift, alt=alt,
             return_frame=return_frame, compact=compact, image_format=image_format, jpeg_quality=jpeg_quality,
             return_regions=return_regions, settle_ms=settle_ms, id_only=id_only, panel_guard=guard,
         )
@@ -862,10 +1005,13 @@ class _Checked:
                        return_frame: StrictBool = False, compact: StrictBool = False,
                        image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
                        return_regions: ReturnRegions | None = None, settle_ms: Settle = 0,
-                       id_only: IdOnly = False) -> ImageToolResultEnvelope:
+                        id_only: IdOnly = False) -> ImageToolResultEnvelope:
+        def scroll(op: CheckedAction) -> None:
+            op.record_point_geometry((x, y))
+            gestures.scroll(op, (x, y), direction, steps, interval_ms, ctrl, shift, guard, guard_mode)
+
         return self._run(
-            "scroll_checked", frame_id, control_lease_token, 0,
-            lambda op: gestures.scroll(op, (x, y), direction, steps, interval_ms, ctrl, shift, guard, guard_mode),
+            "scroll_checked", frame_id, control_lease_token, 0, scroll,
             guard_mode=guard_mode, return_frame=return_frame, compact=compact,
             image_format=image_format, jpeg_quality=jpeg_quality,
             return_regions=return_regions, settle_ms=settle_ms, id_only=id_only, panel_guard=guard,
@@ -877,10 +1023,13 @@ class _Checked:
                          return_frame: StrictBool = False, compact: StrictBool = False,
                          image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
                          return_regions: ReturnRegions | None = None, settle_ms: Settle = 0,
-                         id_only: IdOnly = False) -> ImageToolResultEnvelope:
+                         id_only: IdOnly = False,
+                         verify_transition: ExpectedTransition | None = None,
+                         compare_regions: CompareRegions = False) -> ImageToolResultEnvelope:
         return self._run(
             "keypress_checked", frame_id, control_lease_token, 0,
             lambda op: gestures.keypress(op, key, modifiers or (), duration_ms, guard, guard_mode),
+            expected_transition=verify_transition, compare_regions=compare_regions,
             guard_mode=guard_mode, return_frame=return_frame, compact=compact,
             image_format=image_format, jpeg_quality=jpeg_quality,
             return_regions=return_regions, settle_ms=settle_ms, id_only=id_only, panel_guard=guard,
@@ -908,9 +1057,12 @@ class _Checked:
                      image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
                      return_regions: ReturnRegions | None = None, settle_ms: Settle = 0,
                      id_only: IdOnly = False) -> ImageToolResultEnvelope:
+        def drag(op: CheckedAction) -> None:
+            op.record_point_geometry(start.point, endpoint=end.point)
+            gestures.drag(op, start.point, end.point, button, duration_ms, guard, guard_mode)
+
         return self._run(
-            "drag_checked", frame_id, control_lease_token, 0,
-            lambda op: gestures.drag(op, start.point, end.point, button, duration_ms, guard, guard_mode),
+            "drag_checked", frame_id, control_lease_token, 0, drag,
             guard_mode=guard_mode, return_frame=return_frame, compact=compact,
             image_format=image_format, jpeg_quality=jpeg_quality,
             return_regions=return_regions, settle_ms=settle_ms, id_only=id_only, panel_guard=guard,
@@ -923,11 +1075,12 @@ class _Checked:
                         return_frame: StrictBool = False, compact: StrictBool = False,
                         image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
                         return_regions: ReturnRegions | None = None, settle_ms: Settle = 0,
-                        id_only: IdOnly = False) -> ImageToolResultEnvelope:
+                        id_only: IdOnly = False, compare_regions: CompareRegions = False) -> ImageToolResultEnvelope:
         return self._run(
             "action_sequence", frame_id, control_lease_token, timeout_ms,
             lambda op: execute_sequence(op, actions, guard, guard_mode, stop_on_error, require_effect),
-            guard_mode=guard_mode, return_frame=return_frame, compact=compact,
+            task_result="not_checked", guard_mode=guard_mode, return_frame=return_frame, compact=compact,
+            compare_regions=compare_regions,
             image_format=image_format, jpeg_quality=jpeg_quality,
             return_regions=return_regions, settle_ms=settle_ms, id_only=id_only, panel_guard=guard,
         )
@@ -1000,8 +1153,12 @@ def tool_handlers(context: ToolContext, *, compact: bool = False, poe2: bool = F
     )}
     if poe2:
         from winact_mcp.extensions.plan_execution import PlanExecutor
+        from winact_mcp.extensions.poe2_listing import COMPOSITION_KEY
         from winact_mcp.tools.poe2_snapshots import tool_handlers as snapshot_handlers
 
+        listing = context.backends.pop(COMPOSITION_KEY, None)
+        if listing is not None:
+            listing.checked = app
         handlers.update(snapshot_handlers(context, checked=app))
         executor = PlanExecutor(app)
         handlers.update(execute_inventory_plan=executor.execute_inventory_plan,

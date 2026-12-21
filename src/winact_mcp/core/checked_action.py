@@ -9,16 +9,20 @@ from typing import Any, Literal
 
 from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.action_engine import ActionDeliveryError, ActionPlan, CaptureObservation, bounded_action_receipt
-from winact_mcp.core.display_topology import CoordinateRequest
-from winact_mcp.core.frame_target import FrameTarget, same_pixels
+from winact_mcp.core.action_engine import (
+    ActionDeliveryError, ActionPlan, ActionTargetMismatchError, CaptureObservation, bounded_action_receipt,
+)
+from winact_mcp.core.display_topology import CoordinateRequest, DisplayTopologyUnavailable
+from winact_mcp.core.frame_target import FrameTarget, TargetChanged, same_pixels
 from winact_mcp.schemas import ToolResultEnvelope
+from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.input_state import OwnerScopedHeldInputRegistry
 from winact_mcp.tools.context import ToolContext
 
 
 GuardMode = Literal["strict", "relaxed", "off"]
+TargetStage = Literal["preflight", "during_input", "post_input", "result_frame"]
 
 
 class CheckedAction:
@@ -33,7 +37,65 @@ class CheckedAction:
         self.last: Any = None
         self.before_gesture: Callable[[], None] | None = None
 
-    def result_frame(self, scope: CaptureRegion, settle_ms: int, regions: tuple[Rectangle, ...]) -> Frame:
+    def record_target_change(self, exc: FrameRefusal, stage: TargetStage) -> None:
+        if isinstance(exc, TargetChanged) and "target_transition" not in self.data:
+            self.data["target_transition"] = {"stage": stage, **exc.detail}
+
+    def delivery_stage(self) -> TargetStage:
+        if self.data.get("input_sent") is not True:
+            return "preflight"
+        return "post_input" if self.data.get("last_confirmed_step") == "input_sent" else "during_input"
+
+    def diagnose_target_refusal(self, code: str, stage: TargetStage, *points: Point) -> None:
+        # The engine may reject before invoking our delivery or next observation.
+        # This follow-up sample supplements the refusal; it cannot override it.
+        if code not in {"target_mismatch", "topology_changed"} or "target_transition" in self.data:
+            return
+        try:
+            self.target.check(self.frame, *points)
+        except FrameRefusal as exc:
+            self.record_target_change(exc, stage)
+        except DisplayTopologyUnavailable:
+            pass
+
+    def verify_transition(self, *, hwnd: int, pid: int, region: Rectangle,
+                          matches: Callable[[Any], bool], points: tuple[Point, ...] = ()) -> None:
+        """Evaluate an explicit destination-state predicate on fresh private pixels.
+
+        Only trusted internal predicates belong here. A matched state neither
+        proves causation nor validates the old frame or changes the input receipt.
+        Caller must hold the lease operation lock, as with other checked actions.
+        """
+        result: dict[str, Any] = {"status": "unknown"}
+        self.data["transition_verification"] = result
+        if (self.data.get("input_sent") is not True
+                or self.data.get("last_confirmed_step") not in {"pressed", "input_sent", "verified"}):
+            result["reason"] = "input_not_confirmed"
+            return
+        lease = inputs.lease(self.context)
+        if not lease.validate(token=self.token)["ok"]:
+            result["reason"] = "control_lease_required"
+            return
+        if not self.context.check_policy("observe", {}) or not self.context.check_policy("screenshot", {}):
+            result["reason"] = "policy_denied"
+            return
+        try:
+            pixels = self.target.transition_pixels(self.frame.window, hwnd, pid, region, points)
+            matched = matches(pixels)
+            lease.check_expiry()
+        except FrameRefusal as exc:
+            result["reason"] = str(exc)
+        except ActionTargetMismatchError:
+            result["reason"] = "target_mismatch"
+        except DisplayTopologyUnavailable:
+            result["reason"] = "display_topology_unavailable"
+        except ControlLeaseExpiredError:
+            result["reason"] = "control_lease_expired"
+        else:
+            result.update(status="verified" if matched else "mismatch", hwnd=hwnd)
+
+    def result_frame(self, scope: CaptureRegion, settle_ms: int, regions: tuple[Rectangle, ...], *,
+                     check_evidence: Callable[[], None] | None = None) -> Frame:
         """Observe after delivery; do not reinterpret a capture as proof of an effect."""
         lease = inputs.lease(self.context)
         frame = self.frame
@@ -49,22 +111,53 @@ class CheckedAction:
 
         def capture() -> Frame:
             lease.check_expiry()
+            if check_evidence is not None:
+                check_evidence()
             fresh = self.target.refresh(frame, scope, cursor)
+            if check_evidence is not None:
+                check_evidence()
             lease.check_expiry()
             return fresh
 
-        wait(settle_ms)
-        fresh = capture()
-        if not settle_ms or not regions:
-            return fresh
-        # Confirm named panels have settled, not the potentially animated game world.
-        for _ in range(4):
-            wait(50)
-            current = capture()
-            if all(same_pixels(r.crop(fresh.pixels), r.crop(current.pixels)) for r in regions):
-                return current
-            fresh = current
-        raise FrameRefusal("result_not_stable")
+        try:
+            wait(settle_ms)
+            fresh = capture()
+            if not settle_ms or not regions:
+                return fresh
+            # Confirm named panels have settled, not the potentially animated game world.
+            for _ in range(4):
+                wait(50)
+                current = capture()
+                if all(same_pixels(r.crop(fresh.pixels), r.crop(current.pixels)) for r in regions):
+                    return current
+                fresh = current
+            raise FrameRefusal("result_not_stable")
+        except TargetChanged as exc:
+            self.record_target_change(exc, "result_frame")
+            raise
+
+    def record_effect_geometry(self, region: CaptureRegion) -> None:
+        frame, window = self.frame.region, self.frame.window.bounds
+
+        def relative_to(origin: CaptureRegion) -> dict[str, int]:
+            return {"left": region.left - origin.left, "top": region.top - origin.top,
+                    "width": region.width, "height": region.height}
+
+        self.data["effect_coordinates"] = {
+            "frame": relative_to(frame), "window": relative_to(window), "screen": region.as_monitor(),
+        }
+
+    def record_point_geometry(self, point: Point, *, endpoint: Point | None = None) -> None:
+        frame = self.frame
+        window = frame.window.bounds
+
+        def describe(native: Point) -> dict[str, Any]:
+            x, y = frame.screen(native)
+            return {"frame": list(native), "window": [x - window.left, y - window.top], "screen": [x, y]}
+
+        self.data["action_point"] = describe(point)
+        if endpoint is not None:
+            self.data["action_endpoint"] = describe(endpoint)
 
     def point_input(self, point: Point, guard: Rectangle | None, mode: GuardMode, *,
                     effect: Rectangle | None = None, rgb: tuple[int, int, int] | None = None,
@@ -98,6 +191,8 @@ class CheckedAction:
                     raise FrameRefusal("already_matched")
                 condition = {"kind": "color", "point": center, "rgb": rgb, "tolerance": 0}
             self.data["effect"] = effect.model_dump()
+            self.record_effect_geometry(CaptureRegion(*self.frame.screen((effect.left, effect.top)),
+                                                      effect.width, effect.height))
             if mode != "strict":
                 # The verifier keeps this buffer by reference. Refresh it at
                 # delivery so movement before the click cannot count as effect.
@@ -161,6 +256,8 @@ class CheckedAction:
         points = (start, end) if end else (start,)
         for region in regions:
             region.crop(frame.pixels)
+        if not (hover or before_copy):
+            self.record_point_geometry(point, endpoint=endpoint)
         primitive = "hotkey" if before_copy else "drag" if end else "click"
         keys = ["ctrl", "c"] if before_copy else []
         args: dict[str, Any]
@@ -177,6 +274,7 @@ class CheckedAction:
                                  expected_hwnd=frame.window.hwnd, fail_on_mismatch=True,
                                  require_control_lease=True, control_lease_token=self.token)
         if isinstance(check, ToolResultEnvelope):
+            self.diagnose_target_refusal(check.error or "", "preflight", *points)
             raise FrameRefusal(check.error or "input_refused")
         if inputs.action_engine(context) is None:
             raise FrameRefusal("action_engine_unavailable")
@@ -332,6 +430,7 @@ class CheckedAction:
                 return receipt
             except FrameRefusal as exc:
                 refusal = str(exc)
+                self.record_target_change(exc, self.delivery_stage())
                 raise
 
         def after() -> CaptureObservation:
@@ -347,6 +446,7 @@ class CheckedAction:
                 return CaptureObservation(value=self.last, evidence={})
             except FrameRefusal as exc:
                 refusal = str(exc)
+                self.record_target_change(exc, "post_input")
                 raise
 
         result = inputs.execute_input_plan(
@@ -358,6 +458,10 @@ class CheckedAction:
         if "observation" in result.evidence:
             self.data["observation"] = result.evidence["observation"]
         if result.status != "COMPLETED":
-            raise FrameRefusal(refusal or result.status.lower())
+            error = refusal or result.status.lower()
+            if refusal is None:
+                stage = self.delivery_stage()
+                self.diagnose_target_refusal(error, stage, *(points if stage == "preflight" else ()))
+            raise FrameRefusal(error)
         if observe is not None:
             self.data.update(effect_verified=True, last_confirmed_step="verified")

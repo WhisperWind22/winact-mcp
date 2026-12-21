@@ -92,6 +92,13 @@ def _region(value: dict[str, Any] | None) -> CaptureRegion | None:
     return CaptureRegion.from_mapping(value) if value is not None else None
 
 
+def _region_in_window(region: CaptureRegion, window: CaptureRegion) -> dict[str, int]:
+    return {
+        "left": region.left - window.left, "top": region.top - window.top,
+        "width": region.width, "height": region.height,
+    }
+
+
 def _capture_backend(context: ToolContext) -> Any:
     backend = context.backends.get("capture")
     if backend is None:

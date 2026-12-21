@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 
 from winact_mcp.state.frames import Rectangle
 
@@ -36,10 +36,29 @@ CharacterField = Literal[
 ]
 
 
+class WeaponSetControls(Layout):
+    i: StateSamples
+    ii: StateSamples
+
+    @model_validator(mode="after")
+    def _independent_controls(self) -> "WeaponSetControls":
+        left, right = self.i.region, self.ii.region
+        if left.overlaps(right) or any(
+            set(control.samples) != {"on", "off"}
+            or any(sample.overlaps(left) or sample.overlaps(right) for sample in control.samples.values())
+            for control in (self.i, self.ii)
+        ):
+            raise ValueError("weapon controls must be separate and use on/off samples outside both controls")
+        return self
+
+
 class CharacterLayout(Layout):
     title: Rectangle = Field(description="Frame-relative crop of the visible Character panel heading.")
     fields: Annotated[dict[CharacterField, Cell], Field(min_length=1, max_length=24)] = Field(
-        description="Frame-relative value crops for the currently visible stats, plus the active set indicator (I or II)."
+        description="Frame-relative stat crops. The optional active_weapon_set label is reported but does not prove activation."
+    )
+    weapon_set_controls: WeaponSetControls | None = Field(
+        default=None, description="Separate I and II controls classified against on/off visual samples. Required for swapping."
     )
 
 

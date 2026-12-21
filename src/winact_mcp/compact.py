@@ -223,9 +223,9 @@ class LeaseMCP(FastMCP):
             setattr(invoke, "__signature__", signature.replace(return_annotation=CompactResult))
         return invoke
 
-    def _tool_error(self, name: str, reason: str) -> CallToolResult:
+    def _tool_error(self, name: str, reason: str, *, data: dict[str, Any] | None = None) -> CallToolResult:
         # The SDK's raw validation message can include the entire argument map.
-        payload = {"tool": name, "status": "error", "error": reason, "data": {},
+        payload = {"tool": name, "status": "error", "error": reason, "data": data or {},
                    "lease_remaining_ms": self._lease.remaining_ms()}
         if not self._compact:
             payload["text"] = reason
@@ -239,6 +239,11 @@ class LeaseMCP(FastMCP):
         mode = arguments.get("response_mode", "compact")
         if mode not in ("compact", "minimal", "full"):
             result = self._tool_error(name, "invalid_response_mode")
+        elif name == "action_sequence" and (
+            "effect_space" in arguments
+            or isinstance(options := arguments.get("options"), dict) and "effect_space" in options
+        ):
+            result = self._effect_space_error("unknown_argument_or_misplaced_option")
         else:
             args = {k: v for k, v in arguments.items() if k != "response_mode"} if "response_mode" in arguments else arguments
             reset = full_response.set(mode == "full")
@@ -274,11 +279,24 @@ class LeaseMCP(FastMCP):
                     body.pop(key, None)
         return result
 
+    def _effect_space_error(self, reason: str, index: int | None = None) -> CallToolResult:
+        step = "i" if index is None else str(index)
+        return self._tool_error("action_sequence", reason, data={
+            "field": f"actions[{step}].effect_space",
+            "example": '{"effect_space":"window"} inside a step with effect',
+        })
+
     async def _dispatch(self, name: str, arguments: dict[str, Any]) -> Any:
         try:
             return await super().call_tool(name, arguments)
         except ToolError as exc:
             if isinstance(exc.__cause__, ValidationError):
+                if name == "action_sequence":
+                    for error in exc.__cause__.errors(include_input=False, include_context=False, include_url=False):
+                        loc = error["loc"]
+                        if (len(loc) in (3, 4) and loc[0] == "actions" and isinstance(loc[1], int)
+                                and loc[-1] == "effect_space"):
+                            return self._effect_space_error("validation_failed", loc[1])
                 return self._tool_error(name, "validation_failed")
             if exc.__cause__ is None:
                 return self._tool_error(name, "unknown_tool")

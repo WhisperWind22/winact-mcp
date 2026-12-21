@@ -43,11 +43,12 @@ def capture_regions(target: FrameTarget, hwnd: int, regions: list[NamedRegion]) 
             sheet[offset:offset + region.height, :region.width] = frame.pixels[y:y + region.height, x:x + region.width]
         entries.append({
             "id": region.id, "origin": list(frame.screen((x, y))),
+            "window_origin": [region.left, region.top],
             "sheet": {"left": 0, "top": offset, "width": region.width, "height": region.height},
         })
         offset += region.height
     return {
         "capture_id": secrets.token_hex(16), "started_unix_ms": started, "hwnd": hwnd,
         "topology_generation": frame.window.generation, "coordinate_space": "virtual_physical_px",
-        "scale": 1, "regions": entries,
+        "scale": 1, "regions": entries, "actionable": False,
     }, sheet

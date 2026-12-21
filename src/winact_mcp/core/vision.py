@@ -74,14 +74,17 @@ def bounds(regions: list[Rectangle]) -> Rectangle:
     return Rectangle(left=left, top=top, width=width, height=height)
 
 
-def region_points(frame: Frame, region: Rectangle) -> tuple[Point, ...]:
+def region_points(frame: Frame, region: Rectangle, *, sample_points: tuple[Point, ...] = ()) -> tuple[Point, ...]:
+    """Map the region's boundary checks and crop-local samples to screen pixels."""
     x, y = region.left, region.top
     r, b = x + region.width - 1, y + region.height - 1
-    return tuple(dict.fromkeys(frame.screen(point) for point in (region.center, (x, y), (x, b), (r, y), (r, b))))
+    points = (region.center, (x, y), (x, b), (r, y), (r, b), *((x + sx, y + sy) for sx, sy in sample_points))
+    return tuple(dict.fromkeys(frame.screen(point) for point in points))
 
 
-def sample_region(target: FrameTarget, frame: Frame, region: Rectangle, *, cursor: Point | None = None) -> Any:
-    points = region_points(frame, region)
+def sample_region(target: FrameTarget, frame: Frame, region: Rectangle, *, cursor: Point | None = None,
+                  sample_points: tuple[Point, ...] = ()) -> Any:
+    points = region_points(frame, region, sample_points=sample_points)
     bounds([region])
     frame.check_age()
     target.check(frame, *points)

@@ -15,7 +15,7 @@ import sys
 from threading import Timer, local
 from typing import Any, Literal
 
-from winact_mcp.core.tooltip import _MAX_HEIGHT, _MAX_WIDTH, _runs
+from winact_mcp.core.tooltip import _MAX_HEIGHT, _MAX_WIDTH, _WEAK_CARD_CONTRAST, _runs
 
 _TIMEOUT = 4.0
 _HEADER = struct.Struct("<IHHB")
@@ -434,8 +434,8 @@ def _card_gray(pixels: Any) -> Any:
     return gray
 
 
-def _spaced_card(gray: Any, *, scale: float = 1.5) -> Any:
-    """Separate tightly spaced glyph rows from rules on decorated item cards."""
+def _spaced_card(gray: Any, *, scale: float = 1.5, weak_ink: bool = False) -> Any:
+    """Separate glyph rows from rules on decorated item cards."""
     import numpy as np
     from PIL import Image
 
@@ -454,16 +454,26 @@ def _spaced_card(gray: Any, *, scale: float = 1.5) -> Any:
         if lit.sum() >= 32:
             for x, right in _runs(lit, 32):
                 row[x:right] = 0
-    ink = (value > 95).sum(axis=1) >= 3
+    if weak_ink:
+        # Dim UI text and saturated red/blue modifiers can be well below
+        # the absolute brightness threshold. Reference each scanline to its
+        # dark backing, preserving RGB-max contrast without dropping hues.
+        floor = np.median(gray, axis=1).astype(np.uint8)[:, None]
+        np.maximum(value, floor, out=value)
+        value -= floor
+        # A bright band behind the card isn't an independent text witness.
+        value[floor[:, 0] > 40] = 0
+    ink = (value > (_WEAK_CARD_CONTRAST if weak_ink else 95)).sum(axis=1) >= 3
     ink[1:-1] |= ink[2:] & ink[:-2]
-    spans = [(start - 1, min(height, end + 1)) for start, end in _runs(ink, 6)]
+    spans = [(max(0, start - 1), min(height, end + 1))
+             for start, end in _runs(ink, 4 if weak_ink else 6)]
     if len(spans) < 2:
         return None
     rows = sum(end - start + 24 for start, end in spans)
     if rows * scale > 4096:
         return None
     separated = np.zeros((rows, width + 20), dtype=np.uint8)
-    low, high = {1.25: (60, 230), 1.5: (85, 220), 1.75: (75, 205)}[scale]
+    low, high = (14, 52) if weak_ink else {1.25: (60, 230), 1.5: (85, 220), 1.75: (75, 205)}[scale]
     contrast = np.clip((np.arange(256, dtype=np.float32) - low) * (255 / (high - low)), 0, 255).astype(np.uint8)
     y = 12
     for start, end in spans:
@@ -499,15 +509,20 @@ def tooltip_verdict(pixels: Any, item: dict[str, Any]) -> _Verdict:
         with ocr_session():
             first = _read_crop(spaced if spaced is not None else gray[:, :, None], russian)
             result = _verdict(first, item)
-            if result != "unknown" or not first:
+            if result != "unknown":
                 return result
-            if spaced is not None:
-                for scale, source in ((1.75, _card_gray(pixels)), (1.25, gray)):
-                    alternate = _spaced_card(source, scale=scale)
-                    if alternate is not None:
-                        result = _verdict(_read_crop(alternate, russian), item)
-                        if result != "unknown":
-                            return result
+            if spaced is not None and first:
+                alternate = _spaced_card(_card_gray(pixels), scale=1.75)
+                if alternate is not None:
+                    result = _verdict(_read_crop(alternate, russian), item)
+                    if result != "unknown":
+                        return result
+            weak = _spaced_card(gray, weak_ink=True)
+            if weak is not None:
+                # This pass must independently recognize the title and every
+                # required line. Partial reads do not contribute evidence.
+                return _verdict(_read_crop(weak, russian), item)
+            if spaced is not None or not first:
                 return "unknown"
             # Suppress bleed-through. Never combine lines across passes.
             np.clip(gray, 70, 155, out=gray)

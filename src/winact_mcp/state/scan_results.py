@@ -24,6 +24,7 @@ class Checkpoint:
     next_index: int
     retry: dict[int, None] = field(default_factory=dict)
     confirmed: dict[int, str] = field(default_factory=dict)
+    failures: dict[int, tuple[str, str]] = field(default_factory=dict)
     texts: dict[str, str] = field(default_factory=dict)
     observations: dict[str, dict[str, Any]] = field(default_factory=dict)
     key: str = field(default_factory=lambda: secrets.token_hex(16))
@@ -43,9 +44,33 @@ class Checkpoint:
         self.retry.pop(index, None)
         if row["usable"]:
             self.confirmed[index] = row.get("result_ref") or row["text_ref"]
+            self.failures.pop(index, None)
         else:
-            self.retry[index] = None
+            if "failure_stage" in row:
+                self.failures[index] = row["failure_stage"], row["failure_reason"]
+            # Hover OCR has its own evidence and retry policy.
+            if row.get("retryable", True):
+                self.retry[index] = None
         self.next_index = max(self.next_index, index + 1)
+
+    def interrupt_copy(self, index: int, stage: str, reason: str) -> None:
+        # The point was reached, but no trustworthy row was completed.
+        # Do not advance the continuation or enqueue an automatic retry.
+        self.retry.pop(index, None)
+        self.failures[index] = stage, reason
+
+    def read_summary(self, total: int) -> dict[str, Any]:
+        # Only stable reason codes cross pages, never failed clipboard contents.
+        reasons: dict[str, dict[str, int]] = {}
+        unparsed = 0
+        for stage, reason in self.failures.values():
+            counts = reasons.setdefault(stage, {})
+            counts[reason] = counts.get(reason, 0) + 1
+            unparsed += stage == "parse"
+        usable = len(self.confirmed)
+        visited = usable + len(self.failures)
+        return {"requested": total, "visited": visited, "usable": usable, "unparsed": unparsed,
+                "not_visited": total - visited, "reasons": reasons}
 
 
 @dataclass(slots=True, repr=False)
@@ -70,6 +95,7 @@ class Scan:
     strict: bool = False
     controls: tuple[Rectangle, ...] = ()
     initial_occlusions: tuple[Rectangle, ...] = ()
+    inventory_evidence: dict[str, str] = field(default_factory=dict)
 
     def progress(self) -> dict[str, Any]:
         index = self.start_index + len(self.rows)
@@ -84,6 +110,8 @@ class Scan:
             result.update(confirmed=confirmed, unconfirmed=preview, failed=len(self.rows) - confirmed - preview,
                           retry_indices=list(state.retry),
                           next_index=state.next_index if state.next_index < self.total else None)
+            if self.tool == "inspect_many":
+                result["read_summary"] = state.read_summary(self.total)
         return result
 
     def series(self) -> dict[str, Any]:

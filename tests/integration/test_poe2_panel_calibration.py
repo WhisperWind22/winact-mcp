@@ -8,7 +8,7 @@ import pytest
 
 from tests.integration.test_checked_gestures import GestureDesktop
 from tests.integration.test_checked_tools import GUARD, Desktop, rect, run
-from tests.integration.test_poe2_snapshots import Wardrobe
+from tests.integration.test_poe2_snapshots import Wardrobe, _CHAR_LAYOUT
 from winact_mcp.core import vision_calibration
 from winact_mcp.ocr.reading import OCRReading
 from winact_mcp.state.frames import Rectangle
@@ -319,10 +319,7 @@ def test_russian_snapshot_heading_requires_confirmed_ocr(monkeypatch, panel, con
         options = {'frame_id': (await observe())['frame_id'], 'control_lease_token': desktop.token,
                    'guard': GUARD, 'language': 'ru', 'response_mode': 'full'}
         if panel == 'character':
-            title = rect(3, 1, 1, 1)
-            layout = {'title': title, 'fields': {'active_weapon_set': rect(4, 1, 1, 1),
-                                                'evasion_percent': rect(5, 1, 1, 1)}}
-            result, _ = await call('poe2_character_snapshot', **options, layout=layout,
+            result, _ = await call('poe2_character_snapshot', **options, layout=_CHAR_LAYOUT,
                                    check_weapon_sets=['I'])
         else:
             layout = {'title': rect(3, 5, 1, 1), 'nodes': [

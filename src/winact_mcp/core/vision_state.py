@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.ocr.reading import Language, normalize_text, read_crop
-from winact_mcp.state.frames import FrameRefusal, Rectangle
+from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
 from winact_mcp.tools.context import ToolContext
 
 Milliseconds = Annotated[StrictInt, Field(ge=0, le=5000)]
@@ -100,6 +100,15 @@ class StateProbe:
     condition: Condition
     baseline: Any = None
     since: float = 0
+
+    def points_in(self, capture: Rectangle) -> tuple[Point, ...]:
+        """Return the RGB predicate's actual samples relative to its enclosing capture."""
+        condition = self.condition
+        if not isinstance(condition, VisibleCondition):
+            return ()
+        dx = condition.region.left - capture.left
+        dy = condition.region.top - capture.top
+        return tuple((sample.x + dx, sample.y + dy) for sample in condition.samples)
 
     def evaluate(self, context: ToolContext, pixels: Any, now: float, *,
                  deadline: float | None = None) -> bool | None:

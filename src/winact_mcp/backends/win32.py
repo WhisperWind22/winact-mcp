@@ -21,6 +21,7 @@ from .base import (
     module_available,
     unsupported_windows_status,
 )
+from .capture import CaptureRegion
 from .input import CountAwareInputBackend, normalize_key
 
 KEY_TO_SCANCODE: dict[str, int] = {
@@ -839,6 +840,31 @@ class PyWin32WindowBackend:
             except Exception:
                 pass
         return hit
+
+    def regions_unoccluded(self, hwnd: int, regions: tuple[CaptureRegion, ...]) -> bool:
+        """Bound visible top-level occlusion in the same pixel space as GetWindowRect."""
+        gui = self._gui
+        top = int(gui.GetWindow(hwnd, 0))  # GW_HWNDFIRST
+        handle = top
+        previous = 0
+        seen: set[int] = set()
+        while handle and len(seen) < 1024:
+            if handle in seen or not gui.IsWindow(handle) or (previous and int(gui.GetWindow(handle, 3)) != previous):
+                raise RuntimeError("window_order_unavailable")
+            if handle == hwnd:
+                if int(gui.GetWindow(hwnd, 0)) != top:
+                    raise RuntimeError("window_order_unavailable")
+                return True
+            if gui.IsWindowVisible(handle) and not gui.IsIconic(handle):
+                left, upper, right, lower = gui.GetWindowRect(handle)
+                if right <= left or lower <= upper:
+                    raise RuntimeError("window_bounds_unavailable")
+                if any(left < r.left + r.width and r.left < right
+                       and upper < r.top + r.height and r.top < lower for r in regions):
+                    return False
+            seen.add(handle)
+            previous, handle = handle, int(gui.GetWindow(handle, 2))  # GW_HWNDNEXT
+        raise RuntimeError("window_order_unavailable")
 
     def _uia_target_handle(
         self, *, app_name: str | None, window_title: str | None

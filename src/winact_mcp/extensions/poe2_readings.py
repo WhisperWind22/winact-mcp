@@ -33,6 +33,7 @@ _EMPTY = {"empty", "empty slot", "пусто", "пустое гнездо"}
 _NONE = {"none", "no supports", "нет", "нет поддержек", "без поддержки"}
 _LABELS = {
     "level": {"level", "уровень", "ур."},
+    "supports": {"supports", "support gems", "поддержки", "камни поддержки"},
     "evasion_percent": {"evasion", "chance to evade", "уклонение", "шанс уклонения"},
     "fire_resistance": {"fire resistance", "fire", "сопротивление огню", "огонь"},
     "cold_resistance": {"cold resistance", "cold", "сопротивление холоду", "холод"},
@@ -118,10 +119,17 @@ def parse_cell(key: str, raw: str) -> Any:
             return False
         return raw.strip() if any(c.isalpha() for c in value) else None
     if key == "supports":
-        if value in _NONE:
-            return []
         entries = [r.strip() for r in re.split(r"[\r\n;]+", raw) if r.strip()]
-        return entries if 1 <= len(entries) <= 6 and all(any(c.isalpha() for c in r) for r in entries) else None
+        if not entries:
+            return None
+        prefix, separator, rest = entries[0].partition(":")
+        if clean(prefix) in _LABELS["supports"]:
+            entries = ([rest.strip()] if separator and rest.strip() else []) + entries[1:]
+        if len(entries) == 1 and clean(entries[0]) in _NONE:
+            return []
+        if 1 <= len(entries) <= 6 and all(clean(r) not in _NONE and any(c.isalpha() for c in r) for r in entries):
+            return entries
+        return None
     if key == "key":
         return "unbound" if value in _NONE | {"unbound", "не назначено"} else (
             value.upper() if re.fullmatch(r"[a-z0-9]|f(?:[1-9]|1[0-2])|lmb|mmb|rmb", value) else None

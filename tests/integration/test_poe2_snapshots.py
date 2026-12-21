@@ -7,6 +7,7 @@ import pytest
 
 from tests.integration.test_checked_gestures import GestureDesktop
 from tests.integration.test_checked_tools import GUARD, ITEM, _TransferDesktop, rect, run
+from winact_mcp.extensions.poe2_readings import STAT_FIELDS
 from winact_mcp.ocr.reading import OCRReading
 from winact_mcp.state.frames import Rectangle
 
@@ -14,7 +15,19 @@ from winact_mcp.state.frames import Rectangle
 _CHARACTER = rect(3, 1, 1, 1)
 _SET = rect(4, 1, 1, 1)
 _EVASION = rect(5, 1, 1, 1)
-_CHAR_LAYOUT = dict(title=_CHARACTER, fields={"active_weapon_set": _SET, "evasion_percent": _EVASION})
+_CONTROLS = {
+    key: {"region": rect(25 + i, 1, 1, 1),
+          "samples": {"on": rect(25 + i * 2, 3, 1, 1), "off": rect(26 + i * 2, 3, 1, 1)}}
+    for i, key in enumerate(("i", "ii"))
+}
+_CHAR_LAYOUT = dict(title=_CHARACTER, fields={"active_weapon_set": _SET, "evasion_percent": _EVASION},
+                    weapon_set_controls=_CONTROLS)
+
+
+def _draw_controls(pixels, active):
+    pixels[3, 25:29] = np.arange(201, 205)[:, None]
+    pixels[1, 25] = (201, 202)[active]
+    pixels[1, 26] = (204, 203)[active]
 
 
 def _reader(monkeypatch, labels):
@@ -32,12 +45,15 @@ def _args(desktop, frame):
 
 
 class Wardrobe(GestureDesktop):
-    def __init__(self):
+    def __init__(self, active=0):
         super().__init__()
         self.tool_profile = "poe2"
-        self.pixels[1, 3:6] = np.arange(20, 23)[:, None]
         self.sets = [22, 23]
-        self.active = 0
+        self.active = active
+        self.pixels[1, 3] = 20
+        self.pixels[1, 4] = (21, 24)[active]
+        self.pixels[1, 5] = self.sets[active]
+        _draw_controls(self.pixels, self.active)
 
     def key_up(self, key):
         super().key_up(key)
@@ -45,22 +61,27 @@ class Wardrobe(GestureDesktop):
             self.active ^= 1
             self.pixels[1, 4] = (21, 24)[self.active]
             self.pixels[1, 5] = self.sets[self.active]
+            _draw_controls(self.pixels, self.active)
 
 
-def test_character_snapshots_compare_both_weapon_sets_and_restore_once(monkeypatch):
+@pytest.mark.parametrize("original", [0, 1])
+def test_character_snapshots_compare_both_weapon_sets_and_restore_once(monkeypatch, original):
     _reader(monkeypatch, {20: "Персонаж", 21: "I", 24: "II", 22: "Уклонение: 50%", 23: "49%"})
-    desktop = Wardrobe()
+    desktop = Wardrobe(original)
+    order = ("I", "II") if original == 0 else ("II", "I")
 
     async def scenario(observe, call):
         frame = await observe()
         result, _ = await call("poe2_character_snapshot", **_args(desktop, frame), layout=_CHAR_LAYOUT,
-                               check_weapon_sets=["I", "II"], constraints={"minimum_evasion_percent": 50})
+                               check_weapon_sets=list(order), constraints={"minimum_evasion_percent": 50})
         data = result["data"]
         assert result["status"] == "ok", result
         assert data["constraints_passed"] is False
         assert [violation["weapon_set"] for violation in data["violations"]] == ["II"]
         assert data["weapon_sets"]["I"]["name"] is None
-        assert data["original_set_restored"] and desktop.active == 0
+        assert data["weapon_sets"]["I"]["weapon_set_states"] == {"I": True, "II": False}
+        assert data["weapon_sets"]["II"]["weapon_set_states"] == {"I": False, "II": True}
+        assert data["original_weapon_set"] == order[0] and data["original_set_restored"] and desktop.active == original
         assert desktop.events == [("key_down", "x"), ("key_up", "x")] * 2
         replay, _ = await call("poe2_character_snapshot", **_args(desktop, frame), layout=_CHAR_LAYOUT)
         assert replay["error"] == "stale_frame"
@@ -348,13 +369,23 @@ class TrialDesktop(_TransferDesktop, GestureDesktop):
 
     def draw_stats(self):
         self.pixels[1, 4] = (21, 24)[self.active]
-        self.pixels[1, 5] = 23 if self.active and self.pixels[8, 4, 0] == 132 else 22
+        _draw_controls(self.pixels, self.active)
+        self.pixels[1, 5] = (23 if self.pixels[8, 4, 0] == 132 else 28) if self.active else 22
         self.pixels[1, 6:20] = 25
         self.pixels[1, 20] = 26  # level
         self.pixels[18, 3] = 62 if self.skill_panel else 0
         self.pixels[5, 2] = 60
-        if self.failure == "lost_requirement_bonus":
-            self.pixels[5, 13] = 27 if self.pixels[8, 4, 0] == 0 else 25
+        for i, key in enumerate(s for s in STAT_FIELDS if s != "evasion_percent"):
+            column = 6 + i
+            base = {"fire_resistance": 80, "cold_resistance": 81, "lightning_resistance": 82,
+                    "chaos_resistance": 83}.get(key, 25)
+            if self.failure == "lost_requirement_bonus" and column == 13 and self.pixels[8, 4, 0] == 0:
+                base = 27
+            same_life = key == "life" and (
+                self.failure == "same_stat_initial"
+                or self.failure == "same_stat_after" and self.pixels[8, 4, 0] == 132
+            )
+            self.pixels[5, column] = base + (100 if self.active and key != "gold" and not same_life else 0)
 
     def key_up(self, key):
         self.events.append(("key_up", key))
@@ -392,18 +423,16 @@ class TrialDesktop(_TransferDesktop, GestureDesktop):
         self.draw_stats()
 
 
-@pytest.mark.parametrize("failure", [None, "lost_sprite", "rollback_capture", "lost_requirement_bonus"])
+@pytest.mark.parametrize("failure", [
+    None, "lost_sprite", "rollback_capture", "lost_requirement_bonus", "same_stat_initial", "same_stat_after",
+])
 def test_try_equipment_rolls_back_both_items_only_when_cursor_and_slots_are_verified(monkeypatch, failure):
-    from winact_mcp.extensions.poe2_readings import STAT_FIELDS
-
     desktop = TrialDesktop(failure)
-    _reader(monkeypatch, {20: "Character", 21: "I", 24: "II", 22: "62%", 23: "47%", 25: "100", 26: "60", 27: "36",
+    _reader(monkeypatch, {20: "Character", 21: "I", 24: "II", 22: "62%", 23: "47%", 28: "61%",
+                          25: "100", 26: "60", 27: "36", 125: "101", 127: "37",
                           62: "Skills", 65: "Shot", 66: "16", 67: "None", 68: "2", 69: "On", 70: "Off", 71: "Enabled",
-                          **{i: "75%" for i in range(80, 84)}})
+                          **{i: "75%" for i in range(80, 84)}, **{i: "76%" for i in range(180, 184)}})
     extra_stats = {key: rect(6 + i, 5, 1, 1) for i, key in enumerate(s for s in STAT_FIELDS if s != "evasion_percent")}
-    for key, box in extra_stats.items():
-        desktop.pixels[5, box["left"]] = ({"fire_resistance": 80, "cold_resistance": 81,
-                                         "lightning_resistance": 82, "chaos_resistance": 83}.get(key, 25))
 
     async def scenario(observe, call):
         result, _ = await call("poe2_try_equipment", **_args(desktop, await observe()), options={"timeout_ms": 350},
@@ -411,7 +440,7 @@ def test_try_equipment_rolls_back_both_items_only_when_cursor_and_slots_are_veri
             "equipped": _OLD, "candidate": _NEW, "return_slot": _RESERVED, "empty_reference": _EMPTY,
             "cursor_probe": _PROBE, "guard": rect(0, 20), "original_fingerprint": sha256(ITEM.encode()).hexdigest(),
             "candidate_fingerprint": sha256(_CANDIDATE.encode()).hexdigest(),
-        }, character={"title": _CHARACTER, "fields": {**_CHAR_LAYOUT["fields"], **extra_stats, "level": rect(20, 1, 1, 1)}},
+        }, character={**_CHAR_LAYOUT, "fields": {**_CHAR_LAYOUT["fields"], **extra_stats, "level": rect(20, 1, 1, 1)}},
             skills={"title": _SKILLS_TITLE, "scroll_target": rect(20, 18, 1, 1), "expected_skills": 1,
                     "scroll_state": {"region": rect(2, 5, 1, 1),
                                      "samples": {"all": rect(3, 5, 1, 1), "top": rect(4, 5, 1, 1)}},
@@ -420,7 +449,21 @@ def test_try_equipment_rolls_back_both_items_only_when_cursor_and_slots_are_veri
         data = result["data"]
         clicks = [event[1] for event in desktop.events if event[0] == "click"]
         assert data["accepted"] is False, result
-        if failure == "lost_sprite":
+        if failure in {"same_stat_initial", "same_stat_after"}:
+            assert result["error"] == "trial_stats_unverified", result
+            assert desktop.active == 0 and not desktop.skill_panel and not desktop.held
+            assert desktop.pixels[8, [4, 12, 20], 0].tolist() == [144, 132, 0]
+            toggles = [event for event in desktop.events if event in {("key_down", "x"), ("key_up", "x")}]
+            if failure == "same_stat_initial":
+                assert not clicks and data["rollback_verified"] is None
+                assert toggles == [("key_down", "x"), ("key_up", "x")] * 2
+            else:
+                assert data["trial_error"] == "trial_stats_unverified" and data["rollback_verified"]
+                assert data["original_items_restored"] and data["restored"] == data["before"]
+                assert toggles == [("key_down", "x"), ("key_up", "x")] * 8
+                assert clicks == [(-34, 10), (-18, 10), (-26, 10), (-34, 10),
+                                  (-34, 10), (-26, 10), (-18, 10), (-34, 10)]
+        elif failure == "lost_sprite":
             assert result["error"] == "rollback_state_unknown", result
             assert data["rollback_verified"] is False and data["cursor_state"] == "unknown"
             assert clicks == [(-34, 10), (-18, 10), (-26, 10)]

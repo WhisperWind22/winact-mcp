@@ -2306,6 +2306,8 @@ async def _runner_sdk_tool_result(
     from mcp.client.sse import sse_client
     from mcp.client.streamable_http import streamable_http_client
 
+    from winact_mcp.diagnostics.log_policy import private_transport_logs
+
     expected_path = "/mcp" if transport == "streamable_http" else "/sse"
     if (
         transport not in {"streamable_http", "sse"}
@@ -2317,8 +2319,8 @@ async def _runner_sdk_tool_result(
         if transport == "streamable_http"
         else sse_client(endpoint)
     )
-    async with asyncio.timeout(10):
-        async with transport_context as streams:
+    with private_transport_logs():
+        async with asyncio.timeout(10), transport_context as streams:
             read_stream, write_stream = streams[:2]
             async with ClientSession(read_stream, write_stream) as session:
                 await session.initialize()

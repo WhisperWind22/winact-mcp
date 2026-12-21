@@ -7,7 +7,7 @@ from typing import Any, cast
 import numpy as np
 
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.extensions.poe2_readings import CHARACTER_FIELDS, SKILL_FIELDS, clean, constraint_outcomes
+from winact_mcp.extensions.poe2_readings import CHARACTER_FIELDS, SKILL_FIELDS, STAT_FIELDS, clean, constraint_outcomes
 from winact_mcp.extensions.poe2_snapshot_models import (
     Cell, CharacterField, CharacterLayout, Constraints, PassiveLayout, PlanNode, Scrollbar, SkillRow, SkillsLayout,
     StateSamples, WeaponSet,
@@ -21,28 +21,61 @@ def validate_character(run: Session, layout: CharacterLayout) -> None:
     run.validate_cells((layout.title, *layout.fields.values()))
 
 
+def _set_states(run: Session, layout: CharacterLayout) -> dict[str, bool | None]:
+    controls = layout.weapon_set_controls
+    if controls is None:
+        return {"I": None, "II": None}
+    run.validate_cells((controls.i, controls.ii))
+    return {"I": run.read("weapon_set_i", controls.i), "II": run.read("weapon_set_ii", controls.ii)}
+
+
+def _active(states: dict[str, bool | None]) -> WeaponSet | None:
+    if states["I"] is True and states["II"] is False:
+        return "I"
+    if states["II"] is True and states["I"] is False:
+        return "II"
+    return None
+
+
 def active_set(run: Session, layout: CharacterLayout) -> WeaponSet:
     run.require_title("character", layout.title)
-    cell = layout.fields.get("active_weapon_set")
-    value = run.read("active_weapon_set", cell) if cell is not None else None
-    if value not in {"I", "II"}:
+    active = _active(_set_states(run, layout))
+    if active is None:
         raise FrameRefusal("weapon_set_unverified")
-    return cast(WeaponSet, value)
+    return active
 
 
 def select_set(run: Session, layout: CharacterLayout, wanted: WeaponSet) -> None:
+    if run.weapon_swap_pending:
+        raise FrameRefusal("weapon_swap_unverified")
     run.capture()
     if active_set(run, layout) != wanted:
-        indicator = region(layout.fields["active_weapon_set"])
-        run.key("x", (indicator,), proof=(layout.title, indicator))
-        if active_set(run, layout) != wanted:
+        controls = layout.weapon_set_controls
+        assert controls is not None
+        indicators = (controls.i.region, controls.ii.region)
+        identity = (layout.title, *indicators)
+        baseline = run.pixels
+        run.weapon_swap_pending = True
+        run.key("x", indicators, proof=identity)
+        run.require_title("character", layout.title)
+        if _active(_set_states(run, layout)) != wanted:
             raise FrameRefusal("weapon_swap_unverified")
+        # Gold is shared. The points crop has no separate scope witness:
+        # treat it like set-dependent stats rather than reuse the old value.
+        stats: dict[str, Cell] = {key: cell for key, cell in layout.fields.items()
+                                  if key == "weapon_set_points" or key in STAT_FIELDS and key != "gold"}
+        run.settle_weapon_stats(stats, baseline, identity)
+        run.weapon_swap_pending = False
 
 
 def character_values(run: Session, layout: CharacterLayout) -> dict[str, Any]:
     run.require_title("character", layout.title)
-    return {name: run.read(name, cell) if (cell := layout.fields.get(cast(CharacterField, name))) is not None else None
-            for name in CHARACTER_FIELDS}
+    values = {name: run.read(name, cell) if (cell := layout.fields.get(cast(CharacterField, name))) is not None else None
+              for name in CHARACTER_FIELDS if name != "active_weapon_set"}
+    states = _set_states(run, layout)
+    label = layout.fields.get("active_weapon_set")
+    return {**values, "active_weapon_set": _active(states), "weapon_set_states": states,
+            "reported_weapon_set": run.read("active_weapon_set", label) if label is not None else None}
 
 
 def character_snapshot(run: Session, layout: CharacterLayout, constraints: Constraints,
@@ -55,14 +88,19 @@ def character_snapshot(run: Session, layout: CharacterLayout, constraints: Const
         key = active or "unknown"
         sets[key] = values
         violations, unknown_constraints = constraint_outcomes(sets, constraints)
-        missing = [name for name, value in values.items() if value is None]
+        missing = [name for name in CHARACTER_FIELDS if values[name] is None]
         run.data.update(original_weapon_set=active, weapon_sets=sets, original_set_restored=None,
                         violations=violations, unknown_constraints=unknown_constraints, unconfirmed={key: missing},
                         constraints_passed=False if violations else None if unknown_constraints or not active else True,
                         complete=not missing, last_confirmed_step="character_observed")
         return
-    original = active_set(run, layout)
-    run.data.update(original_weapon_set=original, weapon_sets=sets, original_set_restored=None)
+    run.require_title("character", layout.title)
+    initial_states = _set_states(run, layout)
+    original = _active(initial_states)
+    run.data.update(original_weapon_set=original, original_weapon_set_states=initial_states, weapon_sets=sets,
+                    original_set_restored=None)
+    if original is None:
+        raise FrameRefusal("weapon_set_unverified")
     if len(set(check_weapon_sets)) != len(check_weapon_sets):
         raise FrameRefusal("duplicate_weapon_set")
     swapped = False
@@ -71,10 +109,16 @@ def character_snapshot(run: Session, layout: CharacterLayout, constraints: Const
             if active_set(run, layout) != wanted:
                 swapped = True
                 select_set(run, layout, wanted)
-            sets[wanted] = character_values(run, layout)
+            values = character_values(run, layout)
+            if values["active_weapon_set"] != wanted:
+                raise FrameRefusal("weapon_set_unverified")
+            sets[wanted] = values
             run.data["last_confirmed_step"] = f"read_set_{wanted}"
     finally:
-        if swapped and restore_original_set:
+        if swapped and restore_original_set and run.weapon_swap_pending:
+            # The old indicators may still be visible while a delivered X is pending.
+            run.data["original_set_restored"] = False
+        elif swapped and restore_original_set:
             # Detect the current active set first. A lost window, moved cursor or
             # unreadable indicator must never lead to a speculative second tap.
             try:
@@ -86,7 +130,7 @@ def character_snapshot(run: Session, layout: CharacterLayout, constraints: Const
         elif not swapped:
             run.data["original_set_restored"] = True
     violations, unknown_constraints = constraint_outcomes(sets, constraints)
-    unconfirmed = {w: [key for key, value in row.items() if value is None] for w, row in sets.items()}
+    unconfirmed = {w: [key for key in CHARACTER_FIELDS if row[key] is None] for w, row in sets.items()}
     run.data.update(violations=violations, unknown_constraints=unknown_constraints, unconfirmed=unconfirmed,
                     constraints_passed=False if violations else None if unknown_constraints else True,
                     complete=not any(unconfirmed.values()) and run.data["original_set_restored"] is not False)
@@ -193,6 +237,7 @@ def _resampled_displacement(before: Any, after: Any, names: list[Rectangle], vie
     """Corroborate a one-pixel rasterization residual in multiple independent rows."""
     votes: Counter[int] = Counter()
     spans = []
+    weak = []
     bottom = viewport.top + viewport.height
     for box in names:
         if min(box.width, box.height) < 8:
@@ -204,6 +249,9 @@ def _resampled_displacement(before: Any, after: Any, names: list[Rectangle], vie
         gradient = np.abs(np.diff(plane, axis=1))
         y, x = np.unravel_index(int(gradient.argmax()), gradient.shape)
         if gradient[y, x] < 64:
+            contrast = int(np.ptp(template, axis=(0, 1)).max())
+            if contrast:
+                weak.append((box, template, min(36, contrast // 2)))
             continue
         x += int(plane[y, x+1] > plane[y, x])
         low, high = viewport.top - box.top, bottom - box.top - box.height
@@ -220,7 +268,17 @@ def _resampled_displacement(before: Any, after: Any, names: list[Rectangle], vie
                 votes[low + int(offset)] += 1
     matches = [dy for dy, count in votes.items()
                if count >= 2 and count == sum(low <= dy <= high for low, high in spans)]
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) != 1:
+        return None
+    dy = matches[0]
+    for box, template, tolerance in weak:
+        # Faint neighboring strokes cannot anchor a shift, but a candidate
+        # anchored by other rows must still explain them.
+        if (shifted := _translate(box, dy, viewport)) is not None:
+            delta = np.abs(template - shifted.crop(after))
+            if delta.max() > tolerance or delta.max(axis=2).mean() > 4:
+                return None
+    return dy
 
 
 def _displacement(before: Any, after: Any, names: list[Rectangle], viewport: Rectangle, direction: str) -> int | None:
@@ -250,7 +308,8 @@ def _displacement(before: Any, after: Any, names: list[Rectangle], viewport: Rec
             top = viewport.top + int(offset)
             if same_pixels(template, after[top:top + height, left:right]):
                 votes[low + int(offset)] += 1
-    candidates = [dy for dy, count in votes.items() if count == sum(low <= dy <= high for low, high in bounds)]
+    candidates = [dy for dy, count in votes.items()
+                  if count >= 2 and count == sum(low <= dy <= high for low, high in bounds)]
     if len(candidates) > 1:
         return None
     dy = candidates[0] if candidates else _resampled_displacement(before, after, names, viewport)
@@ -258,6 +317,17 @@ def _displacement(before: Any, after: Any, names: list[Rectangle], viewport: Rec
 
 
 _Rows = dict[int, dict[str, Any] | None]
+
+
+def _merge_field(row: dict[str, Any], ambiguous: set[str], key: str, value: Any) -> None:
+    if value is None or key in ambiguous:
+        return
+    previous = row.get(key)
+    if previous is None:
+        row[key] = value
+    elif previous != value and not (key == "skill" and clean(previous) == clean(value)):
+        row[key] = None
+        ambiguous.add(key)
 
 
 def _page(run: Session, layout: SkillsLayout, slots: list[tuple[int, SkillRow]]) -> _Rows:
@@ -281,13 +351,14 @@ def _page(run: Session, layout: SkillsLayout, slots: list[tuple[int, SkillRow]])
                 baseline, card = evidence
                 heading = spec.tooltip["skill"]
                 if inside(heading, card) and (name := run.read("skill", heading)) and clean(name) == clean(skill):
+                    ambiguous: set[str] = set()
                     for key, crop in spec.tooltip.items():
                         if key != "skill" and inside(crop, card) and not same_pixels(
                             crop.crop(baseline), crop.crop(run.pixels)
                         ):
-                            value = run.read(key, crop)
-                            observed = values.get(key)
-                            values[key] = value if observed is None or observed == value else None
+                            _merge_field(values, ambiguous, key, run.read(key, crop))
+                    if ambiguous:
+                        values["ambiguous_fields"] = sorted(ambiguous)
         rows[index] = {**values, "visible_slot": i}
     if hovered:
         run.park()
@@ -310,18 +381,12 @@ def _stitch(rows: _Rows, page: _Rows) -> bool:
         if i not in rows:
             rows[i] = observed
         elif (existing := rows[i]) is not None and observed is not None:
-            ambiguous = set(existing.get("ambiguous_fields", []))
+            ambiguous = set(existing.get("ambiguous_fields", ()))
+            for key in observed.get("ambiguous_fields", ()):
+                existing[key] = None
+                ambiguous.add(key)
             for key in SKILL_FIELDS:
-                value = observed.get(key)
-                if value is not None and key not in ambiguous:
-                    previous = existing.get(key)
-                    if previous is None:
-                        existing[key] = value
-                    elif previous != value and not (
-                        key == "skill" and clean(previous) == clean(value)
-                    ):
-                        existing[key] = None
-                        ambiguous.add(key)
+                _merge_field(existing, ambiguous, key, observed.get(key))
             if ambiguous:
                 existing["ambiguous_fields"] = sorted(ambiguous)
     return True
@@ -347,6 +412,7 @@ def skills_values(run: Session, layout: SkillsLayout, *, reserve_ms: int = 0) ->
     origin = 0
     protected = (run.guard, layout.title, track)
     slots = list(enumerate(layout.rows))
+    displacements: list[int] = []
 
     def wheel(direction: str) -> str | None:
         nonlocal origin, slots, status, thumb
@@ -379,6 +445,7 @@ def skills_values(run: Session, layout: SkillsLayout, *, reserve_ms: int = 0) ->
         if not {index for index, _ in slots}.intersection(index for index, _ in aligned):
             return "skill_page_overlap_unverified"
         slots = aligned
+        displacements.append(dy)
         return None
 
     for _ in range(layout.max_scrolls):
@@ -409,13 +476,17 @@ def skills_values(run: Session, layout: SkillsLayout, *, reserve_ms: int = 0) ->
             stop = "skill_row_unreadable"
         elif layout.expected_skills is not None and layout.expected_skills != len(rows):
             stop = "skill_count_mismatch"
-        elif status != "all" and layout.viewport is None and layout.expected_skills is None:
+        elif status == "all" and layout.expected_skills is None:
+            # An all-visible scrollbar says nothing about the caller's row selection.
+            stop = "skill_count_unverified"
+        elif layout.viewport is None and layout.expected_skills is None:
             stop = "skill_viewport_unverified"
     for row in [*rows, *(r for page in skipped_pages for r in page)]:
         row["unconfirmed"] = [key for key in SKILL_FIELDS if row.get(key) is None]
         row["weapon_sets"] = [w for w in ("I", "II") if row.get(f"weapon_set_{w.lower()}") is True]
     confirmed_nonworking = [i for i, row in enumerate(rows) if row.get("enabled") is False]
     return {"skills": rows, "unmerged_pages": skipped_pages, "coverage_verified": stop is None,
+            "scroll_displacements_px": displacements,
             "reached_top": top, "reached_bottom": bottom, "coverage_error": stop,
             "confirmed_nonworking": confirmed_nonworking,
             "nonworking": confirmed_nonworking if stop is None and all(r.get("enabled") is not None for r in rows)
@@ -442,8 +513,8 @@ def _components(scope: str, nodes: list[dict[str, Any]], edges: list[dict[str, A
     return components
 
 
-def passive_diff(nodes: list[dict[str, Any]], plan: Sequence[PlanNode]) -> dict[str, Any]:
-    confirmed = {node["id"]: node for node in nodes if node["allocated"] is not None and node["tree"] is not None}
+def passive_diff(nodes: list[dict[str, Any]], confirmed: dict[str, dict[str, Any]],
+                 plan: Sequence[PlanNode]) -> dict[str, Any]:
     expected = {node.id: node.tree for node in plan}
     current = {key: node for key, node in confirmed.items() if node["allocated"]}
     add = [key for key in expected if key in confirmed and (key not in current or current[key]["tree"] != expected[key])]
@@ -469,8 +540,8 @@ def passive_snapshot(run: Session, layout: PassiveLayout, plan: Sequence[PlanNod
     run.require_title("passives", layout.title)
     pixels = run.pixels
     rows: list[dict[str, Any]] = []
-    edges = [{"first": edge.first, "second": edge.second, "connected": run.read("connection", edge.connection, pixels)}
-             for edge in layout.edges]
+    edges: list[dict[str, Any]] = [{"first": edge.first, "second": edge.second, "connected": None}
+                                   for edge in layout.edges]
     run.data.update(nodes=rows, edges=edges, scope="visible_nodes_only")
     for spec in layout.nodes:
         allocated = run.read("allocation", spec.allocation, pixels)
@@ -493,13 +564,17 @@ def passive_snapshot(run: Session, layout: PassiveLayout, plan: Sequence[PlanNod
                       *(region(e.connection) for e in layout.edges))
     if any(not same_pixels(box.crop(final), box.crop(pixels)) for box in evidence_boxes):
         raise FrameRefusal("passive_view_changed")
-    components = {scope: _components(scope, rows, edges) for scope in ("general", "ascendancy", "I", "II")}
     export = [row for row in rows if None not in (row["name"], row["effects"], row["allocated"], row["tree"])]
+    confirmed = {row["id"]: row for row in export}
+    for edge, edge_spec in zip(edges, layout.edges, strict=True):
+        if edge["first"] in confirmed and edge["second"] in confirmed:
+            edge["connected"] = run.read("connection", edge_spec.connection, final)
+    components = {scope: _components(scope, export, edges) for scope in ("general", "ascendancy", "I", "II")}
     run.data.update(connected_components=components, confirmed_nodes=export,
-                    unconfirmed=[row["id"] for row in rows if row not in export])
+                    unconfirmed=[row["id"] for row in rows if row["id"] not in confirmed])
     if query is not None:
         term = clean(query)
         run.data["matches"] = [row["id"] for row in rows
                                if term and (term in clean(row["name"] or "") or term in clean(row["effects"] or ""))]
     if plan is not None:
-        run.data["difference"] = passive_diff(rows, plan)
+        run.data["difference"] = passive_diff(rows, confirmed, plan)

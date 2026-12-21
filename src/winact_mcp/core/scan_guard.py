@@ -11,7 +11,9 @@ from typing import Any, NoReturn
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.core.tooltip import _changed, _changed_lettering, find_tooltip, visible_framed_tooltip
+from winact_mcp.core.tooltip import (
+    _WEAK_CARD_CONTRAST, _changed, _changed_lettering, find_tooltip, probe_tooltip, visible_framed_tooltip,
+)
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 
 
@@ -279,12 +281,50 @@ def _card_present(original: Any, card: Any, current: Any) -> bool:
     # A side card may cover mostly animated scenery. Difference from the
     # original alone is not evidence the letters survived parking. Require
     # the strokes to remain bright and close to their observed colour.
-    remaining = glyphs & _changed(original, current, 6)
+    changed = _changed(original, current, 6)
+    remaining = glyphs & changed
     threshold = glyphs.sum() // 3
-    if remaining.sum() <= threshold:
+    if remaining.sum() > threshold:
+        lit = (current.max(axis=2) > 60) & ~_changed(card, current, 48)
+        if (remaining & lit).sum() > threshold:
+            return True
+    if card.shape[1] < 2:
         return False
-    lit = (current.max(axis=2) > 60) & ~_changed(card, current, 48)
-    return bool((remaining & lit).sum() > threshold)
+    weak = _weak_strokes(card) & _changed(original, card, 16)
+    surviving = weak & changed & _weak_strokes(current)
+    return bool((surviving & ~_changed(card, current, 18)).sum() >= max(8, int(weak.sum()) // 3))
+
+
+def _same_guarded_card(before: Any, after: Any) -> bool:
+    """The general hover check allows some dark drift; watch faint strokes as well."""
+    from winact_mcp.core.scan import _same_card
+
+    if same_pixels(before, after):
+        return True
+    if not _same_card(before, after):
+        return False
+    # Small contrast against a dark backing can still be OCR-visible ink.
+    # Do not accept a stroke disappearing just because neither version is bright.
+    # The weak OCR pass can see ink near the sides of body rows. Checking
+    # these pixels does not make them eligible to mask an obscured control.
+    changed = _changed(before, after, 6)
+    return not changed.any() or not (
+        _changed_weak_stroke(before, changed) or _changed_weak_stroke(after, changed)
+    )
+
+
+def _weak_strokes(rgb: Any, gain: float = 1.0) -> Any:
+    import numpy as np
+
+    value = rgb.max(axis=2).astype(np.int16)
+    # Use the recognizer's contrast cutoff, not an absolute brightness
+    # floor: a stroke at 28 against a backing of 2 is readable ink.
+    floor = np.median(value, axis=1).astype(np.int16)[:, None]
+    return (floor <= 40 * gain) & (value - floor > _WEAK_CARD_CONTRAST * gain) & (value < 70 * gain)
+
+
+def _changed_weak_stroke(rgb: Any, changed: Any) -> bool:
+    return changed.shape[1] >= 2 and bool((changed & _weak_strokes(rgb)).any())
 
 
 def _same_copy_ink(before: Any, after: Any) -> bool:
@@ -293,8 +333,9 @@ def _same_copy_ink(before: Any, after: Any) -> bool:
 
     if min(before.shape[:2]) < 24:
         return False
-    old = before[2:-2, 5:-5].max(axis=2)
-    new = after[2:-2, 5:-5].max(axis=2)
+    interior = np.s_[2:-2, 5:-5]
+    old = before[interior].max(axis=2)
+    new = after[interior].max(axis=2)
     lit = old >= 90
     if np.count_nonzero(lit) < 32:
         return False
@@ -303,7 +344,15 @@ def _same_copy_ink(before: Any, after: Any) -> bool:
         return False
     # Check every channel, including dim coloured glyphs. Luminance alone
     # could classify a change in the modifier color as harmless lighting.
-    return bool(np.all(np.abs(before[2:-2, 5:-5] * gain - after[2:-2, 5:-5]) <= 16))
+    delta = np.abs(before * gain - after).max(axis=2)
+    if (delta[interior] > 16).any():
+        return False
+    # A small residual can erase the entire contrast that made faint ink
+    # readable. Compare its support after accounting for uniform lighting.
+    weak = _weak_strokes(before)
+    if (weak != _weak_strokes(after, gain)).any():
+        return False
+    return not (weak & (delta > 8)).any()
 
 
 def _capture_at(op: CheckedAction, cursor: Point) -> Any:
@@ -430,13 +479,16 @@ class ScanGuard:
         self._reset()
 
     def _reset(self) -> None:
+        self.inventory_footprint: Rectangle | None = None
         self._visible = self.controls
         self._parts = tuple((box, box) for box in self.controls)
         self._point: Point | None = None
         self._card: tuple[Rectangle, Any] | None = None
         self._highlight: Rectangle | None = None
         self._previous: Any = None
+        self._copy_patch: tuple[Rectangle, Any] | None = None
         self._copy_settle_until = 0.0
+        self._sampled_tooltip = False
         if self.guard_mode == "relaxed":
             self._warned: set[tuple[int, str]] = set()
 
@@ -461,9 +513,7 @@ class ScanGuard:
         if self.guard_mode == "off":
             return True
         if reason == "tooltip_changed":
-            from winact_mcp.core.scan import _same_card
-
-            matched = _same_card(before, after)
+            matched = _same_guarded_card(before, after)
         else:
             matched = same_pixels(before, after)
         if not matched and self.guard_mode == "relaxed":
@@ -476,19 +526,48 @@ class ScanGuard:
         return self._card
 
     def _capture(self, cursor: Point) -> Any:
-        return _capture_at(self.op, cursor)
+        pixels = _capture_at(self.op, cursor)
+        # Bound reads need the whole footprint visible, not only the point
+        # patch or the portions left after masking a tooltip or highlight.
+        box = self.inventory_footprint
+        if box is not None and not same_pixels(box.crop(pixels), box.crop(self.op.frame.pixels)):
+            raise FrameRefusal("inventory_inspection_changed")
+        return pixels
 
-    def _refuse(self, box: Rectangle, current: Any, reason: str = "control_changed") -> NoReturn:
+    def _refuse(self, box: Rectangle, current: Any, reason: str = "control_changed", *,
+                exposed: Rectangle | None = None, tooltip_evidence: str | None = None) -> NoReturn:
         index = self.controls.index(box) if box in self.controls else len(self.controls)
         if box in self._tabs and reason == "control_changed":
             reason = "active_tab_changed"
-        self.op.data.update(_metrics(index, box.crop(self.op.frame.pixels), box.crop(current), reason))
+        region = exposed or box
+        self.op.data.update(_metrics(index, region.crop(self.op.frame.pixels), region.crop(current), reason))
+        if exposed is not None:
+            self.op.data["guard_evidence"] = "visible_pixels_changed"
+        if tooltip_evidence is not None:
+            self.op.data["tooltip_evidence"] = tooltip_evidence
         raise FrameRefusal("guard_changed")
 
-    def _changed_control(self, current: Any) -> Rectangle | None:
+    def _changed_control(self, current: Any) -> tuple[Rectangle, Rectangle] | None:
         original = self.op.frame.pixels
-        return next((box for box, part in self._parts
+        return next(((box, part) for box, part in self._parts
                      if not _matches(part.crop(current), part.crop(original))), None)
+
+    def _refuse_visible(self, changed: tuple[Rectangle, Rectangle], current: Any) -> NoReturn:
+        box, exposed = changed
+        self._refuse(box, current, exposed=exposed,
+                     tooltip_evidence="verified" if self._card is not None else None)
+
+    def _find_card(self, first: Any, second: Any, point: Point,
+                   image: tuple[Rectangle, Any] | None = None) -> str:
+        original = self.op.frame.pixels
+        bounds, status = (image[0], "found") if image else probe_tooltip(original, first, second, point)
+        if bounds is None:
+            return status
+        crop = bounds.crop(second)
+        if not _item_panel(bounds.crop(original), crop):
+            return "lettering_unverified"
+        self._card = bounds, crop
+        return "verified"
 
     def begin(self, point: Point) -> Any:
         frame = self.op.frame
@@ -506,15 +585,26 @@ class ScanGuard:
         self.op.execute(point, regions, before_copy=before_copy,
                         pixel_match=_delivery_match(self.op, regions, self.controls, self._tabs, warn=warn))
         if self.guard_mode == "strict":
+            # The before-copy sample has already proved this hovered patch.
+            # Keep it even when the tooltip does not redraw after Ctrl+C.
+            patch = self.op.frame.patch(*point)
+            self._copy_patch = patch, patch.crop(self._previous)
             self._copy_settle_until = time.monotonic() + .25
+
+    def _check_copy_patch(self, current: Any) -> None:
+        if self._copy_patch is None:
+            return
+        patch, before = self._copy_patch
+        latest = patch.crop(current)
+        if not same_pixels(latest, before):
+            self.op.data.update(_metrics(len(self.controls), before, latest, "item_patch_changed"),
+                                guard_evidence="visible_pixels_changed")
+            raise FrameRefusal("guard_changed")
 
     def _mask(self, box: Rectangle, first: Any, second: Any, point: Point) -> None:
         frame = self.op.frame
         covers = []
-        if self._card is None:
-            bounds = find_tooltip(frame.pixels, first, second, point)
-            if bounds is not None and _item_panel(bounds.crop(frame.pixels), bounds.crop(second)):
-                self._card = bounds, bounds.crop(second)
+        evidence = self._find_card(first, second, point) if self._card is None else "verified"
         if self._card is not None:
             bounds, _ = self._card
             # The title stroke stops just inside the rounded side trim.
@@ -532,7 +622,8 @@ class ScanGuard:
         if self._highlight is not None:
             covers.append(self._highlight)
         if not covers:
-            self._refuse(box, first)
+            self.op.data["guard_evidence"] = "occlusion_unverified"
+            self._refuse(box, first, tooltip_evidence=evidence)
         parts = tuple((control, control) for control in self.controls)
         for cover in covers:
             parts = tuple((control, part) for control, region in parts for part in _outside(region, cover))
@@ -542,15 +633,13 @@ class ScanGuard:
         witnesses = [control for control, part in parts if not part.overlaps(patch)
                      and _textured(part.crop(frame.pixels))]
         if not self._visible or not any(not a.overlaps(b) for a, b in combinations(witnesses, 2)):
-            self._refuse(box, first, "insufficient_witnesses")
+            self._refuse(box, first, "insufficient_witnesses", tooltip_evidence=evidence)
         for pixels in (first, second):
             changed = self._changed_control(pixels)
             if changed is not None:
-                self._refuse(changed, pixels)
+                self._refuse_visible(changed, pixels)
 
     def sample(self, point: Point, *, tooltip: bool = False) -> Any:
-        from winact_mcp.core.scan import _same_card
-
         cursor = self.op.frame.screen(point)
         if self.guard_mode == "off":
             if tooltip:
@@ -562,20 +651,18 @@ class ScanGuard:
         if self.guard_mode == "relaxed":
             self._warn_changes(current, point)
             return current
+        self._sampled_tooltip |= tooltip
+        self._check_copy_patch(current)
         if self._card is not None and time.monotonic() < self._copy_settle_until:
             bounds, original = self._card
             first = bounds.crop(current)
-            if not _same_card(original, first):
+            if not _same_guarded_card(original, first):
                 self._copy_settle_until = 0.0
                 # Key release can redraw the same card. Observe only, once
                 # per delivered chord, without expanding its exclusion mask.
                 changed = self._changed_control(current)
                 if changed is not None:
-                    self._refuse(changed, current)
-                patch = self.op.frame.patch(*point)
-                hovered = patch.crop(self._previous)
-                if not same_pixels(patch.crop(current), hovered):
-                    self._refuse(patch, current, "item_patch_changed")
+                    self._refuse_visible(changed, current)
                 if not _same_copy_ink(original, first):
                     self._refuse(bounds, current, "tooltip_changed")
                 for _ in range(3):
@@ -583,13 +670,12 @@ class ScanGuard:
                     latest = self._capture(cursor)
                     changed = self._changed_control(latest)
                     if changed is not None:
-                        self._refuse(changed, latest)
-                    if not same_pixels(patch.crop(latest), hovered):
-                        self._refuse(patch, latest, "item_patch_changed")
+                        self._refuse_visible(changed, latest)
+                    self._check_copy_patch(latest)
                     settled = bounds.crop(latest)
-                    if not (_same_card(original, settled) or _same_copy_ink(original, settled)):
+                    if not (_same_guarded_card(original, settled) or _same_copy_ink(original, settled)):
                         self._refuse(bounds, latest, "tooltip_changed")
-                    if _same_card(first, settled):
+                    if _same_guarded_card(first, settled):
                         self._card = bounds, settled
                         current = latest
                         break
@@ -602,15 +688,15 @@ class ScanGuard:
             # previously proved evidence while adding a second exclusion.
             if self._card is not None:
                 bounds, image = self._card
-                if self._highlight is not None or not _same_card(image, bounds.crop(current)):
-                    self._refuse(changed, current)
+                if self._highlight is not None or not _same_guarded_card(image, bounds.crop(current)):
+                    self._refuse_visible(changed, current)
             inputs.sleep(self.op.context, 0.06)
             second = self._capture(cursor)
-            self._mask(changed, current, second, point)
+            self._mask(changed[0], current, second, point)
             current = second
         if self._card is not None:
             bounds, image = self._card
-            if not _same_card(image, bounds.crop(current)):
+            if not _same_guarded_card(image, bounds.crop(current)):
                 self._refuse(bounds, current, "tooltip_changed")
         self._previous = current
         return current
@@ -624,7 +710,7 @@ class ScanGuard:
             current = self._capture(frame.cursor)
             changed = self._changed_control(current)
             if changed is not None:
-                self._refuse(changed, current)
+                self._refuse_visible(changed, current)
             pending = None
             if self._card is not None:
                 bounds, card = self._card
@@ -637,13 +723,14 @@ class ScanGuard:
             if pending is None:
                 for box in self.controls:
                     if box not in self._visible and not _matches(box.crop(current), box.crop(frame.pixels)):
-                        self._refuse(box, current)
+                        self._refuse(box, current, exposed=box,
+                                     tooltip_evidence="cleared" if self._card is not None else None)
                 if _matches(patch.crop(current), patch.crop(frame.pixels)):
                     if self.grid is not None and not _matches(self.grid.crop(current), self.grid.crop(frame.pixels)):
                         self._refuse(self.grid, current, "grid_changed")
                     return
                 if _matches(patch.crop(self._previous), patch.crop(frame.pixels)):
-                    self._refuse(patch, current, "item_patch_changed")
+                    self._refuse(patch, current, "item_patch_changed", exposed=patch)
                 pending = patch, "item_patch_changed"
             if attempt == attempts:
                 region, reason = pending
@@ -703,11 +790,13 @@ class ScanGuard:
         current = self.sample(point)
         # A tooltip need not overlap any control. Still wait for it to vanish
         # before accepting this item or starting the next one.
-        if self._card is None:
-            original = self.op.frame.pixels
-            bounds = image[0] if image else find_tooltip(original, previous, current, point)
-            if bounds is not None and _item_panel(bounds.crop(original), bounds.crop(current)):
-                self._card = bounds, bounds.crop(current)
+        evidence = self._find_card(previous, current, point, image) if self._card is None else "verified"
+        if image is None and self._sampled_tooltip:
+            # Distinguish an unreturned crop from a failed guard. Aggregate
+            # only sampled tooltip attempts, not reads which skipped images.
+            status = "verified_late" if evidence == "verified" else evidence
+            missing = self.op.data.setdefault("missing_tooltip_evidence", {})
+            missing[status] = missing.get(status, 0) + 1
         if self.grid is not None and self._highlight is None:
             # A tinted border can outlive the card and miss the center patch.
             self._highlight = _highlight(self.op.frame, previous, current, point, self.grid)

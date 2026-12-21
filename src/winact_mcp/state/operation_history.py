@@ -49,6 +49,9 @@ class OperationHistory:
             "operation_id": data["operation_id"], "input_sent": data["input_sent"],
             "effect_verified": data["effect_verified"], "last_confirmed_step": data["last_confirmed_step"],
         }
+        task_result = data.get("task_result")
+        if task_result in ("verified", "mismatch", "unknown", "not_checked"):
+            fields["task_result"] = task_result
         if "processed" in data:
             fields.update(start_index=data["start_index"], processed=data["processed"],
                           next_index=data["next_index"], requested=data["requested"])

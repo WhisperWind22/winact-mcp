@@ -155,7 +155,7 @@ def test_delta_ignores_pointer_art_when_cursor_moves_between_samples():
     run(desktop, scenario)
 
 
-def test_overview_deduplicates_but_original_survives_consumption_without_an_action_id():
+def test_overview_deduplicates_and_retains_original_but_never_authorizes_input():
     desktop = GestureDesktop()
     desktop.pixels = np.zeros((60, 1440, 3), dtype=np.uint8)
     desktop.pixels[4, 144] = (200, 33, 67)
@@ -170,11 +170,19 @@ def test_overview_deduplicates_but_original_survives_consumption_without_an_acti
         second, images = await call("observe", hwnd=10, capture_mode="overview", image_format="webp")
         assert second["data"]["same_as"] == receipt["image_ref"]
         assert not any(image.type == "image" for image in images)
-        used, _ = await call("keypress_checked", **desktop.args(receipt), key="esc", duration_ms=0)
-        assert used["status"] == "ok", used
+        assert "frame_id" not in receipt and receipt["actionable"] is False
+        assert "frame_id" not in second["data"]
+        denied, _ = await call("keypress_checked", frame_id=receipt["image_ref"],
+                               control_lease_token=desktop.token, key="esc", duration_ms=0)
+        assert denied["error"] == "stale_frame" and not denied["data"]["input_sent"]
         original, images = await call("observe", hwnd=10, original_ref=receipt["image_ref"])
         assert original["data"]["historical"] and "frame_id" not in original["data"]
+        assert original["data"]["actionable"] is False and not desktop.events
         assert images[0].mimeType == "image/png"
         np.testing.assert_array_equal(_pixels(images), desktop.pixels)
+        frame, _ = await call("observe", hwnd=10)
+        used, _ = await call("keypress_checked", **desktop.args(frame["data"]), key="esc", duration_ms=0)
+        assert used["status"] == "ok", used
+        assert desktop.events == [("key_down", "esc"), ("key_up", "esc")]
 
     run(desktop, scenario)

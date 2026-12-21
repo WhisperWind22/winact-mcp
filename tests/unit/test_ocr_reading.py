@@ -19,17 +19,17 @@ from winact_mcp.tools.context import ToolContext
     ('percent', ('180/0', '180/0'), None),
     ('percent', ('18%', '19%'), None),
 ])
-def test_native_small_crop_needs_two_matching_readable_renderings(monkeypatch, kind, samples, expected):
-    # Native backend contract: simulate the OCR engine's output for each
-    # rendering, and leave the native preprocessing and confirmation in play.
-    pixels = np.full((29, 51, 3), 19, dtype=np.uint8)
-    pixels[9:22, 12:35, 1] = 159
+@pytest.mark.parametrize("height,width", [(22, 38), (29, 51)])
+def test_native_small_crop_needs_two_matching_readable_renderings(monkeypatch, kind, samples, expected, height, width):
+    # Native backend contract: simulate recognizer outputs for both source scales.
+    pixels = np.full((height, width, 3), 19, dtype=np.uint8)
+    pixels[height//3:3*height//4, width//4:3*width//4, 1] = 159
     inputs = []
 
     def recognize(gray, russian, *, timeout):
         assert russian == (kind != 'percent')
         if len(inputs) < 2:
-            assert gray.shape[0] >= 58 and gray.shape[1] >= 102
+            assert gray.shape == (2 * (height + 10), 2 * (width + 10))
         inputs.append(gray)
         return samples[len(inputs) - 1] if len(inputs) <= 2 else ''
 

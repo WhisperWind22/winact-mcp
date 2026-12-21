@@ -56,13 +56,13 @@ def _close_context(context: ToolContext) -> None:
         seen.add(id(lease))
         try:
             lease.close()
-        except Exception:
-            _LOG.exception("Control lease shutdown cleanup failed")
+        except Exception as exc:
+            _LOG.error("Control lease shutdown cleanup failed (%s)", type(exc).__name__)
 
     try:
         stop_all_input(context, release_common=False)
-    except Exception:
-        _LOG.exception("Held-input shutdown cleanup failed")
+    except Exception as exc:
+        _LOG.error("Held-input shutdown cleanup failed (%s)", type(exc).__name__)
     for backend in list(context.backends.values()):
         if id(backend) in seen:
             continue
@@ -71,8 +71,8 @@ def _close_context(context: ToolContext) -> None:
         if callable(close):
             try:
                 close()
-            except Exception:
-                _LOG.exception("Backend shutdown cleanup failed")
+            except Exception as exc:
+                _LOG.error("Backend shutdown cleanup failed (%s)", type(exc).__name__)
 
 
 async def serve_dual(
