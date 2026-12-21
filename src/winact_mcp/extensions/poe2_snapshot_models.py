@@ -93,7 +93,7 @@ class SkillsLayout(Layout):
     expected_skills: Annotated[StrictInt, Field(ge=1, le=96)] | None = Field(
         default=None, description="Known installed count, if visible. A mismatch leaves coverage unconfirmed."
     )
-    max_scrolls: Annotated[StrictInt, Field(ge=0, le=20)] = Field(
+    max_scrolls: Annotated[StrictInt, Field(ge=0, le=32)] = Field(
         default=12, description="Bound for each top/bottom traversal; one checked wheel notch at a time."
     )
 

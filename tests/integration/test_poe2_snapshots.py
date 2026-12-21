@@ -151,6 +151,7 @@ def test_skills_one_request_covers_nine_instances_and_reports_inactive_skill(mon
                 key: rect(2 + i, 5, 1, 1) for i, key in enumerate(("top", "middle", "bottom", "all"))}},
             "rows": [{"fields": {"skill": rect(4, 9 + 2 * i, 1, 1), "enabled": rect(5, 9 + 2 * i, 1, 1),
                                   "supports": rect(6, 9 + 2 * i, 1, 1)}} for i in range(5)], "expected_skills": 9,
+            "max_scrolls": 32,
         })
         assert result["status"] == "ok", result
         data = result["data"]
