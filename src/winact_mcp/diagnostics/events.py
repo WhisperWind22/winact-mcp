@@ -44,11 +44,14 @@ _OPERATION_STATUSES = _STATUSES | _ACTION_STATUSES | frozenset({
     "clicked", "dragged", "typed", "hotkey", "scrolled", "key_down", "key_up",
     "tap", "moved_relative", "dry_run", "release_attempted", "released",
     "released_with_errors", "not_released", "acquired", "renewed", "busy", "launched",
+    "queued", "cancelled", "manual_recovery_acknowledged", "not_acknowledged",
 })
 _ERROR_CODES = _ACTION_STATUSES | frozenset(value.lower() for value in _ACTION_STATUSES) | frozenset({
     "action_delivery_failed", "control_lease_required", "text_too_large", "empty_keys",
     "unsupported_key", "unsupported_button", "policy_denied", "destructive_tool_policy_denied",
-    "invalid_hwnd", "hwnd_requires_coordinates",
+    "invalid_hwnd", "hwnd_requires_coordinates", "invalid_queue_options",
+    "target_lease_requires_checked_input", "foreground_monitor_unavailable",
+    "manual_recovery_required", "recovery_force_conflict",
     "uia_target_unavailable", "uia_unavailable", "uia_timeout", "unclassified_error",
     "verification_inconclusive",
     "guard_changed", "cursor_moved", "item_position_changed", "stale_frame", "window_or_display_changed",
@@ -60,7 +63,11 @@ _ENUM_FIELDS = {
     "operation_status": _OPERATION_STATUSES,
     "action_status": _ACTION_STATUSES,
     "error_code": _ERROR_CODES,
-    "reason_code": frozenset({"cleanup_incomplete", "busy", "closed", "missing", "expired", "not_owner", "no_active_lease", "renew_force_conflict"}),
+    "reason_code": frozenset({
+        "cleanup_incomplete", "busy", "closed", "missing", "expired", "not_owner",
+        "no_active_lease", "renew_force_conflict", "queue_full", "queue_ticket_unavailable", "held_input",
+        "manual_recovery_required", "recovery_not_available",
+    }),
     "action_stage": frozenset({"preflight", "input", "verification", "cleanup", "completed"}),
     "delivery_stage": frozenset({"input", "mouse", "key", "wheel", "unicode", "drag", "cleanup_release", "script_key_down", "script_mouse_down"}),
     "verification_kind": frozenset({"changed", "unchanged", "color", "template_present", "template_absent", "window_state", "disabled", "launch"}),

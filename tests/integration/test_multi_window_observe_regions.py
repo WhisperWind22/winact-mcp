@@ -14,7 +14,9 @@ from tests.integration.test_checked_tools import Desktop, rect, run
 from winact_mcp.backends.win32 import PyWin32WindowBackend
 from winact_mcp.backends import window_sidecar
 from winact_mcp.core.display_topology import DisplayTopologyService
-from winact_mcp.extensions.native.sidecar import NativeSidecarError, NativeSidecarFrame, NativeSidecarTimeout
+from winact_mcp.extensions.native.sidecar import (
+    NativeSidecarError, NativeSidecarFrame, NativeSidecarTimeout, NativeSidecarWindowUnavailable,
+)
 from winact_mcp.runtime import RuntimePolicy
 
 
@@ -305,6 +307,8 @@ def test_transient_overlay_never_enters_hwnd_frame():
 
 @pytest.mark.parametrize("case,reason", [
     ("timeout", "window_capture_timeout"), ("native_error", "window_capture_failed"),
+    ("generic_with_same_code", "window_capture_failed"),
+    ("window_item_unavailable", "wgc_window_item_unavailable"),
     ("geometry", "window_capture_geometry_mismatch"), ("alpha", "window_surface_unsupported"),
     ("unavailable", "window_sidecar_unavailable"),
 ])
@@ -319,6 +323,10 @@ def test_sidecar_failure_returns_no_pixels_and_restores_dpi(case, reason, monkey
             raise NativeSidecarTimeout("private timeout detail")
         if case == "native_error":
             raise NativeSidecarError("private capture detail")
+        if case == "generic_with_same_code":
+            raise NativeSidecarError("wgc_window_item_unavailable")
+        if case == "window_item_unavailable":
+            raise NativeSidecarWindowUnavailable("private capture detail")
         if case == "unavailable":
             raise RuntimeError("window_sidecar_unavailable")
         width, height = (79, 80) if case == "geometry" else (80, 80)
@@ -328,7 +336,11 @@ def test_sidecar_failure_returns_no_pixels_and_restores_dpi(case, reason, monkey
 
     async def scenario(_, call):
         result, content = await call("observe_regions", targets=[target(11), target(12)])
-        assert [row["reason"] for row in result["data"]["targets"]] == [reason, "window_minimized"]
+        results = result["data"]["targets"]
+        assert [(row["status"], row["reason"], row["regions"]) for row in results] == [
+            ("unavailable", reason, []), ("unavailable", "window_minimized", []),
+        ]
+        assert "private capture detail" not in str(result)
         assert not any(block.type == "image" for block in content)
 
     run(desktop, scenario)

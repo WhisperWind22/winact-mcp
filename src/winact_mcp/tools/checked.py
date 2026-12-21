@@ -201,14 +201,15 @@ class _Checked:
                     frame = self.frames.image_reference(original_ref)
                     if hwnd != frame.window.hwnd:
                         raise FrameRefusal("image_reference_mismatch")
-                    self.target.check(frame)
+                    self.target.check(replace(frame, foreground_generation=None))
                     data = _capture_metadata(frame)
                     del data["expires_in_ms"]
                     return _image("observe", {**data, "image_ref": original_ref, "historical": True,
                                               "actionable": False}, frame.pixels)
                 if capture_mode != "delta" and (baseline_frame_id is not None or ignore_regions):
                     raise FrameRefusal("delta_options_require_delta")
-                frame = self.target.observe(hwnd, region, ttl_seconds=ttl_seconds)
+                actionable = capture_mode != "overview"
+                frame = self.target.observe(hwnd, region, ttl_seconds=ttl_seconds, actionable=actionable)
                 pixels = frame.pixels
                 delta_data: dict[str, Any] = {}
                 view = None
@@ -233,12 +234,10 @@ class _Checked:
                         pixels = None
                         view = None
                         delta_data["same_as"] = previous[0]
-                key = self.frames.issue(frame, retain_image=True)
+                key = self.frames.issue(frame, retain_image=True, actionable=actionable)
                 data = {**_capture_metadata(frame), "image_ref": self.frames.image_ref(key), **delta_data}
                 if capture_mode == "overview":
-                    # Retain the original image for original_ref/deduplication,
-                    # but retire the action capability before returning any ID.
-                    self.frames.consume(key, continuation=False)
+                    # Evidence only, including when another HWND owns the lease.
                     data["actionable"] = False
                     if pixels is not None:
                         pixels = overview(pixels)
@@ -799,7 +798,7 @@ class _Checked:
             try:
                 self._authorize(tool, token)
                 self.scans.require_idle()
-                frame = self.frames.consume(frame_id, continuation=place)
+                frame = self.frames.consume(frame_id, continuation=place, token=token)
                 consumed = True
                 if not 0 <= timeout <= 5000:
                     raise FrameRefusal("invalid_timeout")
@@ -838,7 +837,7 @@ class _Checked:
                                        if data["input_sent"] is not False else "not_checked")
             if return_frame and error is not None:
                 data["result_frame_status"] = "not_captured"
-            if error == "stale_frame":
+            if error == "stale_frame" and "frame_invalid_reason" not in data:
                 data["frame_invalid_reason"] = "expired" if consumed else self.frames.invalid_reason(frame_id)
                 if data["frame_invalid_reason"] == "expired":
                     data["source_expires_in_ms"] = 0

@@ -6,7 +6,9 @@ verified action engine may retry an observation; input is never replayed.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 import json
 from threading import Event
@@ -30,6 +32,7 @@ from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.policy import policy_refusal
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
+from winact_mcp.state.frames import Frame
 from winact_mcp.state.input_state import (
     HeldInputRegistry,
     OwnerScopedHeldInputRegistry,
@@ -42,6 +45,17 @@ if TYPE_CHECKING:
 
 _COMMON_RELEASE_KEYS = ("shift", "ctrl", "control", "alt", "win", "cmd", "left", "right", "up", "down", "w", "a", "s", "d", "space")
 _COMMON_RELEASE_BUTTONS = ("left", "right", "middle")
+_pickup_operation: ContextVar[str | None] = ContextVar("pickup_operation", default=None)
+
+
+@contextmanager
+def pickup_operation(operation_id: str) -> Iterator[None]:
+    """Limit recovery input to the verified inventory transfer implementation."""
+    reset = _pickup_operation.set(operation_id)
+    try:
+        yield
+    finally:
+        _pickup_operation.reset(reset)
 
 
 def input_result(
@@ -324,13 +338,25 @@ def preflight(
     control_lease_token: str | None = None,
     control_lease_owner: str | None = None,
     expected_hwnd: int | None = None,
+    frame: Frame | None = None,
 ) -> ToolResultEnvelope | tuple[dict[str, Any] | None, dict[str, Any]]:
     """Authorize one primitive before backend resolution or input bookkeeping."""
     if not context.check_policy(tool, arguments):
         return policy_refusal(tool, "policy_denied")
+    manager = lease(context)
+    if (tool != "key_up" and manager.recovery_pending()
+            and not manager.recovery_matches(control_lease_token, _pickup_operation.get())):
+        return input_error(tool, "manual_recovery_required")
+    if manager.target() is not None and frame is None and tool != "key_up":
+        return policy_refusal(tool, "target_lease_requires_checked_input",
+                              code="target_lease_requires_checked_input")
     lease_error = check_lease(context, required=require_control_lease, token=control_lease_token, owner=control_lease_owner)
     if lease_error is not None:
         return input_error(tool, "control_lease_required", lease=ControlLeaseManager.public_status(lease_error))
+    if frame is not None:
+        reason = manager.frame_error(frame.window.hwnd, frame.window.pid, frame.captured_at)
+        if reason is not None:
+            return input_error(tool, reason)
     if expected_hwnd is not None:
         if type(expected_hwnd) is not int or expected_hwnd <= 0:
             return input_error(tool, "invalid_hwnd")

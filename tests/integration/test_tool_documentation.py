@@ -57,14 +57,26 @@ def test_every_advertised_tool_and_parameter_has_actionable_help(advertised) -> 
     assert "data.lease.token" in tools["click"].inputSchema["properties"]["control_lease_token"]["description"]
 
 
-def test_help_only_schema_changes_preserve_committed_validation_and_outputs(advertised) -> None:
-    """Descriptions may change; required/default/type/output structure may not."""
+def test_additive_schema_changes_preserve_committed_validation_and_outputs(advertised) -> None:
+    """Legacy arguments are unchanged; new coordination arguments are optional."""
+    added = {
+        "control_lease_acquire": {"enqueue", "target_hwnd", "target_pid", "queue_ttl_ms",
+                                  "claim_token", "cancel_token"},
+        "window_activate": {"control_lease_token"},
+        "control_lease_release": {"acknowledge_manual_recovery"},
+    }
     manifest = load_committed_manifest()
     for mode, tools in advertised.items():
         committed = manifest["exposure_modes"][mode]
         assert [tool.name for tool in tools] == [entry["name"] for entry in committed]
         for tool, previous in zip(tools, committed, strict=True):
-            assert _without_descriptions(tool.inputSchema) == _without_descriptions(previous["inputSchema"]), tool.name
+            current = _without_descriptions(tool.inputSchema)
+            prior = _without_descriptions(previous["inputSchema"])
+            extra = added.get(tool.name, set()) - prior["properties"].keys()
+            assert current["properties"].keys() - prior["properties"].keys() == extra, tool.name
+            for name in extra:
+                del current["properties"][name]
+            assert current == prior, tool.name
             assert tool.outputSchema == previous["outputSchema"], tool.name
 
 

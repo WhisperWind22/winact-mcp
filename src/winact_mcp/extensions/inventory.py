@@ -1,5 +1,6 @@
 """Visual slot transfers with optional PoE2 description verification."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from itertools import combinations
@@ -85,7 +86,8 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         # Validate the actual hovered pixels again inside the input engine.
         # No click can move the cursor back onto a stale target.
         op.frame = replace(frame, cursor=frame.screen(source.center), pixels=current)
-        op.execute(source.center, regions, pixel_match=_delivery_match(op, regions, controls))
+        _pickup_delivery(op, lambda: op.execute(source.center, regions,
+                                                pixel_match=_delivery_match(op, regions, controls)))
         op.data.update(pick_receipt=op.data["action_receipt"], last_confirmed_step="pickup_sent")
         op.frame = replace(frame, cursor=frame.screen(source.center))
     else:
@@ -192,11 +194,34 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
     op.data["last_confirmed_step"] = "placement_sent"
 
 
+def _pickup_delivery(op: CheckedAction, deliver: Callable[[], None]) -> None:
+    try:
+        deliver()
+    finally:
+        if op.data.get("input_sent", False) is not False:
+            window = op.frame.window
+            inputs.lease(op.context).note_pickup(op.token, op.data["operation_id"], (window.hwnd, window.pid))
+
+
 def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick", "place", "poe2", "recover"],
              source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
              guard: Rectangle, cursor_probe: Rectangle | None = None,
              expected_fingerprint: str | None = None) -> None:
+    pending = op.frame.pending
+    with inputs.pickup_operation(pending.operation_id if pending else op.data["operation_id"]):
+        _transfer(op, store, mode, source, destination, empty_reference, guard, cursor_probe,
+                  expected_fingerprint)
+
+
+def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick", "place", "poe2", "recover"],
+              source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
+              guard: Rectangle, cursor_probe: Rectangle | None, expected_fingerprint: str | None) -> None:
     frame = op.frame
+    manager = inputs.lease(op.context)
+    if manager.recovery_pending() and (
+        frame.pending is None or not manager.recovery_matches(op.token, frame.pending.operation_id)
+    ):
+        raise FrameRefusal("manual_recovery_required")
     poe = mode in ("poe2", "recover")
     if poe:
         from winact_mcp.extensions.poe2 import matches_process
@@ -210,6 +235,9 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
     elif expected_fingerprint is not None:
         raise FrameRefusal("fingerprint_requires_poe2")
     pickup = mode == "pick"
+    if pickup and cursor_probe is None and manager.target() is not None:
+        op.data["reason"] = "target_lease_requires_cursor_probe"
+        raise FrameRefusal("cursor_probe_required")
     footprints = (source, destination) if cursor_probe is None else (source, destination, cursor_probe)
     cells = (*footprints, empty_reference)
     regions = (*cells, guard)
@@ -346,9 +374,18 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
     elif cursor_probe is not None:
         # The sprite can obscure either slot. Deliver once and move off the
         # slots before deciding the effect, even if later verification fails.
-        op.execute(start, regions, endpoint=endpoint, references=references)
+        def deliver() -> None:
+            op.execute(start, regions, endpoint=endpoint, references=references)
+
+        if pickup:
+            _pickup_delivery(op, deliver)
+        else:
+            deliver()
         op.frame = replace(frame, cursor=frame.screen(endpoint or start))
-    verify_slots()
+    if pickup and cursor_probe is None:
+        _pickup_delivery(op, verify_slots)
+    else:
+        verify_slots()
     if fingerprint is not None:
         # Only the capture that proved the source cleared, the same sprite at
         # destination and an empty cursor can authorize a copy at the new slot.
@@ -372,4 +409,14 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
                                expires=time.monotonic() + FRAME_TTL)
         op.data.update(last_confirmed_step="picked", continuation_id=store.issue(continuation))
     else:
+        if op.data.get("cursor_verified") and op.data.get("cursor_state") == "empty":
+            manager.resolve_pickup(op.token, op.data["operation_id"])
+        elif (mode == "place" and frame.pending is not None and cursor_probe is None
+              and op.data["input_sent"] is True
+              and op.data["observed"] == {"source": "empty", "destination": "item", "cursor": "unknown"}):
+            # Legacy clients prove placement by the exact slot transition
+            # under the same continuation and lease, not by observing the cursor.
+            current = manager.validate(token=op.token)
+            if current["ok"] and current["lease"].get("target") is None:
+                manager.resolve_pickup(op.token, frame.pending.operation_id)
         op.data["last_confirmed_step"] = "placed"

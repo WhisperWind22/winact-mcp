@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import AsyncExitStack
 import socket
+from threading import Event, get_ident
 from unittest.mock import Mock
 
 import pytest
@@ -65,6 +66,191 @@ def test_dual_transport_shares_lease_and_context(monkeypatch):
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+
+
+def test_dual_queue_remains_responsive_during_native_capture(monkeypatch):
+    from winact_mcp.backends.capture import CaptureFrame
+    from winact_mcp.core.display_topology import DisplayTopologyService
+
+    entered, release = Event(), Event()
+    captures, closes, loops = [], [], []
+    servers = []
+    server_type = deployment._Server
+
+    class Capture:
+        def capture(self, **_):
+            captures.append(get_ident())
+            entered.set()
+            assert release.wait(4), "capture blocked the network listeners"
+            return CaptureFrame("mss", 1, 1, 3, "RGB8", bytes(3))
+
+        def close(self):
+            closes.append(get_ident())
+
+    class Server(server_type):
+        def __init__(self, config):
+            super().__init__(config)
+            servers.append(self)
+
+        async def serve(self, sockets=None):
+            loops.append(asyncio.get_running_loop())
+            await super().serve(sockets=sockets)
+
+    async def clients():
+        async with asyncio.timeout(3):
+            while len(servers) != 2 or not all(server.started for server in servers):
+                await asyncio.sleep(0.01)
+            assert len(loops) == 2 and loops[0] is loops[1]
+            ports = [server.servers[0].sockets[0].getsockname()[1] for server in servers]
+        async with AsyncExitStack() as stack:
+            http = await stack.enter_async_context(streamable_http_client(f"http://127.0.0.1:{ports[0]}/mcp"))
+            sse = await stack.enter_async_context(sse_client(f"http://127.0.0.1:{ports[1]}/sse"))
+            a = await stack.enter_async_context(ClientSession(*http[:2]))
+            b = await stack.enter_async_context(ClientSession(*sse[:2]))
+            await a.initialize()
+            await b.initialize()
+            capture = asyncio.create_task(a.call_tool("observe", {"hwnd": 10, "capture_mode": "id_only"}))
+            try:
+                assert await asyncio.to_thread(entered.wait, 2)
+                async with asyncio.timeout(2):
+                    queued = await b.call_tool("control_lease_acquire", {
+                        "enqueue": True, "target_hwnd": 20, "target_pid": 120,
+                    })
+                    assert queued.structuredContent["data"]["status"] == "queued"
+                    ticket = queued.structuredContent["data"]["queue"]["token"]
+                    claim = await b.call_tool("control_lease_acquire", {"claim_token": ticket})
+                    assert claim.structuredContent["data"]["status"] == "busy"
+                    denied = await b.call_tool("tap", {"key": "x"})
+                    assert denied.structuredContent["error"] == "desktop_busy"
+                    cancelled = await b.call_tool("control_lease_acquire", {"cancel_token": ticket})
+                    assert cancelled.structuredContent["data"]["status"] == "cancelled"
+                    assert not capture.done()
+            finally:
+                release.set()
+                result = await asyncio.wait_for(capture, 3)
+            assert result.structuredContent["status"] == "ok"
+            queued = await b.call_tool("control_lease_acquire", {
+                "enqueue": True, "target_hwnd": 20, "target_pid": 120,
+            })
+            claim = await b.call_tool("control_lease_acquire", {
+                "claim_token": queued.structuredContent["data"]["queue"]["token"],
+            })
+            token = claim.structuredContent["data"]["lease"]["token"]
+            try:
+                # The old HTTP frame depicts HWND 10, not the assigned HWND 20.
+                box = {"left": 0, "top": 0, "width": 1, "height": 1}
+                refused = await a.call_tool("act_checked", {
+                    "frame_id": result.structuredContent["data"]["frame_id"], "control_lease_token": token,
+                    "x": 0, "y": 0, "guard": box, "effect": box,
+                })
+                assert refused.structuredContent["error"] == "target_mismatch"
+                assert refused.structuredContent["data"]["input_sent"] is False
+            finally:
+                released = await b.call_tool("control_lease_release", {"token": token})
+                assert released.structuredContent["data"]["status"] == "released"
+            status = await b.call_tool("control_lease_status", {})
+            assert status.structuredContent["data"]["queue"]["depth"] == 0
+            assert status.structuredContent["data"]["control_lease"]["active"] is False
+
+    async def run():
+        monkeypatch.setattr(deployment, "_Server", Server)
+        desktop_thread = get_ident()
+        desktop_loop = asyncio.get_running_loop()
+        bounds = {"left": 0, "top": 0, "width": 1, "height": 1}
+        context = ToolContext(policy=RuntimePolicy(input_enabled=True), backends={
+            "capture": Capture(),
+            "active_window": lambda: {"hwnd": 10, "process_id": 110, "process": "fixture",
+                                      "title": "fixture", "visible": True, "rect": bounds},
+            "windows": Mock(cursor_position=lambda: (0, 0)),
+            "display_topology": DisplayTopologyService(enumerate_fn=lambda: {
+                "virtual": bounds, "monitors": [{"bounds": (0, 0, 1, 1), "dpi_x": 96, "dpi_y": 96}],
+            }),
+        })
+        server = asyncio.create_task(deployment.serve_dual(
+            context, http_port=0, sse_port=0, enabled_extensions=frozenset({"checked"}),
+        ))
+        try:
+            await asyncio.to_thread(lambda: asyncio.run(clients()))
+        finally:
+            release.set()
+            server.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await server
+        assert loops[0] is not desktop_loop
+        assert captures == closes == [desktop_thread]
+
+    asyncio.run(run())
+
+
+def test_desktop_dispatch_cancels_and_drains_before_reopening_admission():
+    from contextvars import ContextVar
+
+    from winact_mcp.server import DesktopDispatch
+
+    owner = ContextVar("test_owner")
+    entered, released = Event(), Event()
+
+    async def scenario(dispatch):
+        async def hold():
+            assert owner.get() == "session-a"
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                await asyncio.sleep(0)
+                released.set()
+
+        owner.set("session-a")
+        call = asyncio.create_task(dispatch.wrap("act_checked", hold)())
+        assert await asyncio.to_thread(entered.wait, 2)
+        another = dispatch.wrap("act_checked", lambda: "fresh")
+        assert (await another()).error == "desktop_busy"
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert released.is_set()
+        assert await another() == "fresh"
+
+    async def run():
+        dispatch = DesktopDispatch()
+        await asyncio.to_thread(lambda: asyncio.run(scenario(dispatch)))
+
+    asyncio.run(run())
+
+
+def test_desktop_dispatch_drops_cancelled_call_before_start():
+    from winact_mcp.server import DesktopDispatch
+
+    entered, unblock = Event(), Event()
+    calls = []
+
+    def block():
+        entered.set()
+        assert unblock.wait(3)
+
+    async def scenario(dispatch):
+        capture = asyncio.create_task(dispatch.wrap("observe", block)())
+        try:
+            assert await asyncio.to_thread(entered.wait, 2)
+            release = dispatch.wrap("stop_all_input", lambda: calls.append("release"))
+            pending = asyncio.create_task(release())
+            await asyncio.sleep(0)
+            pending.cancel()
+            await asyncio.sleep(0)
+        finally:
+            unblock.set()
+        await capture
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        assert calls == []
+        await release()
+        assert calls == ["release"]
+
+    async def run():
+        dispatch = DesktopDispatch()
+        await asyncio.to_thread(lambda: asyncio.run(scenario(dispatch)))
 
     asyncio.run(run())
 

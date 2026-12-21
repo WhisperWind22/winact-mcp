@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from winact_mcp.config.settings import is_path_allowed
 from winact_mcp.core.action_engine import INPUT_SECURITY_STATUSES, InputSecurityError
+from winact_mcp.core.operation_cancel import operation_cancelled
 from winact_mcp.core.safe_output import (
     OutputMode,
     SafeOutputError,
@@ -652,7 +653,11 @@ def batch(
             expanded.append((source_index, step, None))
     metadata_remaining = _MAX_BATCH_METADATA_BYTES
     metadata_truncated = False
+    cancelled = operation_cancelled.get()
     for index, (source_index, step, validation_error) in enumerate(expanded):
+        if cancelled is not None and cancelled.is_set():
+            results.append({"index": index, "status": "error", "error": "batch_cancelled"})
+            break
         if time.monotonic() - started > _MAX_BATCH_SECONDS:
             results.append({"index": index, "status": "error", "error": "batch_deadline_exceeded"})
             break

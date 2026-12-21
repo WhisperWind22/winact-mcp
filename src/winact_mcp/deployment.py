@@ -13,7 +13,7 @@ from typing import Any, Iterator
 import uvicorn
 
 from .config.settings import is_loopback_host
-from .server import AppConfig, create_app
+from .server import AppConfig, DesktopDispatch, create_app
 from .tools.context import ToolContext
 
 _LOG = logging.getLogger(__name__)
@@ -60,7 +60,11 @@ def _close_context(context: ToolContext) -> None:
             _LOG.error("Control lease shutdown cleanup failed (%s)", type(exc).__name__)
 
     try:
-        stop_all_input(context, release_common=False)
+        result = stop_all_input(context, release_common=False).data
+        remaining = sum(result["held_after"]["counts"].values())
+        if remaining or result["release_error_count"]:
+            _LOG.error("Held-input shutdown cleanup incomplete: remaining=%d errors=%d",
+                       remaining, result["release_error_count"])
     except Exception as exc:
         _LOG.error("Held-input shutdown cleanup failed (%s)", type(exc).__name__)
     for backend in list(context.backends.values()):
@@ -73,6 +77,33 @@ def _close_context(context: ToolContext) -> None:
                 close()
             except Exception as exc:
                 _LOG.error("Backend shutdown cleanup failed (%s)", type(exc).__name__)
+
+
+async def _serve_listeners(
+    servers: list[uvicorn.Server], listeners: list[socket.socket], desktop: DesktopDispatch,
+) -> None:
+    tasks = [asyncio.create_task(server.serve(sockets=[listener]))
+             for server, listener in zip(servers, listeners)]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+        if any(not server.started for server in servers):
+            raise RuntimeError("dual_transport_startup_failed")
+    finally:
+        desktop.stop_admission()
+        for server in servers:
+            server.should_exit = True
+            for listener in getattr(server, "servers", ()):
+                listener.close()
+        _, pending = await asyncio.wait(tasks, timeout=7)
+        if pending:
+            _LOG.warning("Dual listener grace period expired; closing listeners")
+            for task in pending:
+                task.cancel()
+        for task in tasks:
+            if task.done() and not task.cancelled():
+                task.exception()
 
 
 async def serve_dual(
@@ -91,8 +122,8 @@ async def serve_dual(
     The production CLI acquires desktop ownership before composing this context.
     Direct callers supplying their own context own that admission decision.
     """
-    tasks: list[asyncio.Task[None]] = []
     servers: list[uvicorn.Server] = []
+    desktop = DesktopDispatch(context)
     try:
         if not is_loopback_host(host):
             raise ValueError("remote_http_mode_unsupported_without_auth_tls")
@@ -119,6 +150,7 @@ async def serve_dual(
                         tool_profile=tool_profile,
                     ),
                     context=context,
+                    desktop=desktop,
                 )
                 asgi = app.streamable_http_app() if transport == "streamable-http" else app.sse_app()
                 servers.append(_Server(uvicorn.Config(
@@ -126,23 +158,39 @@ async def serve_dual(
                     log_level="info", timeout_graceful_shutdown=5,
                 )))
                 listeners.append(listener)
+            # Keep creation, use and disposal of MSS/Win32 capture on the
+            # caller's desktop thread; both HTTP listeners share one I/O loop.
             with _shutdown_signals(servers):
-                tasks = [asyncio.create_task(server.serve(sockets=[listener]))
-                         for server, listener in zip(servers, listeners)]
+                def run_network() -> None:
+                    asyncio.run(_serve_listeners(servers, listeners, desktop))
+
+                network = asyncio.create_task(asyncio.to_thread(run_network))
                 try:
-                    done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                    for task in done:
-                        task.result()
-                    if any(not server.started for server in servers):
-                        raise RuntimeError("dual_transport_startup_failed")
-                finally:
+                    await asyncio.shield(network)
+                except asyncio.CancelledError:
                     for server in servers:
                         server.should_exit = True
-                    try:
-                        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=7)
-                    except (TimeoutError, asyncio.CancelledError):
-                        for task in tasks:
-                            task.cancel()
-                        await asyncio.gather(*tasks, return_exceptions=True)
+                    while not network.done():
+                        try:
+                            await asyncio.shield(network)
+                        except asyncio.CancelledError:
+                            continue
+                        except Exception:
+                            break
+                    if not network.cancelled():
+                        network.exception()
+                    raise
     finally:
+        # A native call cannot be interrupted safely. Network admission is
+        # closed, but its desktop thread must return before disposing resources.
+        cleanup = asyncio.create_task(desktop.drain())
+        cancelled = False
+        while not cleanup.done():
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                cancelled = True
+        cleanup.result()
         _close_context(context)
+        if cancelled:
+            raise asyncio.CancelledError

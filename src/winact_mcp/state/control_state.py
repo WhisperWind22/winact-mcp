@@ -7,11 +7,13 @@ import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from collections.abc import Callable
 from collections.abc import Iterator
 from typing import Any
 
 _MAX_LEASE_TTL_MS = 300_000
+_MAX_QUEUE_DEPTH = 64
 # One checked point can include bounded clipboard waits and native OCR.
 _ACTIVITY_SLICE_SECONDS = 30.0
 _ACTIVITY_RENEW_BELOW_SECONDS = 24.0
@@ -24,6 +26,21 @@ class LeaseActivity:
 
     input_owner: str
     deadline: float
+
+
+@dataclass(frozen=True, slots=True)
+class _LeaseRequest:
+    owner: str
+    ttl_ms: int
+    target: tuple[int, int]
+    expires_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingRecovery:
+    credential: bytes
+    operation_id: str
+    target: tuple[int, int]
 
 
 class ControlLeaseExpiredError(RuntimeError):
@@ -40,6 +57,13 @@ class ControlLeaseManager:
         token_factory: Callable[[], str] | None = None,
     ) -> None:
         self._lock = threading.RLock()
+        # Queue operations do not wait behind an input gesture. When both
+        # locks are needed the operation lock always comes first.
+        self._queue_lock = threading.Lock()
+        self._queue: dict[str, _LeaseRequest] = {}
+        self._frame_cutoff = 0.0
+        self._legacy_operations = 0
+        self._recovery: _PendingRecovery | None = None
         self._clock = clock
         self._token_factory = token_factory or (lambda: secrets.token_hex(16))
         self._lease: dict[str, Any] | None = None
@@ -51,6 +75,8 @@ class ControlLeaseManager:
 
     def configure_cleanup(self, cleanup: Callable[[tuple[str, ...]], bool]) -> None:
         """Attach runtime cleanup once; pure state-only users create no threads."""
+        if self._cleanup is not None:
+            return
         with self._lock:
             if self._cleanup is None:
                 self._cleanup = cleanup
@@ -63,6 +89,165 @@ class ControlLeaseManager:
         """Serialize input delivery with expiry cleanup and lease handoff."""
         with self._lock:
             yield
+
+    @contextmanager
+    def legacy_operation(self) -> Iterator[bool]:
+        """Reserve legacy access across an await without holding a thread lock."""
+        with self._lock:
+            allowed = self.target() is None
+            if allowed:
+                self._legacy_operations += 1
+        try:
+            yield allowed
+        finally:
+            if allowed:
+                with self._lock:
+                    self._legacy_operations -= 1
+
+    def target(self) -> tuple[int, int] | None:
+        with self._lock:
+            if self._lease is not None and (
+                self._active(self._lease, self._clock()) or not self._cleaned
+            ):
+                if target := self._lease.get("target"):
+                    return target
+            return self._recovery.target if self._recovery is not None else None
+
+    def recovery_pending(self) -> bool:
+        with self._lock:
+            return self._recovery is not None
+
+    def note_pickup(self, token: str, operation_id: str, target: tuple[int, int]) -> None:
+        """Remember possible application-level cursor state across lease expiry."""
+        with self._lock:
+            if (self._recovery is None and self._lease is not None
+                    and self._token_matches(self._lease, token)):
+                self._recovery = _PendingRecovery(sha256(token.encode("ascii")).digest(),
+                                                  operation_id, target)
+
+    def recovery_matches(self, token: str | None, operation_id: str | None) -> bool:
+        with self._lock:
+            return (self._recovery is not None and self._recovery.operation_id == operation_id
+                    and self._recovery_owner(token))
+
+    def _recovery_owner(self, token: str | None) -> bool:
+        return (self._recovery is not None and isinstance(token, str) and token.isascii()
+                and secrets.compare_digest(sha256(token.encode("ascii")).digest(), self._recovery.credential))
+
+    def resolve_pickup(self, token: str, operation_id: str) -> None:
+        """Remove the barrier only after a verified placement with empty cursor."""
+        with self._lock:
+            if self.recovery_matches(token, operation_id):
+                self._recovery = None
+
+    def acknowledge_manual_recovery(self, token: str | None) -> bool:
+        """Record an operator acknowledgment, not a release or cursor observation."""
+        with self._lock:
+            if self._closed or not self._recovery_owner(token):
+                return False
+            self._recovery = None
+            self.invalidate_frames()
+            return True
+
+    def invalidate_frames(self) -> None:
+        with self._lock:
+            self._frame_cutoff = time.monotonic()
+
+    def frame_error(self, hwnd: int, pid: int, captured_at: float) -> str | None:
+        with self._lock:
+            target = self.target()
+            if target is not None and target != (hwnd, pid):
+                return "target_mismatch"
+            return "stale_frame" if captured_at <= self._frame_cutoff else None
+
+    def _prune_queue(self, now: float) -> None:
+        for token, entry in tuple(self._queue.items()):
+            if entry.expires_at <= now:
+                del self._queue[token]
+
+    def queue_depth(self) -> int:
+        with self._queue_lock:
+            self._prune_queue(self._clock())
+            return len(self._queue)
+
+    def enqueue(self, *, owner: str, ttl_ms: int, target: tuple[int, int],
+                queue_ttl_ms: int) -> dict[str, Any]:
+        with self._queue_lock:
+            now = self._clock()
+            self._prune_queue(now)
+            if self._closed:
+                return {"status": "busy", "reason": "closed"}
+            if len(self._queue) >= _MAX_QUEUE_DEPTH:
+                return {"status": "busy", "reason": "queue_full"}
+            token = secrets.token_hex(16)
+            expiry = now + queue_ttl_ms / 1000
+            self._queue[token] = _LeaseRequest(owner, ttl_ms, target, expiry)
+            return {"status": "queued", "queue": {"token": token, "expires_at": expiry,
+                                                   "position": len(self._queue)}}
+
+    def cancel_request(self, token: str) -> dict[str, Any]:
+        with self._queue_lock:
+            now = self._clock()
+            entry = self._queue.pop(token, None)
+            self._prune_queue(now)
+            if entry is None or entry.expires_at <= now:
+                return {"status": "busy", "reason": "queue_ticket_unavailable"}
+            return {"status": "cancelled"}
+
+    def claim_request(self, token: str, allowed: Callable[[str, int, tuple[int, int]], bool],
+                      idle: Callable[[], bool]) -> dict[str, Any]:
+        if not self._lock.acquire(blocking=False):
+            return {"status": "busy", "reason": "busy"}
+        try:
+            with self._queue_lock:
+                now = self._clock()
+                self._prune_queue(now)
+                entry = self._queue.get(token)
+                if entry is None or self._closed:
+                    return {"status": "busy", "reason": "queue_ticket_unavailable"}
+                if self._recovery is not None:
+                    return {"status": "busy", "reason": "manual_recovery_required"}
+                if (token != next(iter(self._queue)) or self._active(self._lease, now)
+                        or self._legacy_operations):
+                    return {"status": "busy", "reason": "busy"}
+            if not allowed(entry.owner, entry.ttl_ms, entry.target):
+                return {"status": "policy_denied", "reason": "policy_denied"}
+            # Leave the ticket cancellable while cleanup runs; commit only
+            # if still first. Unleased legacy holds are not ours to release.
+            if not self._release_input():
+                return {"status": "busy", "reason": "cleanup_incomplete"}
+            if not idle():
+                return {"status": "busy", "reason": "held_input"}
+            with self._queue_lock:
+                now = self._clock()
+                self._prune_queue(now)
+                if self._queue.get(token) is not entry:
+                    return {"status": "busy", "reason": "queue_ticket_unavailable"}
+                del self._queue[token]
+                lease = self._grant(entry.owner, entry.ttl_ms, now, target=entry.target)
+                return {"status": "acquired", "owner": entry.owner, "lease": lease}
+        finally:
+            self._lock.release()
+
+    def _grant(self, owner: str, ttl_ms: int, now: float, *,
+               target: tuple[int, int] | None = None) -> dict[str, Any]:
+        ttl = min(_MAX_LEASE_TTL_MS, max(1, int(ttl_ms)))
+        if target is not None or self._lease is not None and "target" in self._lease:
+            self.invalidate_frames()
+        self._lease = {
+            "owner": str(owner or "agent").strip() or "agent",
+            "input_owner": secrets.token_hex(16),
+            "token": self._token_factory(),
+            "ttl_ms": ttl,
+            "created_at": now,
+            "expires_at": now + ttl / 1000,
+        }
+        if target is not None:
+            self._lease["target"] = target
+        self._input_owners = {self._lease["input_owner"]}
+        self._cleaned = False
+        self._schedule()
+        return dict(self._lease)
 
     def track_owner(self, owner: str) -> bool:
         """Bind delivered input to the current lease; refuse expired delivery."""
@@ -149,7 +334,9 @@ class ControlLeaseManager:
     def close(self) -> None:
         """Cancel idle monitoring and attempt one final input release."""
         with self._lock:
-            self._closed = True
+            with self._queue_lock:
+                self._closed = True
+                self._queue.clear()
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
@@ -179,6 +366,20 @@ class ControlLeaseManager:
         with self._lock:
             return self._lease["owner"] if self._lease is not None else None
 
+    def operation_generation(self) -> str | None:
+        """Read one lease identity without waiting behind the operation lock."""
+        lease = self._lease
+        return str(lease["input_owner"]) if lease is not None and not self._closed else None
+
+    def release_generation(self, *, token: str | None = None, force: bool = False) -> str | None:
+        """Advisory identity for cooperative cancellation; release still takes the lock."""
+        lease = self._lease
+        if self._closed or lease is None:
+            return None
+        if (force and "target" not in lease) or self._token_matches(lease, token):
+            return str(lease["input_owner"])
+        return None
+
     def remaining_ms(self) -> int:
         """Advisory only: never block a reply behind another thread's input operation."""
         lease = self._lease
@@ -193,11 +394,13 @@ class ControlLeaseManager:
             current = self._now(now)
             lease = dict(self._lease) if self._lease else None
             active = not self._closed and self._active(lease, current)
+            recovery_pending = self._recovery is not None
         return {
             "active": active,
             "expired": bool(lease) and not active,
             "lease": lease,
             "now": current,
+            "recovery_pending": recovery_pending,
         }
 
     @staticmethod
@@ -206,6 +409,8 @@ class ControlLeaseManager:
         if lease is None:
             return None
         public = {str(key): value for key, value in lease.items() if str(key) != "token"}
+        if target := public.pop("target", None):
+            public.update(target_hwnd=target[0], target_pid=target[1])
         public["token_present"] = bool(lease.get("token"))
         return public
 
@@ -245,7 +450,11 @@ class ControlLeaseManager:
                     self._lease.update(ttl_ms=ttl, expires_at=deadline)
                 return {"acquired": False, "renewed": True, "reason": None,
                         "lease": self.public_lease(self._lease), "now": current}
-            if self._active(self._lease, current) and not force:
+            if self._recovery is not None:
+                return {"acquired": False, "reason": "manual_recovery_required", "now": current}
+            if self.queue_depth() or (self._active(self._lease, current) and (
+                not force or self.target() is not None
+            )):
                 return {
                     "acquired": False,
                     "reason": "busy",
@@ -255,23 +464,10 @@ class ControlLeaseManager:
             if not self._release_input():
                 return {"acquired": False, "reason": "cleanup_incomplete",
                         "lease": dict(self._lease or {}), "now": current}
-            self._lease = {
-                "owner": str(owner or "agent").strip() or "agent",
-                "input_owner": secrets.token_hex(16),
-                "token": self._token_factory(),
-                "ttl_ms": ttl,
-                "created_at": current,
-                "expires_at": current + ttl / 1000.0,
-            }
-            self._input_owners = {str(self._lease["input_owner"])}
-            self._cleaned = False
-            self._schedule()
-            return {
-                "acquired": True,
-                "reason": None,
-                "lease": dict(self._lease),
-                "now": current,
-            }
+            # An enqueue overlapping this acquisition joins after the
+            # admission check above. Never reject after cleaning up input.
+            return {"acquired": True, "reason": None,
+                    "lease": self._grant(owner, ttl, current), "now": current}
 
     def release(
         self,
@@ -288,7 +484,7 @@ class ControlLeaseManager:
             if self._lease is None:
                 return {"released": False, "reason": "no_active_lease", "now": current}
             lease = dict(self._lease)
-            if not force and not self._token_matches(lease, token):
+            if (not force or "target" in lease) and not self._token_matches(lease, token):
                 return {
                     "released": False,
                     "reason": "not_owner",
@@ -298,6 +494,8 @@ class ControlLeaseManager:
             if not self._release_input():
                 return {"released": False, "reason": "cleanup_incomplete",
                         "lease": lease, "now": current}
+            if "target" in lease:
+                self.invalidate_frames()
             self._lease = None
             if self._timer is not None:
                 self._timer.cancel()

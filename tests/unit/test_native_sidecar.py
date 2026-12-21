@@ -27,6 +27,7 @@ from winact_mcp.extensions.native.sidecar import (
     NativeSidecarError,
     NativeSidecarProtocolError,
     NativeSidecarTimeout,
+    NativeSidecarWindowUnavailable,
     encode_message,
     probe_sidecar,
     read_message,
@@ -802,6 +803,36 @@ def test_invalid_shared_memory_metadata_quarantines_before_mapping(
 
     assert client.health()["state"] == "quarantined"
     assert client.health()["counters"]["quarantines"] == 1
+
+
+@pytest.mark.parametrize(
+    ("target", "backend", "reply_error", "exception", "message"),
+    [
+        ({"hwnd": 17}, "wgc", "wgc_window_item_unavailable",
+         NativeSidecarWindowUnavailable, "wgc_window_item_unavailable"),
+        ({"hwnd": 17}, "wgc", "private driver message",
+         NativeSidecarError, "native sidecar capture failed"),
+        ("monitor", "wgc", "wgc_window_item_unavailable",
+         NativeSidecarError, "native sidecar capture failed"),
+    ],
+)
+def test_wgc_window_item_refusal_never_reads_another_surface(
+    monkeypatch: pytest.MonkeyPatch,
+    target: str | dict[str, int],
+    backend: str,
+    reply_error: str,
+    exception: type[NativeSidecarError],
+    message: str,
+) -> None:
+    monkeypatch.setattr("winact_mcp.extensions.native.sidecar.secrets.token_urlsafe", lambda _: "capture-id")
+    client, _ = _client_with_response((7, {"id": "capture-id", "status": "error", "error": reply_error}))
+    monkeypatch.setattr(client, "_observe_capabilities", lambda: None)
+    monkeypatch.setattr(client, "_read_shared_frame", fail_if_called)
+
+    with pytest.raises(exception, match=f"^{message}$"):
+        client.capture(target, backend=backend)
+
+    assert client.health()["counters"]["commands"] == 1
 
 
 def test_malformed_shared_frame_quarantines_and_refuses_any_later_command(

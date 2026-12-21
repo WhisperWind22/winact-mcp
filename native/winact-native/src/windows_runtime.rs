@@ -27,7 +27,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HWND, INVALID_HANDLE_VALUE, POINT};
+use windows::Win32::Foundation::{E_INVALIDARG, HWND, INVALID_HANDLE_VALUE, POINT};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
@@ -307,6 +307,35 @@ impl Drop for Capturer {
     }
 }
 
+fn window_item_error(error: windows::core::Error) -> String {
+    if error.code() == E_INVALIDARG {
+        // WGC excludes some otherwise visible HWNDs, e.g. tool windows.
+        // Never restyle or activate the HWND, or substitute another surface.
+        "wgc_window_item_unavailable".to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_item_error;
+    use windows::core::Error;
+    use windows::Win32::Foundation::{E_ACCESSDENIED, E_INVALIDARG};
+
+    #[test]
+    fn only_create_for_window_invalid_arg_identifies_an_unavailable_item() {
+        assert_eq!(
+            window_item_error(Error::from_hresult(E_INVALIDARG)),
+            "wgc_window_item_unavailable"
+        );
+        assert_ne!(
+            window_item_error(Error::from_hresult(E_ACCESSDENIED)),
+            "wgc_window_item_unavailable"
+        );
+    }
+}
+
 impl Capturer {
     fn new(key: TargetKey) -> Result<Capturer, String> {
         ensure_ro_init();
@@ -328,7 +357,7 @@ impl Capturer {
                 }
                 TargetKey::Window(h) => interop
                     .CreateForWindow(HWND(h as *mut _))
-                    .map_err(|e| e.to_string())?,
+                    .map_err(window_item_error)?,
             };
             let size: SizeInt32 = item.Size().map_err(|e| e.to_string())?;
             // Harden: a minimized / zero-size window yields a 0x0 item. Creating a

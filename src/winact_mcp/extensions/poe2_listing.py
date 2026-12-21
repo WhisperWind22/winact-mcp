@@ -363,7 +363,7 @@ class ListingChecks:
                 or normalize_text(shop.heading.text) == normalize_text(dialog.heading.text)):
             raise FrameRefusal('invalid_listing_geometry')
         baseline = app.frames.reference(shop.frame_id)
-        frame = app.target.observe(req.hwnd, None)
+        frame = app.target.observe(req.hwnd, None, actionable=False)
         if frame.window != copy.frame.window or frame.window != baseline.window or not matches_process(frame.window.process):
             raise FrameRefusal('listing_target_mismatch')
         modal = _observed_dialog(baseline, frame)
@@ -421,7 +421,7 @@ class ListingChecks:
                 or pending.expires <= time.monotonic() or not app.context.check_policy(pending.source_tool, {})):
             raise FrameRefusal('listing_check_unavailable')
         shop, dialog = pending.shop, pending.dialog
-        frame = app.target.observe(pending.window.hwnd, None)
+        frame = app.target.observe(pending.window.hwnd, None, actionable=False)
         if frame.window != pending.window:
             raise FrameRefusal('listing_target_mismatch')
         fields = {'dialog': dialog.heading.region, 'shop': shop.heading.region}

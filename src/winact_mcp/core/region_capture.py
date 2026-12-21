@@ -32,7 +32,7 @@ def capture_regions(target: FrameTarget, hwnd: int, regions: list[NamedRegion]) 
             raise FrameRefusal("regions_too_large")
 
     started = time.time_ns() // 1_000_000
-    frame = target.observe(hwnd, bounds)
+    frame = target.observe(hwnd, bounds, actionable=False)
     # Zero padding is deliberate: never paste the intervening desktop pixels.
     sheet = frame.pixels if len(regions) == 1 else np.zeros((height, width, 3), dtype=np.uint8)
     entries = []

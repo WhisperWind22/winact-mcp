@@ -87,7 +87,7 @@ def read_regions(context: ToolContext, hwnd: Hwnd, regions: Regions, control_lea
             target = _target(context)
             explicit = [r for r in regions if isinstance(r, RegionSpec)]
             scope = None if len(explicit) != len(regions) else bounds(list(explicit))
-            frame = target.observe(hwnd, scope)
+            frame = target.observe(hwnd, scope, actionable=False)
             dx = frame.region.left - frame.window.bounds.left
             dy = frame.region.top - frame.window.bounds.top
             requests: list[RegionRequest] = []
@@ -147,7 +147,7 @@ def wait_for_state(context: ToolContext, hwnd: Hwnd,
             target = _target(context)
             probe = StateProbe(condition)
             samples = probe.points_in(condition.region)
-            origin = target.observe(hwnd, condition.region, sample_points=samples)
+            origin = target.observe(hwnd, condition.region, sample_points=samples, actionable=False)
             box = Rectangle(left=0, top=0, width=origin.region.width, height=origin.region.height)
             points = region_points(origin, box, sample_points=samples)
             first = True

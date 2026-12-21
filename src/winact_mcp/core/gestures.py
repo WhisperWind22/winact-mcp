@@ -122,7 +122,8 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
         regions += tuple(frame.patch(*point) for point in points)
     x, y = screen[0] if screen else (None, None)
     check = inputs.preflight(context, tool, args, x=x, y=y, expected_hwnd=frame.window.hwnd,
-                             fail_on_mismatch=True, require_control_lease=True, control_lease_token=op.token)
+                             fail_on_mismatch=True, require_control_lease=True, control_lease_token=op.token,
+                             frame=frame)
     if isinstance(check, ToolResultEnvelope):
         op.diagnose_target_refusal(check.error or "", "preflight", *screen)
         raise FrameRefusal(check.error or "input_refused")

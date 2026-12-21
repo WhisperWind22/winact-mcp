@@ -574,6 +574,11 @@ def build_tool_context(
 
     configure_dpi_awareness(platform_name=platform_name)
 
+    if is_windows(platform_name):
+        from winact_mcp.backends.foreground_events import ForegroundEvents
+
+        backends["foreground_events"] = ForegroundEvents()
+
     native_config = NativeExtensionConfig.from_mapping(cfg.native).sidecar
     capture_factory = CaptureBackendFactory()
     capture_status = capture_factory.probe(

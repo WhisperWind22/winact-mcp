@@ -3437,6 +3437,22 @@
         "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
+            "cancel_token": {
+              "description": "Private queue ticket to cancel. Does not release an acquired lease.",
+              "title": "Cancel Token",
+              "type": "string"
+            },
+            "claim_token": {
+              "description": "Private queue ticket. Claim only at the head and when control is free.",
+              "title": "Claim Token",
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "description": "Join the FIFO without acquiring or activating a window.",
+              "title": "Enqueue",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request replacing an existing lease. Requires permission and successful cleanup.",
@@ -3448,6 +3464,14 @@
               "description": "Human-readable lease owner label; authorization uses the token, not this label.",
               "title": "Owner",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "description": "Lifetime of this queued request in milliseconds. Polling does not extend it.",
+              "maximum": 300000,
+              "minimum": 1,
+              "title": "Queue Ttl Ms",
+              "type": "integer"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -3463,6 +3487,34 @@
                 "full"
               ],
               "type": "string"
+            },
+            "target_hwnd": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target window handle; required with enqueue.",
+              "title": "Target Hwnd"
+            },
+            "target_pid": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target process ID; required with enqueue.",
+              "title": "Target Pid"
             },
             "ttl_ms": {
               "default": 30000,
@@ -3537,9 +3589,15 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "description": "After manually resolving an uncertain pickup, acknowledge with its original lease token. Sends no input, does not release a lease, and does not verify an empty cursor.",
+              "title": "Acknowledge Manual Recovery",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request the explicit policy-controlled release path without a matching token; cleanup must still succeed.",
@@ -6489,6 +6547,19 @@
         "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
         "inputSchema": {
           "properties": {
+            "control_lease_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token"
+            },
             "hwnd": {
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
@@ -22520,6 +22591,22 @@
         "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
+            "cancel_token": {
+              "description": "Private queue ticket to cancel. Does not release an acquired lease.",
+              "title": "Cancel Token",
+              "type": "string"
+            },
+            "claim_token": {
+              "description": "Private queue ticket. Claim only at the head and when control is free.",
+              "title": "Claim Token",
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "description": "Join the FIFO without acquiring or activating a window.",
+              "title": "Enqueue",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request replacing an existing lease. Requires permission and successful cleanup.",
@@ -22531,6 +22618,14 @@
               "description": "Human-readable lease owner label; authorization uses the token, not this label.",
               "title": "Owner",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "description": "Lifetime of this queued request in milliseconds. Polling does not extend it.",
+              "maximum": 300000,
+              "minimum": 1,
+              "title": "Queue Ttl Ms",
+              "type": "integer"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -22546,6 +22641,34 @@
                 "full"
               ],
               "type": "string"
+            },
+            "target_hwnd": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target window handle; required with enqueue.",
+              "title": "Target Hwnd"
+            },
+            "target_pid": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target process ID; required with enqueue.",
+              "title": "Target Pid"
             },
             "ttl_ms": {
               "default": 30000,
@@ -22620,9 +22743,15 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "description": "After manually resolving an uncertain pickup, acknowledge with its original lease token. Sends no input, does not release a lease, and does not verify an empty cursor.",
+              "title": "Acknowledge Manual Recovery",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request the explicit policy-controlled release path without a matching token; cleanup must still succeed.",
@@ -25329,6 +25458,19 @@
         "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
         "inputSchema": {
           "properties": {
+            "control_lease_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token"
+            },
             "hwnd": {
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
@@ -28309,6 +28451,16 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "cancel_token": {
+              "type": "string"
+            },
+            "claim_token": {
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "type": "boolean"
@@ -28316,6 +28468,12 @@
             "owner": {
               "default": "agent",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "maximum": 300000,
+              "minimum": 1,
+              "type": "integer"
             },
             "renew_token": {
               "type": "string"
@@ -28326,6 +28484,20 @@
                 "minimal",
                 "compact",
                 "full"
+              ]
+            },
+            "target_hwnd": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target_pid": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
               ]
             },
             "ttl_ms": {
@@ -28429,10 +28601,14 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "type": "boolean"
@@ -29282,6 +29458,12 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "hwnd": {
               "type": "integer"
             },
@@ -34255,6 +34437,22 @@
         "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
+            "cancel_token": {
+              "description": "Private queue ticket to cancel. Does not release an acquired lease.",
+              "title": "Cancel Token",
+              "type": "string"
+            },
+            "claim_token": {
+              "description": "Private queue ticket. Claim only at the head and when control is free.",
+              "title": "Claim Token",
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "description": "Join the FIFO without acquiring or activating a window.",
+              "title": "Enqueue",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request replacing an existing lease. Requires permission and successful cleanup.",
@@ -34266,6 +34464,14 @@
               "description": "Human-readable lease owner label; authorization uses the token, not this label.",
               "title": "Owner",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "description": "Lifetime of this queued request in milliseconds. Polling does not extend it.",
+              "maximum": 300000,
+              "minimum": 1,
+              "title": "Queue Ttl Ms",
+              "type": "integer"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -34281,6 +34487,34 @@
                 "full"
               ],
               "type": "string"
+            },
+            "target_hwnd": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target window handle; required with enqueue.",
+              "title": "Target Hwnd"
+            },
+            "target_pid": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target process ID; required with enqueue.",
+              "title": "Target Pid"
             },
             "ttl_ms": {
               "default": 30000,
@@ -34355,9 +34589,15 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "description": "After manually resolving an uncertain pickup, acknowledge with its original lease token. Sends no input, does not release a lease, and does not verify an empty cursor.",
+              "title": "Acknowledge Manual Recovery",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request the explicit policy-controlled release path without a matching token; cleanup must still succeed.",
@@ -37064,6 +37304,19 @@
         "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
         "inputSchema": {
           "properties": {
+            "control_lease_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token"
+            },
             "hwnd": {
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
@@ -39872,6 +40125,16 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "cancel_token": {
+              "type": "string"
+            },
+            "claim_token": {
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "type": "boolean"
@@ -39879,6 +40142,12 @@
             "owner": {
               "default": "agent",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "maximum": 300000,
+              "minimum": 1,
+              "type": "integer"
             },
             "renew_token": {
               "type": "string"
@@ -39889,6 +40158,20 @@
                 "minimal",
                 "compact",
                 "full"
+              ]
+            },
+            "target_hwnd": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target_pid": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
               ]
             },
             "ttl_ms": {
@@ -39992,10 +40275,14 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "type": "boolean"
@@ -40359,6 +40646,12 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "hwnd": {
               "type": "integer"
             },
@@ -50146,6 +50439,22 @@
         "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
+            "cancel_token": {
+              "description": "Private queue ticket to cancel. Does not release an acquired lease.",
+              "title": "Cancel Token",
+              "type": "string"
+            },
+            "claim_token": {
+              "description": "Private queue ticket. Claim only at the head and when control is free.",
+              "title": "Claim Token",
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "description": "Join the FIFO without acquiring or activating a window.",
+              "title": "Enqueue",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request replacing an existing lease. Requires permission and successful cleanup.",
@@ -50157,6 +50466,14 @@
               "description": "Human-readable lease owner label; authorization uses the token, not this label.",
               "title": "Owner",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "description": "Lifetime of this queued request in milliseconds. Polling does not extend it.",
+              "maximum": 300000,
+              "minimum": 1,
+              "title": "Queue Ttl Ms",
+              "type": "integer"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -50172,6 +50489,34 @@
                 "full"
               ],
               "type": "string"
+            },
+            "target_hwnd": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target window handle; required with enqueue.",
+              "title": "Target Hwnd"
+            },
+            "target_pid": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target process ID; required with enqueue.",
+              "title": "Target Pid"
             },
             "ttl_ms": {
               "default": 30000,
@@ -50246,9 +50591,15 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "description": "After manually resolving an uncertain pickup, acknowledge with its original lease token. Sends no input, does not release a lease, and does not verify an empty cursor.",
+              "title": "Acknowledge Manual Recovery",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request the explicit policy-controlled release path without a matching token; cleanup must still succeed.",
@@ -52955,6 +53306,19 @@
         "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
         "inputSchema": {
           "properties": {
+            "control_lease_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token"
+            },
             "hwnd": {
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
@@ -57320,6 +57684,22 @@
         "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
+            "cancel_token": {
+              "description": "Private queue ticket to cancel. Does not release an acquired lease.",
+              "title": "Cancel Token",
+              "type": "string"
+            },
+            "claim_token": {
+              "description": "Private queue ticket. Claim only at the head and when control is free.",
+              "title": "Claim Token",
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "description": "Join the FIFO without acquiring or activating a window.",
+              "title": "Enqueue",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request replacing an existing lease. Requires permission and successful cleanup.",
@@ -57331,6 +57711,14 @@
               "description": "Human-readable lease owner label; authorization uses the token, not this label.",
               "title": "Owner",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "description": "Lifetime of this queued request in milliseconds. Polling does not extend it.",
+              "maximum": 300000,
+              "minimum": 1,
+              "title": "Queue Ttl Ms",
+              "type": "integer"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -57346,6 +57734,34 @@
                 "full"
               ],
               "type": "string"
+            },
+            "target_hwnd": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target window handle; required with enqueue.",
+              "title": "Target Hwnd"
+            },
+            "target_pid": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target process ID; required with enqueue.",
+              "title": "Target Pid"
             },
             "ttl_ms": {
               "default": 30000,
@@ -57420,9 +57836,15 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "description": "After manually resolving an uncertain pickup, acknowledge with its original lease token. Sends no input, does not release a lease, and does not verify an empty cursor.",
+              "title": "Acknowledge Manual Recovery",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request the explicit policy-controlled release path without a matching token; cleanup must still succeed.",
@@ -59762,6 +60184,19 @@
         "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
         "inputSchema": {
           "properties": {
+            "control_lease_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token"
+            },
             "hwnd": {
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
@@ -63741,6 +64176,22 @@
         "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
         "inputSchema": {
           "properties": {
+            "cancel_token": {
+              "description": "Private queue ticket to cancel. Does not release an acquired lease.",
+              "title": "Cancel Token",
+              "type": "string"
+            },
+            "claim_token": {
+              "description": "Private queue ticket. Claim only at the head and when control is free.",
+              "title": "Claim Token",
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "description": "Join the FIFO without acquiring or activating a window.",
+              "title": "Enqueue",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request replacing an existing lease. Requires permission and successful cleanup.",
@@ -63752,6 +64203,14 @@
               "description": "Human-readable lease owner label; authorization uses the token, not this label.",
               "title": "Owner",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "description": "Lifetime of this queued request in milliseconds. Polling does not extend it.",
+              "maximum": 300000,
+              "minimum": 1,
+              "title": "Queue Ttl Ms",
+              "type": "integer"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -63767,6 +64226,34 @@
                 "full"
               ],
               "type": "string"
+            },
+            "target_hwnd": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target window handle; required with enqueue.",
+              "title": "Target Hwnd"
+            },
+            "target_pid": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Observed target process ID; required with enqueue.",
+              "title": "Target Pid"
             },
             "ttl_ms": {
               "default": 30000,
@@ -63841,9 +64328,15 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "description": "After manually resolving an uncertain pickup, acknowledge with its original lease token. Sends no input, does not release a lease, and does not verify an empty cursor.",
+              "title": "Acknowledge Manual Recovery",
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "description": "Request the explicit policy-controlled release path without a matching token; cleanup must still succeed.",
@@ -66793,6 +67286,19 @@
         "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
         "inputSchema": {
           "properties": {
+            "control_lease_token": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
+              "title": "Control Lease Token"
+            },
             "hwnd": {
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
@@ -69619,6 +70125,16 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "cancel_token": {
+              "type": "string"
+            },
+            "claim_token": {
+              "type": "string"
+            },
+            "enqueue": {
+              "default": false,
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "type": "boolean"
@@ -69626,6 +70142,12 @@
             "owner": {
               "default": "agent",
               "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "maximum": 300000,
+              "minimum": 1,
+              "type": "integer"
             },
             "renew_token": {
               "type": "string"
@@ -69636,6 +70158,20 @@
                 "minimal",
                 "compact",
                 "full"
+              ]
+            },
+            "target_hwnd": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target_pid": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
               ]
             },
             "ttl_ms": {
@@ -69739,10 +70275,14 @@
         }
       },
       {
-        "description": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+        "description": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "acknowledge_manual_recovery": {
+              "default": false,
+              "type": "boolean"
+            },
             "force": {
               "default": false,
               "type": "boolean"
@@ -70376,6 +70916,12 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "hwnd": {
               "type": "integer"
             },

@@ -13,7 +13,7 @@ from winact_mcp.core.action_engine import (
     ActionDeliveryError, ActionPlan, ActionTargetMismatchError, CaptureObservation, bounded_action_receipt,
 )
 from winact_mcp.core.display_topology import CoordinateRequest, DisplayTopologyUnavailable
-from winact_mcp.core.frame_target import FrameTarget, TargetChanged, same_pixels
+from winact_mcp.core.frame_target import ForegroundChanged, FrameTarget, TargetChanged, same_pixels
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
@@ -38,8 +38,14 @@ class CheckedAction:
         self.before_gesture: Callable[[], None] | None = None
 
     def record_target_change(self, exc: FrameRefusal, stage: TargetStage) -> None:
-        if isinstance(exc, TargetChanged) and "target_transition" not in self.data:
-            self.data["target_transition"] = {"stage": stage, **exc.detail}
+        if isinstance(exc, ForegroundChanged):
+            self.data["frame_invalid_reason"] = "foreground_changed"
+        elif isinstance(exc, TargetChanged):
+            self.data.setdefault("target_transition", {"stage": stage, **exc.detail})
+            if exc.detail["focus_lost"] or exc.detail["process_changed"]:
+                manager = inputs.lease(self.context)
+                if manager.target() is not None:
+                    manager.invalidate_frames()
 
     def delivery_stage(self) -> TargetStage:
         if self.data.get("input_sent") is not True:
@@ -272,7 +278,7 @@ class CheckedAction:
             args = {"button": button, "x": start[0], "y": start[1], "clicks": 1, "force": False}
         check = inputs.preflight(context, primitive, args, x=start[0], y=start[1],
                                  expected_hwnd=frame.window.hwnd, fail_on_mismatch=True,
-                                 require_control_lease=True, control_lease_token=self.token)
+                                 require_control_lease=True, control_lease_token=self.token, frame=frame)
         if isinstance(check, ToolResultEnvelope):
             self.diagnose_target_refusal(check.error or "", "preflight", *points)
             raise FrameRefusal(check.error or "input_refused")
@@ -382,6 +388,7 @@ class CheckedAction:
                     backend.move_to(*start, 0.0)
                     self.data.update(input_sent=True, last_confirmed_step="hovered")
                     before_copy()
+                    validate(start, ())
                     for key in keys:
                         held.key_down(key, name)
                     backend.hotkey(*keys)

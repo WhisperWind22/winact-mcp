@@ -58,6 +58,10 @@ class NativeSidecarTimeout(NativeSidecarError):
     """Raised when a bounded sidecar command does not complete in time."""
 
 
+class NativeSidecarWindowUnavailable(NativeSidecarError):
+    """WGC refused to create a capture item for the requested HWND."""
+
+
 class NativeSidecarProtocolError(NativeSidecarError):
     """Raised for invalid framing, responses, or shared-memory metadata."""
 
@@ -738,6 +742,9 @@ class NativeSidecarClient:
             {"cmd": "capture", "target": target, "backend": backend}
         )
         if response.get("status") != "ok":
+            if (backend == "wgc" and isinstance(target, Mapping) and "hwnd" in target
+                    and response.get("error") == "wgc_window_item_unavailable"):
+                raise NativeSidecarWindowUnavailable("wgc_window_item_unavailable")
             raise NativeSidecarError("native sidecar capture failed")
         try:
             return self._read_shared_frame(response)

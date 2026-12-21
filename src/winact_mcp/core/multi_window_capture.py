@@ -12,7 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from winact_mcp.backends.capture import MAX_CAPTURE_HEIGHT, MAX_CAPTURE_WIDTH, CaptureRegion
 from winact_mcp.core.display_topology import DisplayTopologySnapshot
 from winact_mcp.core.region_capture import NamedRegion
-from winact_mcp.extensions.native.sidecar import NativeSidecarError, NativeSidecarFrame, NativeSidecarTimeout
+from winact_mcp.extensions.native.sidecar import (
+    NativeSidecarError, NativeSidecarFrame, NativeSidecarTimeout, NativeSidecarWindowUnavailable,
+)
 from winact_mcp.state.frames import FrameRefusal
 
 _MAX_REGIONS = 16
@@ -152,6 +154,8 @@ def _sample_physical(
         frame = capture(target.hwnd, native)
     except NativeSidecarTimeout:
         raise FrameRefusal("window_capture_timeout") from None
+    except NativeSidecarWindowUnavailable:
+        raise FrameRefusal("wgc_window_item_unavailable") from None
     except NativeSidecarError:
         raise FrameRefusal("window_capture_failed") from None
     finished = _unix_ms()

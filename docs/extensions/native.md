@@ -42,8 +42,11 @@ extension or change the default screenshot backend.
   no current-directory or `PATH` lookup is performed.
 
 If no eligible helper is available, the target reports
-`window_sidecar_unavailable`. There is no desktop screenshot fallback. The
-single-foreground-window `hwnd`/`regions` mode does not require this helper.
+`window_sidecar_unavailable`. Windows Graphics Capture can reject some visible
+windows, including tool windows (`WS_EX_TOOLWINDOW`). If it refuses to create
+the capture item for such a target, `wgc_window_item_unavailable` is returned
+without pixels. There is no desktop screenshot fallback. The single-foreground-window
+`hwnd`/`regions` mode does not require this helper.
 
 ## Runtime constraints
 

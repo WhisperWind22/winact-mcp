@@ -7,10 +7,13 @@ import shlex
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, cast
+from typing import Annotated, Any, cast
+
+from pydantic import Field
 
 from winact_mcp.config.settings import is_path_allowed, normalize_policy_mode
-from winact_mcp.core.action_engine import ActionPlan
+from winact_mcp.core import input_service as inputs
+from winact_mcp.core.action_engine import ActionPlan, InputSecurityError
 from winact_mcp.policy import (
     policy_refusal,
     public_envelope,
@@ -19,6 +22,8 @@ from winact_mcp.policy import (
     sanitized_error,
 )
 from winact_mcp.schemas import ResultStatus, ToolResultEnvelope
+from winact_mcp.state.control_state import ControlLeaseExpiredError
+from winact_mcp.state.frames import FrameRefusal
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler, bind_tool_handler
 
@@ -485,6 +490,7 @@ _WINDOW_WAIT_MS = 500
 def _window_action(
     context: ToolContext, tool: str, hwnd: int, op: str, *, force: bool = False,
     close_resources: ExitStack | None = None,
+    authorize_delivery: Callable[[Any], None] | None = None,
 ) -> ToolResultEnvelope:
     if tool == "window_close":
         if not context.check_policy(tool, {"hwnd": int(hwnd), "force": force}):
@@ -508,6 +514,8 @@ def _window_action(
             if callable(watch):
                 wait_for_process = close_resources.enter_context(watch(hwnd))
             request_status = "failed"
+        if authorize_delivery is not None:
+            authorize_delivery(backend)
         result = backend.window_op(int(hwnd), op=op, force=force)
         if close_resources is not None:
             request_status = "delivered"
@@ -545,6 +553,10 @@ def _window_action(
             if close_resources is not None:
                 data.update(_close_details({}))
             return _ok(tool, data)
+        except (FrameRefusal, ControlLeaseExpiredError) as exc:
+            return sanitized_error(tool, str(exc))
+        except InputSecurityError as exc:
+            return sanitized_error(tool, exc.status)
         except Exception as exc:
             error = _error(tool, exc)
             if close_resources is None:
@@ -591,8 +603,44 @@ def _window_action(
         return _error(tool, exc)
 
 
-def window_activate(context: ToolContext, hwnd: int) -> ToolResultEnvelope:
-    return _window_action(context, "window_activate", hwnd, "foreground")
+def window_activate(
+    context: ToolContext, hwnd: int,
+    control_lease_token: Annotated[str | None, Field(
+        description="Required for an assigned window. Only activates that HWND/PID; observe again before input.",
+    )] = None,
+) -> ToolResultEnvelope:
+    tool = "window_activate"
+    manager = inputs.lease(context)
+    with manager.operation():
+        target = manager.target()
+        if (target is not None or control_lease_token is not None) and not manager.validate(
+            token=control_lease_token,
+        )["ok"]:
+            return sanitized_error(tool, "control_lease_required")
+        if target is None:
+            return _window_action(context, tool, hwnd, "foreground")
+        if hwnd != target[0]:
+            return sanitized_error(tool, "target_mismatch")
+        if not context.check_policy(tool, {"hwnd": hwnd}):
+            return policy_refusal(tool, "policy_denied")
+        if any(inputs.registry(context).snapshot()["counts"].values()):
+            return sanitized_error(tool, "held_input")
+
+        def authorize(backend: Any) -> None:
+            # Window state has no PID; enumerate current HWND/PID pairs, not
+            # cached discovery data, immediately before requesting activation.
+            try:
+                owned = any((row.get("hwnd"), row.get("process_id")) == target
+                            for row in backend.list_windows(visible_only=False, limit=512))
+            except Exception as exc:
+                raise FrameRefusal("target_mismatch") from exc
+            if not owned:
+                raise FrameRefusal("target_mismatch")
+            inputs.check_input_security(context)
+            manager.check_expiry()
+            manager.invalidate_frames()
+
+        return _window_action(context, tool, hwnd, "foreground", authorize_delivery=authorize)
 
 
 def window_minimize(context: ToolContext, hwnd: int) -> ToolResultEnvelope:

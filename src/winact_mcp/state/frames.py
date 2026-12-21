@@ -73,6 +73,8 @@ class Frame:
     expires: float
     pending: Continuation | None = None
     guards: tuple[Rectangle, ...] = ()
+    captured_at: float = field(default_factory=time.monotonic, repr=False)
+    foreground_generation: int | None = None
 
     def screen(self, point: Point) -> Point:
         x, y = point
@@ -111,8 +113,9 @@ class FrameStore:
 
     def discard(self, key: str | None = None, *, reason: str = "invalidated") -> None:
         if key is None:
-            for old_key in tuple(self._frames):
-                self.discard(old_key, reason=reason)
+            for old_key, entry in tuple(self._frames.items()):
+                if entry.frame.pending is None:
+                    self.discard(old_key, reason=reason)
         elif removed := self._frames.pop(key, None):
             removed.timer.cancel()
             self._remember(key, "consumed" if removed.spent else reason)
@@ -132,7 +135,7 @@ class FrameStore:
         with self._lease.operation():
             self.discard(key, reason="expired")
 
-    def issue(self, frame: Frame, *, retain_image: bool = False) -> str:
+    def issue(self, frame: Frame, *, retain_image: bool = False, actionable: bool = True) -> str:
         frame.check_age()
         # An RGB view can keep an entire RGBA or row-padded capture alive.
         backing = getattr(frame.pixels, "base", None)
@@ -144,16 +147,22 @@ class FrameStore:
         total = size
         for old_key, entry in tuple(self._frames.items()):
             old = entry.frame
-            if old.window != frame.window:
-                self.discard(old_key, reason="window_or_display_changed")
-            elif old.pending or frame.pending:
-                self.discard(old_key, reason="continuation_replaced")
-            elif old.expires <= now:
+            if old.expires <= now:
                 self.discard(old_key, reason="expired")
+            elif old.pending and not frame.pending:
+                total += entry.size
+            elif frame.pending:
+                self.discard(old_key, reason="continuation_replaced")
+            elif old.window != frame.window:
+                self.discard(old_key, reason="window_or_display_changed")
             else:
                 total += entry.size
         while len(self._frames) >= _MAX_FRAMES or total > _MAX_FRAME_BYTES:
-            oldest = next((key for key, entry in self._frames.items() if entry.spent), next(iter(self._frames)))
+            oldest = next((key for key, entry in self._frames.items() if entry.spent), None)
+            if oldest is None:
+                oldest = next((key for key, entry in self._frames.items() if entry.frame.pending is None), None)
+            if oldest is None:
+                raise FrameRefusal("frame_too_large")
             total -= self._frames[oldest].size
             self.discard(oldest, reason="frame_evicted")
 
@@ -162,7 +171,7 @@ class FrameStore:
         timer.daemon = True
         timer.start()
         image_ref = f"image:{secrets.token_hex(16)}" if retain_image and frame.pending is None else None
-        self._frames[key] = _StoredFrame(frame, size, timer, image_ref)
+        self._frames[key] = _StoredFrame(frame, size, timer, image_ref, spent=not actionable)
         return key
 
     def _get(self, key: str) -> Frame:
@@ -216,17 +225,21 @@ class FrameStore:
     def inspect(self, key: str, token: str) -> Frame:
         """Peek at evidence without spending a pickup continuation."""
         frame = self._get(key)
-        if frame.pending and frame.pending.owner != token:
+        if frame.pending and not self._lease.recovery_matches(token, frame.pending.operation_id):
             raise FrameRefusal("invalid_continuation")
         return frame
 
-    def consume(self, key: str, *, continuation: bool) -> Frame:
+    def consume(self, key: str, *, continuation: bool, token: str | None = None) -> Frame:
         frame = self._get(key)
+        if continuation != (frame.pending is not None):
+            raise FrameRefusal("invalid_continuation")
+        if frame.pending is not None and not self._lease.recovery_matches(token, frame.pending.operation_id):
+            raise FrameRefusal("invalid_continuation")
+        if reason := self._lease.frame_error(frame.window.hwnd, frame.window.pid, frame.captured_at):
+            raise FrameRefusal(reason)
         entry = self._frames[key]
         if entry.image_ref is not None:
             entry.spent = True
         else:
             self.discard(key, reason="consumed")
-        if continuation != (frame.pending is not None):
-            raise FrameRefusal("invalid_continuation")
         return frame

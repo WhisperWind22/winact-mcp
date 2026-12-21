@@ -39,7 +39,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "input_status": "Read tracked held keys/buttons, public control-lease state and whether an input backend is configured. No input is sent and authorization tokens are not returned.",
     "stop_all_input": "Attempt emergency cleanup of tracked held keys and buttons. By default also sends releases for common keys/buttons; inspect remaining input and release errors instead of assuming cleanup succeeded.",
     "control_lease_acquire": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
-    "control_lease_release": "Release a control lease using its token and clean up input owned by that lease. An owner label alone is not authorization; inspect released versus not_released.",
+    "control_lease_release": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
     "control_lease_status": "Read public lease ownership and expiry without disclosing the token. This neither acquires nor renews control.",
     "screen_info": "Read monitor geometry and desktop topology for interpreting capture and input coordinates. Negative desktop coordinates are possible with multiple monitors.",
     "diagnostics_log_status": "Read diagnostic-log availability and public runtime status without exposing local log paths or raw action arguments.",

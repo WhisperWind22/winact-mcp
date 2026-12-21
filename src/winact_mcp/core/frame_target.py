@@ -15,6 +15,13 @@ from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, FrameWindow, Point, Rectangle
 
 
+class ForegroundChanged(FrameRefusal):
+    """The observed foreground was replaced between identity samples."""
+
+    def __init__(self) -> None:
+        super().__init__("stale_frame")
+
+
 class TargetChanged(FrameRefusal):
     """Keep the legacy refusal code and carry only non-content diagnostics."""
 
@@ -85,8 +92,20 @@ class FrameTarget:
                 raise TargetChanged("target_mismatch", expected, row, topology.generation, occluded=True)
         return topology.virtual_bounds
 
+    def _foreground_generation(self) -> int | None:
+        monitor = self._backends.get("foreground_events")
+        if monitor is None:
+            return None
+        generation = monitor.generation()
+        if generation is None:
+            raise FrameRefusal("foreground_monitor_unavailable")
+        return cast(int, generation)
+
     def check(self, frame: Frame, *points: Point) -> None:
         self._check_window(frame.window, *points)
+        if (frame.foreground_generation is not None
+                and frame.foreground_generation != self._foreground_generation()):
+            raise ForegroundChanged()
 
     def transition_pixels(self, source: FrameWindow, hwnd: int, pid: int, region: Rectangle,
                           points: tuple[Point, ...] = ()) -> Any:
@@ -140,7 +159,8 @@ class FrameTarget:
         return scope
 
     def observe(self, hwnd: int, region: Rectangle | None, *, ttl_seconds: int = FRAME_TTL,
-                sample_points: tuple[Point, ...] = ()) -> Frame:
+                sample_points: tuple[Point, ...] = (), actionable: bool = True) -> Frame:
+        generation = self._foreground_generation() if actionable else None
         window, bounds = self._window(hwnd)
         scope = self._scope(window, bounds, region)
         # Point offsets are relative to the actual capture, not the window.
@@ -148,7 +168,8 @@ class FrameTarget:
         cursor = self.cursor()
         if points:
             self._check_window(window, *points)
-        frame = Frame(window, scope, self.capture(scope), cursor, time.monotonic() + ttl_seconds)
+        frame = Frame(window, scope, self.capture(scope), cursor, time.monotonic() + ttl_seconds,
+                      foreground_generation=generation)
         self.check(frame, *points)
         if self.cursor() != cursor:
             raise FrameRefusal("cursor_moved")
@@ -211,6 +232,8 @@ class FrameTarget:
 
     def check_state(self, frame: Frame) -> None:
         if not frame.guards:
+            if frame.foreground_generation is not None:
+                self.check(frame)
             return
         self.validate(frame, frame.guards, (), frame.cursor, {})
 

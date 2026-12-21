@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
-from contextvars import ContextVar
 from functools import partial, wraps
 import inspect
 from threading import Event
@@ -12,7 +11,7 @@ from typing import Annotated, Any, cast
 import uuid
 
 from anyio import CancelScope
-from pydantic import BeforeValidator, Field
+from pydantic import BeforeValidator, Field, StrictBool, StrictInt
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import (
@@ -25,6 +24,7 @@ from winact_mcp.core.action_engine import (
 )
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.input_service import input_error, input_result
+from winact_mcp.core.operation_cancel import operation_cancelled
 from winact_mcp.policy import policy_refusal
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
@@ -36,7 +36,6 @@ from .contracts import ToolHandler, bind_tool_handler
 _DEFAULT_LEASE_TTL_MS = 30_000
 _MAX_TEXT_CHARS = 200_000
 _MAX_TAP_MS = 60_000
-_tap_cancelled: ContextVar[Event | None] = ContextVar("tap_cancelled", default=None)
 
 
 def _server_action_owner() -> str | None:
@@ -707,8 +706,8 @@ def cancellable_tap(handler: ToolHandler) -> ToolHandler:
 
     @wraps(handler)
     async def run(*args: Any, **kwargs: Any) -> Any:
-        cancelled = Event()
-        token = _tap_cancelled.set(cancelled)
+        cancelled = operation_cancelled.get() or Event()
+        token = operation_cancelled.set(cancelled)
         try:
             # Copy the transport owner into the worker along with the stop signal.
             worker = asyncio.create_task(asyncio.to_thread(handler, *args, **kwargs))
@@ -722,7 +721,7 @@ def cancellable_tap(handler: ToolHandler) -> ToolHandler:
                     await worker
                 raise
         finally:
-            _tap_cancelled.reset(token)
+            operation_cancelled.reset(token)
 
     return run
 
@@ -760,7 +759,7 @@ def tap(context: ToolContext, key: str, duration_ms: int = 0, expected_app: str 
     def deliver(_: Any, scoped: Any) -> dict[str, Any]:
         return inputs.deliver_tap(
             context, plan, scoped, backend, backend_name, key_name, duration_ms,
-            cancelled=_tap_cancelled.get(),
+            cancelled=operation_cancelled.get(),
         )
 
     fields: dict[str, Any] = {}
@@ -825,8 +824,19 @@ def mouse_move_relative(context: ToolContext, dx: int, dy: int, expected_app: st
     return input_result("mouse_move_relative", {"status": "moved_relative", "dx": int(dx), "dy": int(dy), "input_backend": backend_name, "hit": hit, "target_decision": decision})
 
 
+def _control_status(manager: ControlLeaseManager) -> dict[str, Any]:
+    public = manager.public_status(manager.status())
+    pending = public.pop("recovery_pending")
+    return {"control_lease": public, "recovery_pending": pending}
+
+
 def input_status(context: ToolContext) -> ToolResultEnvelope:
-    return input_result("input_status", {"status": "ok", "held_inputs": inputs.registry(context).snapshot(), "control_lease": ControlLeaseManager.public_status(inputs.lease(context).status()), "input_backend_configured": any(key in context.backends for key in ("input", "input_backend", "input_backend_factory", "input_factory"))})
+    return input_result("input_status", {
+        "status": "ok", "held_inputs": inputs.registry(context).snapshot(),
+        **_control_status(inputs.lease(context)),
+        "input_backend_configured": any(key in context.backends for key in
+                                        ("input", "input_backend", "input_backend_factory", "input_factory")),
+    })
 
 
 def stop_all_input(context: ToolContext, profile: str | None = None, input_backend: str | None = None, release_common: bool = True) -> ToolResultEnvelope:
@@ -872,9 +882,52 @@ _RenewToken = Annotated[
 def control_lease_acquire(
     context: ToolContext, owner: str = "agent", ttl_ms: int = _DEFAULT_LEASE_TTL_MS,
     force: bool = False, renew_token: _RenewToken = None,
+    enqueue: Annotated[StrictBool, Field(description="Join the FIFO without acquiring or activating a window.")] = False,
+    target_hwnd: Annotated[StrictInt | None, Field(gt=0, description="Observed target window handle; required with enqueue.")] = None,
+    target_pid: Annotated[StrictInt | None, Field(gt=0, description="Observed target process ID; required with enqueue.")] = None,
+    queue_ttl_ms: Annotated[StrictInt, Field(ge=1, le=300_000, description="Lifetime of this queued request in milliseconds. Polling does not extend it.")] = 30_000,
+    claim_token: Annotated[_RenewToken, Field(description="Private queue ticket. Claim only at the head and when control is free.")] = None,
+    cancel_token: Annotated[_RenewToken, Field(description="Private queue ticket to cancel. Does not release an acquired lease.")] = None,
 ) -> ToolResultEnvelope:
     tool = "control_lease_acquire"
     manager = inputs.lease(context)
+    queue_mode = enqueue or claim_token is not None or cancel_token is not None
+    has_target = target_hwnd is not None or target_pid is not None
+    if ((queue_mode and (force or renew_token is not None))
+            or sum((enqueue, claim_token is not None, cancel_token is not None)) > 1
+            or (not enqueue and (has_target or queue_ttl_ms != 30_000))
+            or (enqueue and (not target_hwnd or not target_pid or target_hwnd == 0xFFFF))):
+        return input_error(tool, "invalid_queue_options")
+    if queue_mode:
+        def allowed(label: str, ttl: int, target: tuple[int, int], mode: str) -> bool:
+            return context.check_policy(tool, {
+                "owner": label, "ttl_ms": ttl, "force": False, mode: True,
+                "target_hwnd": target[0], "target_pid": target[1],
+            })
+
+        if enqueue:
+            assert target_hwnd is not None and target_pid is not None
+            target = (target_hwnd, target_pid)
+            if not allowed(owner, ttl_ms, target, "enqueue"):
+                return policy_refusal(tool, "policy_denied")
+            result = manager.enqueue(owner=owner, ttl_ms=ttl_ms, target=target, queue_ttl_ms=queue_ttl_ms)
+        elif claim_token is not None:
+            result = manager.claim_request(
+                claim_token, lambda label, ttl, target: allowed(label, ttl, target, "claim"),
+                lambda: not any(inputs.registry(context).snapshot()["counts"].values()),
+            )
+        else:
+            assert cancel_token is not None
+            result = manager.cancel_request(cancel_token)
+        if result["status"] == "policy_denied":
+            return policy_refusal(tool, "policy_denied")
+        if result["status"] == "acquired":
+            private = result["lease"]
+            public = ControlLeaseManager.public_lease(private)
+            assert public is not None
+            result["lease"] = {**public, "token": private["token"]}
+        return input_result(tool, result)
+
     with manager.operation():
         arguments: dict[str, Any] = {"owner": owner, "ttl_ms": ttl_ms, "force": force}
         if renew_token is not None:
@@ -895,15 +948,34 @@ def control_lease_acquire(
                                "lease": lease, "reason": result.get("reason")})
 
 
-def control_lease_release(context: ToolContext, token: str | None = None, owner: str | None = None, force: bool = False) -> ToolResultEnvelope:
-    if not context.check_policy("control_lease_release", {"owner": owner, "force": force}):
-        return policy_refusal("control_lease_release", "policy_denied")
-    result = inputs.lease(context).release(token=token, owner=owner, force=force)
+def control_lease_release(
+    context: ToolContext, token: str | None = None, owner: str | None = None, force: bool = False,
+    acknowledge_manual_recovery: Annotated[StrictBool, Field(
+        description="After manually resolving an uncertain pickup, acknowledge with its original lease token. "
+                    "Sends no input, does not release a lease, and does not verify an empty cursor.",
+    )] = False,
+) -> ToolResultEnvelope:
+    tool = "control_lease_release"
+    if not context.check_policy(tool, {"owner": owner, "force": force}):
+        return policy_refusal(tool, "policy_denied")
+    manager = inputs.lease(context)
+    if acknowledge_manual_recovery:
+        if force:
+            return input_error(tool, "recovery_force_conflict")
+        acknowledged = manager.acknowledge_manual_recovery(token)
+        return input_result(tool, {
+            "status": "manual_recovery_acknowledged" if acknowledged else "not_acknowledged",
+            "reason": None if acknowledged else "recovery_not_available",
+        })
+    result = manager.release(token=token, owner=owner, force=force)
     return input_result("control_lease_release", {"status": "released" if result.get("released") else "not_released", "lease": ControlLeaseManager.public_lease(result.get("lease")), "reason": result.get("reason"), "force": bool(force)})
 
 
 def control_lease_status(context: ToolContext) -> ToolResultEnvelope:
-    return input_result("control_lease_status", {"status": "ok", "control_lease": ControlLeaseManager.public_status(inputs.lease(context).status())})
+    manager = inputs.lease(context)
+    return input_result("control_lease_status", {
+        "status": "ok", **_control_status(manager), "queue": {"depth": manager.queue_depth()},
+    })
 
 
 def _bind_context(
@@ -921,7 +993,7 @@ def _bind_context(
 
 def tool_handlers(context: ToolContext) -> Mapping[str, ToolHandler]:
     """Return inspectable context-bound G005 input/control handlers."""
-    return {"click": _bind_context(context, click), "drag": _bind_context(context, drag), "type_text": _bind_context(context, type_text), "hotkey": _bind_context(context, hotkey), "scroll": _bind_context(context, scroll), "key_down": _bind_context(context, key_down), "key_up": _bind_context(context, key_up), "tap": _bind_context(context, tap), "mouse_move_relative": _bind_context(context, mouse_move_relative), "input_status": _bind_context(context, input_status), "stop_all_input": _bind_context(context, stop_all_input), "control_lease_acquire": _bind_context(context, control_lease_acquire), "control_lease_release": _bind_context(context, control_lease_release), "control_lease_status": _bind_context(context, control_lease_status)}
+    return {"click": _bind_context(context, click), "drag": _bind_context(context, drag), "type_text": _bind_context(context, type_text), "hotkey": _bind_context(context, hotkey), "scroll": _bind_context(context, scroll), "key_down": _bind_context(context, key_down), "key_up": _bind_context(context, key_up), "tap": _bind_context(context, tap), "mouse_move_relative": _bind_context(context, mouse_move_relative), "input_status": _bind_context(context, input_status), "stop_all_input": _bind_context(context, stop_all_input), "control_lease_acquire": bind_tool_handler(control_lease_acquire, context), "control_lease_release": _bind_context(context, control_lease_release), "control_lease_status": _bind_context(context, control_lease_status)}
 
 
 __all__ = ["click", "control_lease_acquire", "control_lease_release", "control_lease_status", "drag", "hotkey", "input_status", "key_down", "key_up", "mouse_move_relative", "scroll", "stop_all_input", "tap", "tool_handlers", "type_text"]

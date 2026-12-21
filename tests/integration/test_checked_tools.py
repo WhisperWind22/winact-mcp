@@ -1194,7 +1194,7 @@ def test_drag_checks_entire_footprints_and_final_identity(mode):
 
 
 @pytest.mark.parametrize("interruption", [
-    "none", "occupied", "lost_reply", "moved_cursor", "changed_lease", "swapped_slots", "refilled_source",
+    "none", "occupied", "lost_reply", "moved_cursor", "changed_lease", "swapped_slots", "refilled_source", "no_placement",
 ])
 def test_pick_requires_explicit_single_use_place(interruption):
     desktop = Desktop()
@@ -1217,21 +1217,37 @@ def test_pick_requires_explicit_single_use_place(interruption):
             assert replay["error"] == "stale_frame"
             await observe()
         elif interruption == "changed_lease":
-            desktop.token = desktop.lease.acquire(owner="other", ttl_ms=30000, force=True)["lease"]["token"]
+            assert desktop.lease.acquire(owner="other", ttl_ms=30000, force=True)["reason"] == "manual_recovery_required"
+            released, _ = await call("control_lease_release", token=desktop.token)
+            assert released["data"]["status"] == "released"
         elif interruption == "refilled_source":
             desktop.pixels[9, 5] = 144
+        elif interruption == "no_placement":
+            desktop.response = "normal"  # Click delivered, destination stays empty.
         args = dict(MOVE)
         if interruption == "swapped_slots":
             args["destination"], args["empty_reference"] = args["empty_reference"], args["destination"]
         placed, _ = await call("move_verified", frame_id=continuation, mode="place", **args)
-        if interruption == "none":
+        completed = interruption in {"none", "lost_reply"}
+        if completed:
             assert placed["data"]["last_confirmed_step"] == "placed", placed
             assert placed["data"]["operation_id"] == picked["data"]["operation_id"]
+            assert placed["data"]["cursor_verified"] is False
+            assert desktop.events == [("click", (-34, 10)), ("click", (-26, 10))]
+        elif interruption == "no_placement":
+            assert placed["error"] and placed["data"]["input_sent"] is True
             assert desktop.events == [("click", (-34, 10)), ("click", (-26, 10))]
         else:
             assert placed["error"] and desktop.events == [("click", (-34, 10))]
         replay, _ = await call("move_verified", frame_id=continuation, mode="place", **MOVE)
-        assert replay["error"] == "stale_frame"
+        assert replay["error"] == ("control_lease_required" if interruption == "changed_lease" else "stale_frame")
+        status, _ = await call("input_status")
+        assert status["data"]["recovery_pending"] is not completed
+        if completed:
+            released, _ = await call("control_lease_release", token=desktop.token)
+            assert released["data"]["status"] == "released"
+            acquired, _ = await call("control_lease_acquire", owner="next")
+            assert acquired["data"]["status"] == "acquired"
     run(desktop, scenario, "inventory")
 
 _PROBE = rect(28, 8)
