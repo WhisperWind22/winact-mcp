@@ -72,7 +72,7 @@ def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | Non
                 metrics: SessionMetrics) -> dict[str, Any]:
     if name == "read_regions" and data.get("confirmed"):
         return {"confirmed": True, "regions": [
-            {k: v for k, v in row.items() if k in {"id", "value", "confidence"}
+            {k: v for k, v in row.items() if k in {"id", "value", "confidence", "fields"}
              or not minimal and (k in {"status", "region"} or k == "text" and v != row["value"])}
             for row in data["regions"]
         ]}

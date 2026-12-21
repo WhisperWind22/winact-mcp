@@ -94,6 +94,64 @@ def test_named_region_recalibrates_and_never_reuses_previous_location(monkeypatc
     run(d, scenario)
 
 
+@pytest.mark.parametrize('cold_text', ['75%', '7596'])
+def test_named_resistances_only_confirm_values_in_their_own_cells(monkeypatch, cold_text):
+    from winact_mcp.core import vision
+    from winact_mcp.core.vision_calibration import NamedRegion
+
+    desktop = Desktop()
+    labels = ('fire', 'cold', 'lightning', 'chaos')
+    fields = {key: Rectangle(**rect(2 + 4*i, 6, 3, 3)) for i, key in enumerate(labels)}
+    location = NamedRegion(Rectangle(**rect(1, 5, 18, 6)), fields)
+    monkeypatch.setattr(vision, 'calibrate_named', lambda *_: {'poe2.character.resistances': location})
+    for i, field in enumerate(fields.values()):
+        desktop.pixels[field.top, field.left, :] = i + 1
+
+    def provider(pixels, *, language, kind):
+        assert kind == 'percent'
+        return _ocr(('75%', cold_text, '75%', '18%')[int(pixels[0, 0, 0]) - 1])
+
+    desktop.extra_backends = {'region_ocr': provider}
+
+    async def scenario(observe, call):
+        result, _ = await call('read_regions', hwnd=10, control_lease_token=desktop.token,
+                               regions=['poe2.character.resistances'], include_uncertain_images=False)
+        row, = result['data']['regions']
+        cold = 75 if cold_text == '75%' else None
+        assert {key: value['value'] for key, value in row['fields'].items()} == {
+            'fire': 75, 'cold': cold, 'lightning': 75, 'chaos': 18}
+        assert row['status'] == ('confirmed' if cold is not None else 'uncertain')
+        assert (row['value'] is not None) == (cold is not None)
+
+    run(desktop, scenario)
+
+
+@pytest.mark.parametrize(('cell', 'row', 'expected'), [
+    ('', 'Осталось очков: 0', 0),
+    ('2', 'Осталось очков: 0', None),
+    ('', 'Набор оружия: 24', None),
+    ('', 'Осталось очков: 0 Набор оружия: 24', None),
+])
+def test_passive_points_require_the_current_numeric_cell_or_exact_label(monkeypatch, cell, row, expected):
+    from winact_mcp.core import vision
+    from winact_mcp.core.vision_calibration import NamedRegion
+
+    desktop = Desktop()
+    location = NamedRegion(Rectangle(**rect(1, 5, 18, 6)), {'points': Rectangle(**rect(13, 6, 3, 3))})
+    monkeypatch.setattr(vision, 'calibrate_named', lambda *_: {'poe2.passives.points': location})
+    desktop.extra_backends = {'region_ocr': lambda _, *, language, kind: (
+        _ocr(cell, .4) if kind == 'number' else _ocr(row))}
+
+    async def scenario(observe, call):
+        result, _ = await call('read_regions', hwnd=10, control_lease_token=desktop.token,
+                               regions=['poe2.passives.points'], include_uncertain_images=False)
+        value, = result['data']['regions']
+        assert value['value'] == expected
+        assert value['status'] == ('uncertain' if expected is None else 'confirmed')
+
+    run(desktop, scenario)
+
+
 def _signature(kind, level, box=EFFECT):
     rgb = [level] * 3 if isinstance(level, int) else list(level)
     return {'kind': kind, 'region': box, 'samples': [{'x': x, 'y': x, 'rgb': rgb} for x in (0, 2)]}

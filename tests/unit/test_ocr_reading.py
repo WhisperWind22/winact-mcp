@@ -1,3 +1,5 @@
+import re
+
 import numpy as np
 import pytest
 
@@ -37,6 +39,100 @@ def test_native_small_crop_needs_two_matching_readable_renderings(monkeypatch, k
     assert not np.array_equal(*inputs[:2])
     assert result.value == expected
     assert result.status == ('uncertain' if expected is None else 'confirmed')
+
+
+@pytest.fixture
+def isolated_glyph():
+    pixels = np.full((29, 32, 3), 16, dtype=np.uint8)
+    y, x = np.ogrid[:29, :32]
+    radius = ((y - 14) / 8.5) ** 2 + ((x - 21) / 4.5) ** 2
+    pixels[(.42 <= radius) & (radius <= 1)] = 190
+    return pixels
+
+
+@pytest.mark.parametrize(('samples', 'expected'), [
+    (('0', '0'), 0),
+    (('7', '7'), 7),
+    (('0', ''), None),
+    (('0', 'O'), None),
+    (('О', '0'), None),
+    (('0', '8'), None),
+    (('10', '10'), None),
+    (('', ''), None),
+])
+@pytest.mark.parametrize('dark_ink', [False, True])
+def test_native_isolated_number_needs_literal_agreement(monkeypatch, isolated_glyph, samples, expected, dark_ink):
+    rasters = []
+
+    def recognize(gray, _russian, *, timeout):
+        rasters.append(gray)
+        if len(rasters) <= 2:
+            return ''  # WinRT misses the isolated glyph in both ordinary renderings.
+        return samples[len(rasters) - 3]
+
+    monkeypatch.setattr(item_evidence, '_read_crop', recognize)
+    ctx = ToolContext(backends={'region_ocr': lambda p, **kw: reading._native(p, deadline=None, **kw)})
+    result = reading.read_crop(ctx, 255 - isolated_glyph if dark_ink else isolated_glyph,
+                               language='en', kind='number')
+
+    assert result.value == expected
+    assert result.status == ('uncertain' if expected is None else 'confirmed')
+    if expected is not None:
+        for raster in rasters[2:]:
+            ys, xs = np.nonzero(raster >= 128)
+            assert np.ptp(ys) >= 30
+            assert abs(xs.min() + xs.max() - (raster.shape[1] - 1)) <= 2
+            assert ys.min() >= 10 and raster.shape[0] - 1 - ys.max() >= 10
+        assert not np.array_equal(*rasters[2:])
+
+
+def test_native_isolated_number_vetoes_letter_from_other_language(monkeypatch, isolated_glyph):
+    english = iter(('', '', '0', '0'))
+
+    def recognize(_gray, russian, *, timeout):
+        return 'О' if russian else next(english)
+
+    monkeypatch.setattr(item_evidence, '_read_crop', recognize)
+    ctx = ToolContext(backends={'region_ocr': lambda p, **kw: reading._native(p, deadline=None, **kw)})
+    result = reading.read_crop(ctx, isolated_glyph, kind='number')
+
+    assert result.text == '0'
+    assert result.value is None
+    assert result.status == 'uncertain'
+
+
+@pytest.mark.parametrize(('readings', 'expected'), [
+    (('Value: 0 units', 'Value 0 end'), 0),
+    (('Value: O units', 'Value 0 end'), None),
+    (('Value: 0 units', 'Value 8 end'), None),
+    (('Value: 0 units', '0'), None),
+])
+def test_native_numeric_context_needs_both_literal_glyphs_and_expected_anchors(
+        monkeypatch, isolated_glyph, readings, expected):
+    contexts = [(np.zeros((20, 101), np.uint8), re.compile(r'Value: ([0-9]) units')),
+                (np.zeros((20, 102), np.uint8), re.compile(r'Value ([0-9]) end'))]
+    monkeypatch.setattr(reading, '_glyph_contexts', lambda _: contexts)
+    monkeypatch.setattr(item_evidence, '_read_crop',
+                        lambda gray, *_a, **_kw: readings[gray.shape[1] - 101] if gray.shape[1] in (101, 102) else '')
+    ctx = ToolContext(backends={'region_ocr': lambda p, **kw: reading._native(p, deadline=None, **kw)})
+    assert reading.read_crop(ctx, isolated_glyph, kind='number', language='ru').value == expected
+
+
+def test_native_isolated_number_stays_unknown_when_ocr_fails(monkeypatch, isolated_glyph):
+    responses = iter(('', '', '0'))
+
+    def recognize(*_args, **_kwargs):
+        response = next(responses, None)
+        if response is None:
+            raise OSError('OCR process unavailable')
+        return response
+
+    monkeypatch.setattr(item_evidence, '_read_crop', recognize)
+    ctx = ToolContext(backends={'region_ocr': lambda p, **kw: reading._native(p, deadline=None, **kw)})
+    result = reading.read_crop(ctx, isolated_glyph, language='en', kind='number')
+
+    assert result.value is None
+    assert result.status == 'unavailable'
 
 
 def test_native_tooltip_does_not_confirm_a_moved_name_property_boundary(monkeypatch):

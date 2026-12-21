@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from itertools import product
 import json
 import math
@@ -44,9 +45,18 @@ _INVENTORY_LABELS = {
     'poe2.stash.grid': r'(?:guild )?stash|тайник(?: гильдии)?',
 }
 _VALUE = r'[+-]?\d+(?: \d{3})*(?:[.,]\d+)?(?: ?%| ?/ ?\d+(?: \d{3})*)?'
+_NUMERIC_LOCATOR = re.compile(r'[+-]?\d[\d .,%/()+−;-]*')
 _POINTS = r'\d+(?: \d{3})*'
 _TEXT = re.compile(r'[^\W\d_]+')
 _Layout = list[tuple[str, Rectangle]]
+
+
+@dataclass(frozen=True, slots=True)
+class NamedRegion:
+    """Area and isolated field crops, all relative to the current capture."""
+
+    area: Rectangle
+    cells: dict[str, Rectangle] = field(default_factory=dict)
 
 
 def _tiles(size: int) -> tuple[tuple[int, int], ...]:
@@ -210,9 +220,9 @@ def _character_cells(lines: _Layout, aliases: tuple[str, ...]) -> list[Rectangle
         fields = {match.lastgroup for match in labels}
         if len(fields) != len(labels):
             return []
-        for field in fields:
-            assert field is not None
-            cells.setdefault(field, []).append(box)
+        for key in fields:
+            assert key is not None
+            cells.setdefault(key, []).append(box)
     if len(cells) < 3:
         return []
     selected: set[Rectangle] = set()
@@ -227,11 +237,86 @@ def _character_cells(lines: _Layout, aliases: tuple[str, ...]) -> list[Rectangle
     return list(selected)
 
 
-def _character_sections(lines: _Layout, heading: Rectangle, width: int, height: int) -> dict[str, Rectangle]:
+def _first_resistance_glyphs(pixels: Any, box: Rectangle) -> Rectangle | None:
+    """Find the whitespace between the current percent and the parenthesized cap."""
+    import numpy as np
+
+    from winact_mcp.ocr.percent_glyph import percent_boundary
+
+    h = box.height
+    plane = box.crop(pixels).max(axis=2)
+    low, high = np.percentile(plane, (30, 99))
+    if high - low < 45:
+        return None
+
+    def gaps(level: float) -> list[tuple[int, int]]:
+        columns = np.flatnonzero((plane > low + level * (high - low)).any(axis=0))
+        if columns.size < 2:
+            return []
+        splits = np.flatnonzero(np.diff(columns) > 1)
+        # Keep at least two glyph runs on both sides: a lone speck or a
+        # trailing OCR punctuation mark is not a parenthesized value.
+        return [(int(columns[i])+1, int(columns[i+1])) for i in splits[1:-1]
+                if columns[i+1] - columns[i] - 1 >= max(2, h / 7)
+                and .8*h <= columns[i] - columns[0] + 1 <= 3.25*h
+                and columns[-1] - columns[i+1] + 1 >= h]
+
+    weaker, stronger = gaps(.49), gaps(.61)
+    stable = [(end, start) for end, start in weaker if any(
+        abs(end - other_end) <= 2 and abs(start - other_start) <= 2
+        for other_end, other_start in stronger)]
+    if len(stable) > 1:
+        # If more than one whitespace gap looks plausible, only a visually
+        # recognizable percent glyph can disambiguate the first value.
+        crop = box.crop(pixels)
+        stable = [(end, start) for end, start in stable if percent_boundary(crop[:, :end]) is not None]
+    if len(stable) != 1:
+        return None
+    end, start = stable[0]
+    return Rectangle(left=box.left, top=box.top, width=(end+start)//2, height=h)
+
+
+def _resistance_crops(lines: _Layout, pixels: Any, area: Rectangle) -> dict[str, Rectangle]:
+    labels = {}
+    for key, alias in zip(('fire', 'cold', 'lightning', 'chaos'), _RESISTANCES, strict=True):
+        if label := _unique(box for text, box in lines if re.fullmatch(alias, text)):
+            labels[key] = label
+    numbers = [(text, box) for text, box in lines if _NUMERIC_LOCATOR.fullmatch(text)
+               and area.left <= box.left and box.left + box.width <= area.left + area.width
+               and area.top <= box.top and box.top + box.height <= area.top + area.height]
+    cells = {}
+    for key, label in labels.items():
+        row = [other for other in labels.values() if label.left < other.left
+               and abs(label.center[1] - other.center[1])*2 <= max(label.height, other.height)]
+        limit = min((other.left for other in row), default=area.left + area.width)
+        aligned = [(text, box) for text, box in numbers
+                   if 0 <= box.left - label.left - label.width <= 9*label.height
+                   and box.left + box.width <= limit
+                   and abs(box.center[1] - label.center[1])*2 <= max(label.height, box.height)
+                   and .5*label.height <= box.height <= 2*label.height and box.width <= 9*box.height]
+        value = _unique(box for _, box in aligned)
+        if value is None:
+            continue
+        readings = {text for text, box in aligned if _same_line(box, value)}
+        if any('(' in text and ')' in text for text in readings):
+            # OCR text locates the run; it does not identify its digits or
+            # even reliably render the first percentage sign.
+            if first := _first_resistance_glyphs(pixels, value):
+                cells[key] = first
+        elif all(re.fullmatch(r'[+-]?\d+(?:[.,]\d+)? ?%', text) for text in readings):
+            cells[key] = value
+    return cells
+
+
+def _character_sections(lines: _Layout, heading: Rectangle, pixels: Any,
+                        names: set[str]) -> dict[str, NamedRegion]:
+    height, width = pixels.shape[:2]
     sections = {}
     near = _near(lines, heading)
     resistance = _unique(box for text, box in near if text in {'resistances', 'сопротивления'})
     for name, aliases in (('stats', _STATS), ('resistances', _RESISTANCES)):
+        if f'poe2.character.{name}' not in names:
+            continue
         relevant = near
         if resistance is not None:
             timeline = _near(lines, heading, across=26)
@@ -255,23 +340,25 @@ def _character_sections(lines: _Layout, heading: Rectangle, width: int, height: 
             # missed. Extend the region only with aligned visual numerals;
             # these are geometry evidence, not parsed readings.
             anchors = tuple(boxes)
-            boxes.extend(box for text, box in relevant if re.fullmatch(r'[+-]?\d[\d .,%/()+−;-]*', text)
+            boxes.extend(box for text, box in relevant if _NUMERIC_LOCATOR.fullmatch(text)
                          and any(abs(box.center[1]-prior.center[1]) <= prior.height * (3 if name == 'stats' else 1)
                                  for prior in anchors))
             if name == 'resistances':
                 boxes.append(resistance)
-        sections[name] = _rect(boxes, width, height, pad=max(r.height for r in boxes) // 4)
+        area = _rect(boxes, width, height, pad=max(r.height for r in boxes) // 4)
+        sections[name] = (NamedRegion(area, _resistance_crops(relevant, pixels, area))
+                          if name == 'resistances' else NamedRegion(area))
     return sections
 
 
-def _passive_points(lines: _Layout, width: int, height: int) -> Rectangle | None:
+def _passive_points(lines: _Layout, width: int, height: int, *, pad: int) -> NamedRegion | None:
     label = rf'(?:{_PASSIVE_POINTS})'
     combined = rf'(?:{label}[: ]+{_POINTS}|{_POINTS}\s+{label})'
     numbers = [box for text, box in lines if re.fullmatch(_POINTS, text)]
-    matches = []
+    matches: list[tuple[Rectangle, Rectangle | None]] = []
     for text, box in lines:
         if re.fullmatch(combined, text):
-            matches.append(box)
+            matches.append((box, None))
         elif re.fullmatch(rf'{label}:?', text):
             remaining = text.rstrip(':') == 'осталось очков'
             gap = (8 if remaining else 4) * box.height
@@ -282,12 +369,23 @@ def _passive_points(lines: _Layout, width: int, height: int) -> Rectangle | None
             if adjacent and value is None:
                 return None
             if value is not None:
-                matches.append(_rect((box, value), width, height))
+                matches.append((_rect((box, value), width, height), value))
             elif remaining and 0 < width - box.left - box.width <= 9 * box.height:
-                # An explicit points label at the right edge calibrates the
-                # row even if layout OCR dropped a single-digit value.
-                matches.append(box.model_copy(update={'width': width - box.left}))
-    return _unique(matches)
+                # WinRT may miss a single trailing digit. Keep the observed
+                # baseline, starting after the verified label, up to the edge.
+                right_of_label = box.left + box.width
+                value = Rectangle(left=right_of_label, top=box.top, width=width-right_of_label, height=box.height)
+                matches.append((_rect((box, value), width, height), value))
+    area = _unique(box for box, _ in matches)
+    if area is None:
+        return None
+    value = _unique(value for _, value in matches if value is not None)
+    area = _rect((area,), width, height, pad=pad)
+    if value is None:
+        return NamedRegion(area)
+    top = max(area.top, value.top - pad)
+    bottom = min(area.top + area.height, value.top + value.height + pad)
+    return NamedRegion(area, {'points': value.model_copy(update={'top': top, 'height': bottom-top})})
 
 
 def _weapon_sets(lines: _Layout, width: int, height: int, *, has_cards: bool) -> Rectangle | None:
@@ -315,8 +413,11 @@ def _weapon_sets(lines: _Layout, width: int, height: int, *, has_cards: bool) ->
     if not explicit:
         return pair
     heading = _unique(explicit)
-    if heading is None or pair is None:
-        return heading
+    if heading is None:
+        return None
+    if pair is None:
+        return _unique(box for text, box in lines if re.fullmatch(rf'{label}[: ]+{selectors}:?', text)
+                       and _same_line(box, heading))
     if _near_value(heading, pair, below=True) or heading.overlaps(pair):
         return _rect((heading, pair), width, height)
     return None
@@ -431,7 +532,7 @@ def _grid(pixels: Any, heading: Rectangle, x_count: int, y_count: int) -> Rectan
     return Rectangle(left=left+x.start, top=top+y.start, width=x.span, height=y.span)
 
 
-def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language: Language) -> dict[str, Rectangle]:
+def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language: Language) -> dict[str, NamedRegion]:
     """Resolve requested known names from fresh visual labels and grid geometry."""
     if not names <= set(_NAMES):
         raise FrameRefusal('unknown_region')
@@ -439,18 +540,18 @@ def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language
         return {}
     height, width = pixels.shape[:2]
     lines = _layout(context, pixels, language)
-    calibrated = {}
+    calibrated: dict[str, NamedRegion] = {}
     for name in sorted(names & _INVENTORY_LABELS.keys()):
         box = _unique(box for text, box in lines if re.fullmatch(_INVENTORY_LABELS[name], text))
         if box is None:
             continue
         if name == 'poe2.inventory.gold':
-            calibrated[name] = _rect((box,), width, height, pad=box.height // 3)
+            calibrated[name] = NamedRegion(_rect((box,), width, height, pad=box.height // 3))
         else:
             sizes = ((12, 5),) if name == 'poe2.inventory.backpack' else ((12, 12), (24, 24))
             grids = [grid for x, y in sizes if (grid := _grid(pixels, box, x, y)) is not None]
             if len(grids) == 1:
-                calibrated[name] = grids[0]
+                calibrated[name] = NamedRegion(grids[0])
 
     panels = ('character', 'skills', 'passives')
     if not callable(context.backends.get('region_ocr_layout')) and sys.platform == 'win32':
@@ -469,8 +570,8 @@ def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language
         if heading is None:
             continue
         if panel == 'character':
-            calibrated.update((prefix+suffix, box) for suffix, box in
-                              _character_sections(lines, heading, width, height).items() if prefix+suffix in names)
+            calibrated.update((prefix+suffix, region) for suffix, region in
+                              _character_sections(lines, heading, pixels, names).items())
         elif panel == 'skills':
             rows = _skill_rows(_near(lines, heading, down=65), heading)
             if not rows and sys.platform == 'win32' and not callable(context.backends.get('region_ocr_layout')):
@@ -479,11 +580,12 @@ def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language
                 # the smaller crop is still not a list.
                 rows = _skill_rows(_near(local, heading, down=65), heading)
             if 'poe2.skills.list' in names and rows:
-                calibrated['poe2.skills.list'] = _rect(rows, width, height, pad=heading.height // 3)
+                calibrated['poe2.skills.list'] = NamedRegion(_rect(rows, width, height, pad=heading.height // 3))
             if 'poe2.skills.weapon_sets' in names:
                 near = _near(lines, heading, up=3, down=12)
                 if box := _weapon_sets(near, width, height, has_cards=bool(rows)):
-                    calibrated['poe2.skills.weapon_sets'] = _rect((box,), width, height, pad=heading.height // 3)
-        elif box := _passive_points(_near(lines, heading, up=3, down=14, across=80), width, height):
-            calibrated['poe2.passives.points'] = _rect((box,), width, height, pad=heading.height // 3)
+                    calibrated['poe2.skills.weapon_sets'] = NamedRegion(_rect((box,), width, height, pad=heading.height // 3))
+        elif points := _passive_points(_near(lines, heading, up=3, down=14, across=80), width, height,
+                                      pad=heading.height // 3):
+            calibrated['poe2.passives.points'] = points
     return calibrated

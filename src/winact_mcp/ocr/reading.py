@@ -22,6 +22,7 @@ _MAX_CHARS = 16_384
 _NUMBER = r'[+−-]?(?:[0-9]{1,3}(?: [0-9]{3})+|[0-9]+)(?:[.,][0-9]+)?'
 _COUNT = r'(?:[0-9]{1,9}|[0-9]{1,3}(?: [0-9]{3}){1,2})'
 _FRACTION = re.compile(rf'({_COUNT})\s*/\s*({_COUNT})')
+_DIGIT = re.compile(r'[0-9]')
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +94,80 @@ def _renderings(pixels: Any, *, dark_text: bool = False) -> tuple[Any, Any, Any 
     return gray, contrast, None
 
 
+def _glyph_ink(pixels: Any) -> Any | None:
+    import numpy as np
+
+    height, width = pixels.shape[:2]
+    if min(height, width) < 6 or max(height, width) > 64:
+        return None
+    gray = pixels.max(axis=2)
+    border = np.concatenate((gray[0], gray[-1], gray[1:-1, 0], gray[1:-1, -1]))
+    background = np.median(border)
+    delta = gray.astype(np.float32) - background
+    # Require multiple pixels of contrast in either polarity, not a hot pixel.
+    levels = np.partition(delta.ravel(), (5, delta.size - 6))
+    dark, bright = -levels[5], levels[-6]
+    peak = max(dark, bright)
+    if peak < 32 or min(dark, bright) > max(24, peak * .4):
+        return None
+    if dark > bright:
+        delta = -delta
+    floor = max(10., float(np.percentile(np.abs(border - background), 90)) * 2)
+    ys, xs = np.nonzero(delta > floor)
+    if not ys.size:
+        return None
+    top, bottom, left, right = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
+    h, w = bottom - top, right - left
+    if h < 6 or w > h * 1.2 or floor >= peak:
+        return None
+    # Keep all foreground in the bounds; don't select components or infer a
+    # character from their shape. The bounds only choose the OCR framing.
+    return np.clip((delta[top:bottom, left:right] - floor) / (peak - floor), 0, 1)
+
+
+def _glyph_renderings(ink: Any) -> tuple[Any, Any]:
+    import numpy as np
+    from PIL import Image
+
+    def frame(levels: Any, height: int, margin: int, sampling: Image.Resampling) -> Any:
+        raster = Image.fromarray((levels * 255).astype(np.uint8))
+        content = raster.resize((max(1, round(raster.width * height / raster.height)), height), sampling)
+        return np.pad(np.asarray(content), margin)
+
+    return (frame(ink, 40, 14, Image.Resampling.BICUBIC),
+            frame(ink ** .65, 58, 22, Image.Resampling.LANCZOS))
+
+
+def _glyph_contexts(ink: Any) -> list[tuple[Any, re.Pattern[str]]]:
+    import os
+    from pathlib import Path
+
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+
+    directory = os.environ.get('WINDIR')
+    if not directory:
+        return []
+    font_path = Path(directory) / 'Fonts' / 'segoeui.ttf'
+    rasters = []
+    for height, left, right, gap in ((20, 'Value:', 'units', 12), (30, 'Value', 'end', 18)):
+        try:
+            font = ImageFont.truetype(str(font_path), round(height * 1.32))
+        except OSError:
+            return []
+        glyph = Image.fromarray((ink * 255).astype(np.uint8))
+        glyph = glyph.resize((max(1, round(glyph.width * height / glyph.height)), height))
+        x = 10 + round(font.getlength(left)) + gap
+        width = x + glyph.width + gap + round(font.getlength(right)) + 12
+        canvas = Image.new('L', (width, height + 28))
+        draw = ImageDraw.Draw(canvas)
+        draw.text((10, 14 + height), left, anchor='ls', font=font, fill=255)
+        canvas.paste(glyph, (x, 14))
+        draw.text((x + glyph.width + gap, 14 + height), right, anchor='ls', font=font, fill=255)
+        rasters.append((np.asarray(canvas), re.compile(rf'{re.escape(left)} ([0-9]) {right}', re.I)))
+    return rasters
+
+
 def _text_signature(text: str, preserve_lines: bool) -> str:
     if preserve_lines:
         return '\n'.join(normalize_text(line) for line in text.splitlines() if line.strip())
@@ -116,6 +191,9 @@ def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | N
     original, enhanced, source = _renderings(pixels, dark_text=kind == 'text')
     distinct = not np.array_equal(original, enhanced)
     candidates: list[tuple[str, float]] = []
+    glyph = _glyph_ink(pixels) if kind == 'number' else None
+    glyph_renderings: tuple[Any, Any] | None = None
+    glyph_texts: list[str] = []
     # Some WinRT language models consistently split a percent sign into
     # digits. A percent field is language-neutral: try a second model, but
     # insist on reading the literal sign rather than repairing those digits.
@@ -127,13 +205,13 @@ def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | N
             second = recognize(enhanced, lang == 'ru') if distinct else ''
             a, b = parse_value(first, kind), parse_value(second, kind)
             text = first if a is not None else second if b is not None else first or second
-            if not text:
-                continue
             if kind == 'text':
                 agrees = a is not None and b is not None and (
                     _text_signature(first, preserve_lines) == _text_signature(second, preserve_lines))
             else:
                 values = [value for value in (a, b) if value is not None]
+                texts = [sample for sample in (first, second) if sample] if glyph is not None else []
+                alternate = None
                 if len(values) == 1 and source is not None:
                     alternate = source
                     if kind == 'percent' and max(source.shape) <= 830:
@@ -142,11 +220,31 @@ def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | N
                         larger = Image.fromarray(source).resize((source.shape[1] * 3, source.shape[0] * 3),
                                                                 Image.Resampling.NEAREST)
                         alternate = np.asarray(larger)
-                    third = parse_value(recognize(alternate, lang == 'ru'), kind)
-                    if third is not None:
-                        values.append(third)
+                    third = recognize(alternate, lang == 'ru')
+                    if (value := parse_value(third, kind)) is not None:
+                        values.append(value)
+                    if glyph is not None and third:
+                        texts.append(third)
+                if (glyph is not None and len(texts) < 2 and all(_DIGIT.fullmatch(sample) for sample in texts)
+                        and time.monotonic() < end):
+                    if glyph_renderings is None:
+                        glyph_renderings = _glyph_renderings(glyph)
+                    for raster in glyph_renderings:
+                        if any(previous is not None and np.array_equal(raster, previous)
+                               for previous in (original, enhanced, alternate)):
+                            continue
+                        alternate_text = recognize(raster, lang == 'ru')
+                        if alternate_text:
+                            texts.append(alternate_text)
+                            if _DIGIT.fullmatch(alternate_text):
+                                values.append(int(alternate_text))
+                    if len(texts) >= 2 and _DIGIT.fullmatch(texts[0]) and all(sample == texts[0] for sample in texts):
+                        text = texts[0]
                 agrees = len(values) >= 2 and all(value == values[0] for value in values)
                 disagreements.extend(values)
+                glyph_texts.extend(texts)
+            if not text:
+                continue
             # WinRT does not expose probabilities. This is a repeatability
             # score, not a probability; weak readings always carry a crop.
             candidates.append((text, .85 if agrees else .40))
@@ -157,6 +255,23 @@ def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | N
             else parse_value(candidate, kind) != value
         ) for candidate, score in candidates) or any(other != value for other in disagreements):
             confidence = .40
+        if glyph is not None and _DIGIT.fullmatch(text) and any(other != text for other in glyph_texts):
+            # A letter or another digit is conflicting evidence, not a
+            # failed read to discard on the way to a numeric result.
+            confidence = .40
+        if (glyph is not None and confidence < .8 and all(_DIGIT.fullmatch(g) for g in glyph_texts)
+                and time.monotonic() < end):
+            # WinRT can discard isolated symbols as noise. Neutral printed
+            # anchors put the observed glyph inside a line; they never supply
+            # the number. Require both exact normalizations, including the
+            # original frame's literal digit if either ordinary read found one.
+            contextual = []
+            for raster, pattern in _glyph_contexts(glyph):
+                match = pattern.fullmatch(' '.join(recognize(raster, False).split()))
+                if match is not None:
+                    contextual.append(match[1])
+            if len(contextual) == 2 and len(set((*glyph_texts, *contextual))) == 1:
+                text, confidence = contextual[0], .85
         if kind == 'percent' and confidence < .8 and time.monotonic() < end:
             from winact_mcp.ocr.percent_glyph import percent_boundary
 

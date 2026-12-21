@@ -11,8 +11,8 @@ from pydantic import Field
 
 from winact_mcp.backends.capture import MAX_CAPTURE_HEIGHT, MAX_CAPTURE_PIXELS, MAX_CAPTURE_WIDTH
 from winact_mcp.core.frame_target import FrameTarget
-from winact_mcp.core.vision_calibration import calibrate_named
-from winact_mcp.ocr.reading import Language, OCRReading, ReadKind, ReadValue, parse_value, read_crop
+from winact_mcp.core.vision_calibration import _PASSIVE_POINTS, NamedRegion, calibrate_named
+from winact_mcp.ocr.reading import Language, OCRReading, ReadKind, ReadStatus, ReadValue, normalize_text, parse_value, read_crop
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.tools.context import ToolContext
 
@@ -32,6 +32,7 @@ class RegionReading:
     region: Rectangle | None
     reading: OCRReading | None
     pixels: Any = None
+    fields: dict[str, OCRReading] | None = None
 
     @property
     def status(self) -> str:
@@ -50,9 +51,13 @@ class RegionReading:
         return self.reading.confidence if self.reading is not None else None
 
     def as_dict(self) -> dict[str, Any]:
-        return {'id': self.id, 'region': self.region.model_dump() if self.region else None,
-                'status': self.status, 'text': self.text, 'value': self.value, 'confidence': self.confidence,
-                'backend': self.reading.backend if self.reading is not None else None}
+        row: dict[str, Any] = {'id': self.id, 'region': self.region.model_dump() if self.region else None,
+               'status': self.status, 'text': self.text, 'value': self.value, 'confidence': self.confidence,
+               'backend': self.reading.backend if self.reading is not None else None}
+        if self.fields is not None:
+            row['fields'] = {key: {'value': field.value, 'status': field.status, 'confidence': field.confidence}
+                             for key, field in self.fields.items()}
+        return row
 
 
 def require_read(context: ToolContext, tool: str) -> None:
@@ -92,6 +97,52 @@ def _offset(box: Rectangle, dx: int, dy: int) -> Rectangle:
     return Rectangle(left=box.left + dx, top=box.top + dy, width=box.width, height=box.height)
 
 
+_RESISTANCE_KEYS = ('fire', 'cold', 'lightning', 'chaos')
+_POINTS_ROW = re.compile(rf'(?:{_PASSIVE_POINTS})[: ]+([0-9]{{1,3}})|([0-9]{{1,3}}) (?:{_PASSIVE_POINTS})')
+
+
+def _read_named(identifier: str, region: NamedRegion, read: Callable[[Rectangle, ReadKind], OCRReading]
+                ) -> tuple[OCRReading, dict[str, OCRReading] | None]:
+    if identifier == 'poe2.character.resistances':
+        fields = {}
+        for key in _RESISTANCE_KEYS:
+            box = region.cells.get(key)
+            row = read(box, 'percent') if box else OCRReading(None, None, None, 'unavailable', None)
+            if row.status == 'confirmed' and (
+                    not isinstance(row.value, (int, float)) or not -100 <= row.value <= 100):
+                row = replace(row, value=None, status='uncertain')
+            fields[key] = row
+        confirmed = all(row.status == 'confirmed' for row in fields.values())
+        text = '\n'.join(f'{key}: {row.value}%' for key, row in fields.items() if row.value is not None) or None
+        confidence = min((row.confidence for row in fields.values() if row.confidence is not None), default=None)
+        return OCRReading(text, text if confirmed else None, confidence,
+                          'confirmed' if confirmed else 'uncertain', None), fields
+
+    if identifier == 'poe2.passives.points':
+        box = region.cells.get('points')
+        cell = read(box, 'number') if box else None
+        if cell and cell.status == 'confirmed' and isinstance(cell.value, int) and 0 <= cell.value <= 999:
+            return cell, None
+        row = read(region.area, 'text')
+        match = _POINTS_ROW.fullmatch(normalize_text(row.text)) if row.status == 'confirmed' and row.text else None
+        value = int(match[1] or match[2]) if match else None
+        # A whole-row read cannot overrule contradictory evidence from
+        # its isolated numerical cell.
+        isolated = parse_value(cell.text, 'number') if cell and cell.text else None
+        if isolated is not None and value != isolated:
+            value = None
+        status: ReadStatus = 'confirmed' if value is not None else (
+            'unavailable' if row.status == 'unavailable' else 'uncertain')
+        return replace(row, value=value, status=status), None
+
+    reading = read(region.area, 'text')
+    if identifier == 'poe2.inventory.gold' and reading.status == 'confirmed' and reading.text:
+        numbers = re.findall(r'[0-9]+(?:[ \u00a0\u202f][0-9]{3})*', reading.text)
+        gold = parse_value(numbers[0], 'number') if len(numbers) == 1 else None
+        reading = replace(reading, value=gold, status='uncertain' if gold is None else 'confirmed')
+    return reading, None
+
+
 def read_observed_regions(context: ToolContext, target: FrameTarget, frame: Frame, pixels: Any,
                           capture_box: Rectangle, regions: list[RegionRequest], *, language: Language,
                           min_confidence: float, check: Callable[[], None]) -> list[RegionReading]:
@@ -107,11 +158,13 @@ def read_observed_regions(context: ToolContext, target: FrameTarget, frame: Fram
     check()
     rows = []
     for request in regions:
+        fitted = None
         if isinstance(request, str):
-            box = named.get(request)
-            if box is None:
+            fitted = named.get(request)
+            if fitted is None:
                 rows.append(RegionReading(request, None, None))
                 continue
+            box = fitted.area
             area = _offset(box, capture_box.left, capture_box.top)
             kind: ReadKind = 'text'
             identifier = request
@@ -126,15 +179,21 @@ def read_observed_regions(context: ToolContext, target: FrameTarget, frame: Fram
         if identifier in {'poe2.inventory.backpack', 'poe2.stash.grid'} and isinstance(request, str):
             rows.append(RegionReading(identifier, area, None, crop))
             continue
-        reading = read_crop(context, crop, language=language, kind=kind, min_confidence=min_confidence)
-        if (isinstance(request, str) and identifier in {'poe2.inventory.gold', 'poe2.passives.points'}
-                and reading.status == 'confirmed' and reading.text):
-            numbers = re.findall(r'[0-9]+(?:[ \u00a0\u202f][0-9]{3})*', reading.text)
-            value = parse_value(numbers[0], 'number') if len(numbers) == 1 else None
-            reading = replace(reading, value=value, status='uncertain' if value is None else 'confirmed')
+        fields = None
+        if fitted is None:
+            reading = read_crop(context, crop, language=language, kind=kind, min_confidence=min_confidence)
+        else:
+            def read_field(field: Rectangle, kind: ReadKind) -> OCRReading:
+                check()
+                field_area = _offset(field, capture_box.left, capture_box.top)
+                target.check(frame, *region_points(frame, field_area))
+                return read_crop(context, field.crop(pixels), language=language, kind=kind,
+                                 min_confidence=min_confidence)
+
+            reading, fields = _read_named(identifier, fitted, read_field)
         check()
         target.check(frame, *points)
-        rows.append(RegionReading(identifier, area, reading, None if reading.status == 'confirmed' else crop))
+        rows.append(RegionReading(identifier, area, reading, None if reading.status == 'confirmed' else crop, fields))
     return rows
 
 

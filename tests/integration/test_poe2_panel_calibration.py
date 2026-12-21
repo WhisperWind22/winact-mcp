@@ -170,7 +170,7 @@ def test_native_layout_maps_overlapping_ocr_tiles_to_the_observed_frame(monkeypa
     if incomplete:
         assert result == {}
     else:
-        assert result[name] == Rectangle(left=1066, top=21, width=168, height=20)
+        assert result[name] == vision_calibration.NamedRegion(Rectangle(left=1066, top=21, width=168, height=20))
 
 
 def test_native_rejoins_split_title_and_calibrates_the_visible_russian_points_row(monkeypatch):
@@ -190,31 +190,86 @@ def test_native_rejoins_split_title_and_calibrates_the_visible_russian_points_ro
 
     monkeypatch.setattr(vision_calibration, 'read_crop', read)
     name = 'poe2.passives.points'
-    box = vision_calibration.calibrate_named(ToolContext(), pixels, {name}, 'ru')[name]
-    assert box.left <= 1150 and box.left + box.width == 1400
-    assert box.top <= 25 and box.top + box.height < 93
+    region = vision_calibration.calibrate_named(ToolContext(), pixels, {name}, 'ru')[name]
+    assert region.area.left <= 1150 and region.area.left + region.area.width == 1400
+    assert region.area.top <= 25 and region.area.top + region.area.height < 93
+    value = region.cells['points']
+    assert value.left >= 1295 and value.left + value.width == 1400
+    assert value.top <= 25 and value.top + value.height < 93
 
 
-def test_character_calibrates_vitals_and_resistance_values_in_separate_columns():
+@pytest.mark.parametrize('competing_row', [False, True])
+def test_passive_points_isolates_current_right_edge_baseline_even_when_layout_misses_zero(competing_row):
+    pixels = np.zeros((1440, 2560, 3), np.uint8)
+    layout = [
+        ('Пассивные умения', Rectangle(left=1168, top=21, width=245, height=24)),
+        ('Осталось очков:', Rectangle(left=2277, top=34, width=181, height=16)),
+        ('Очки восхождения:', Rectangle(left=2277, top=88, width=192, height=16)),
+    ]
+    if competing_row:
+        layout.append(('Осталось очков:', Rectangle(left=2290, top=119, width=181, height=16)))
+    # Represent the digits the geometry OCR didn't localize and the neighbors
+    # it must not include.
+    pixels[41:52, 2502:2513] = (255, 255, 255)
+    pixels[41:52, 2290:2310] = (225, 0, 0)
+    pixels[91:102, 2502:2513] = (0, 0, 225)
+    context = ToolContext(backends={'region_ocr_layout': lambda *_a, **_kw: layout})
+    name = 'poe2.passives.points'
+    regions = vision_calibration.calibrate_named(context, pixels, {name}, 'ru')
+    if competing_row:
+        assert regions == {}
+    else:
+        region = regions[name]
+        assert region.area.left <= 2277 and region.area.left + region.area.width == 2560
+        value = region.cells['points']
+        assert 2458 <= value.left <= 2502 and value.left + value.width == 2560
+        crop = value.crop(pixels)
+        assert np.count_nonzero(crop[:, :, 0]) == 121
+        assert np.array_equal(crop[:, :, 0], crop[:, :, 2])
+
+
+@pytest.mark.parametrize('evidence', ['complete', 'unknown', 'conflict'])
+def test_character_calibrates_vitals_and_resistance_values_in_separate_columns(evidence):
     panel = [
         ('Герой', 398, 80, 80), ('Сила 50', 77, 220, 70), ('Здоровье', 90, 345, 80),
         ('1448', 115, 378, 35), ('Энерг. щит', 293, 345, 96), ('477', 327, 378, 24),
         ('606', 530, 378, 29), ('100', 728, 378, 31), ('Броня', 208, 489, 48),
         ('Уклонение', 395, 489, 98), ('620/0', 425, 520, 36), ('Сопротивления', 374, 573, 134),
         ('Огонь', 150, 640, 58), ('75 (780/0)', 311, 640, 97), ('Холод', 528, 640, 52),
-        ('75/0 (750/0)', 687, 640, 98), ('Молния', 150, 719, 58), ('Хаос', 528, 719, 45),
-        ('1896 (180/0)', 687, 719, 98),
+        ('75/0 (780/0) ;', 687, 640, 98), ('Молния', 150, 719, 58), ('Хаос', 528, 719, 45),
+        ('38%', 311, 719, 41), ('1896 (180/0)', 687, 719, 98),
     ]
+    if evidence == 'conflict':
+        panel.append(('62%', 244, 640, 36))
+    pixels = np.zeros((900, 1100, 3), np.uint8)
+    for x, y in ((311, 640), (687, 640), (687, 719)):
+        # Current glyphs, distinct whitespace, then the parenthesized value.
+        # Some cases use identical geometry OCR text but lack physical evidence.
+        if evidence == 'unknown' and y == 719:
+            continue
+        for left, right in ((2, 12), (14, 24), (26, 39), (45, 50), (52, 64), (66, 80), (82, 94)):
+            pixels[y+3:y+17, x+left:x+right] = 240
     context = ToolContext(backends={'region_ocr_layout': lambda *_a, **_kw: [
         (text, Rectangle(left=x, top=y, width=w, height=20)) for text, x, y, w in panel]})
     stats, resists = 'poe2.character.stats', 'poe2.character.resistances'
-    areas = vision_calibration.calibrate_named(context, np.zeros((900, 1100, 3), np.uint8),
-                                              {stats, resists}, 'ru')
-    assert 220 < areas[stats].top <= 345
-    assert areas[stats].top + areas[stats].height < 573
-    assert areas[stats].left + areas[stats].width >= 759
-    assert areas[resists].top <= 573
-    assert areas[resists].left + areas[resists].width >= 785
+    areas = vision_calibration.calibrate_named(context, pixels, {stats, resists}, 'ru')
+    stats_area, resistances = areas[stats].area, areas[resists]
+    assert 220 < stats_area.top <= 345
+    assert stats_area.top + stats_area.height < 573
+    assert stats_area.left + stats_area.width >= 759
+    assert resistances.area.top <= 573
+    assert resistances.area.left + resistances.area.width >= 785
+    expected = {
+        'fire': Rectangle(left=311, top=640, width=42, height=20),
+        'cold': Rectangle(left=687, top=640, width=42, height=20),
+        'lightning': Rectangle(left=311, top=719, width=41, height=20),
+        'chaos': Rectangle(left=687, top=719, width=42, height=20),
+    }
+    if evidence == 'unknown':
+        del expected['chaos']
+    elif evidence == 'conflict':
+        del expected['fire']
+    assert resistances.cells == expected
 
 
 def test_native_skills_recovers_levelled_rows_from_local_ocr_without_inventing_weapon_sets(monkeypatch):
@@ -223,7 +278,8 @@ def test_native_skills_recovers_levelled_rows_from_local_ocr_without_inventing_w
 
     def layout(crop, _):
         if crop.shape == pixels.shape:
-            return [_label('Умения', 397, 85, 92), _label('Сила', 240, 163, 64)]
+            return [_label('Умения', 397, 85, 92), _label('Сила', 240, 163, 64),
+                    _label('Наборы оружия', 454, 130, 125)]
         # The second reading is the local, heading-relative crop. Only the
         # names backed by level labels make a repeating card column.
         return [_label(text, x-179, y-73, w) for text, x, y, w in (
@@ -236,7 +292,8 @@ def test_native_skills_recovers_levelled_rows_from_local_ocr_without_inventing_w
     monkeypatch.setattr(vision_calibration, '_native_layout', layout)
     names = {'poe2.skills.list', 'poe2.skills.weapon_sets'}
     boxes = vision_calibration.calibrate_named(ToolContext(), pixels, names, 'ru')
-    assert boxes == {'poe2.skills.list': Rectangle(left=216, top=285, width=339, height=400)}
+    assert boxes == {'poe2.skills.list': vision_calibration.NamedRegion(
+        Rectangle(left=216, top=285, width=339, height=400))}
 
 
 @pytest.mark.parametrize('panel', ['character', 'passives'])
