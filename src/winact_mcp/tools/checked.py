@@ -19,6 +19,7 @@ from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.effect import EffectSpace, EffectWatch
 from winact_mcp.core.frame_images import comparison_sheet, crop_sheet, delta_regions, overview, validate_named_regions
 from winact_mcp.core.frame_target import FrameTarget, same_pixels
+from winact_mcp.core.multi_window_capture import WindowTargets, capture_window_targets
 from winact_mcp.core.region_capture import NamedRegion, capture_regions
 from winact_mcp.core.scan import (
     ScanPoint, clear_hover, hover_layout, layout_digest, revalidate_hover, revalidate_series, scan_point, validate_scan,
@@ -292,12 +293,21 @@ class _Checked:
             pixels = current.pixels if change.status.startswith("ambiguous_") else None
         return pixels, current, data
 
-    def observe_regions(self, hwnd: StrictInt, regions: list[NamedRegion]) -> ImageToolResultEnvelope:
+    def observe_regions(self, hwnd: StrictInt | None = None, regions: list[NamedRegion] | None = None,
+                        targets: WindowTargets | None = None) -> ImageToolResultEnvelope:
         with self.lease.operation():
             try:
                 if not all(self.context.check_policy(name, {}) for name in ("observe_regions", "observe", "screenshot")):
                     raise FrameRefusal("policy_denied")
-                data, sheet = capture_regions(self.target, hwnd, regions)
+                if targets is None:
+                    if hwnd is None or regions is None:
+                        raise FrameRefusal("hwnd_and_regions_required")
+                    data, sheet = capture_regions(self.target, hwnd, regions)
+                else:
+                    if hwnd is not None or regions is not None:
+                        raise FrameRefusal("conflicting_capture_targets")
+                    self.scans.require_idle()
+                    data, sheet = capture_window_targets(self.context.backends, targets)
                 return _image("observe_regions", data, sheet)
             except Exception as exc:
                 code = str(exc) if isinstance(exc, FrameRefusal) else "observation_unavailable"

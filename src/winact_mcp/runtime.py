@@ -625,6 +625,7 @@ def build_tool_context(
             })
         else:
             backends["windows"] = window_backend
+            backends["window_capture_native"] = cfg.native
             active_window = getattr(window_backend, "active_window", None)
             hit_test = getattr(window_backend, "hit_test", None)
             if callable(active_window):

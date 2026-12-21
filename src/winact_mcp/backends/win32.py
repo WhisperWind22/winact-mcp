@@ -6,11 +6,13 @@ import importlib
 import ntpath
 import subprocess
 from threading import Lock
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from functools import cached_property
 from typing import Any, cast
 
 from winact_mcp.core.action_engine import ActionDeliveryError, ActionTargetMismatchError
+from winact_mcp.extensions.native.sidecar import NativeSidecarFrame
 
 from .base import (
     AvailabilityState,
@@ -840,6 +842,84 @@ class PyWin32WindowBackend:
             except Exception:
                 pass
         return hit
+
+    @cached_property
+    def _set_capture_thread_dpi(self) -> Callable[[int], int | None]:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        set_context = getattr(ctypes, "WinDLL")("user32").SetThreadDpiAwarenessContext
+        set_context.argtypes = [wt.HANDLE]
+        set_context.restype = wt.HANDLE
+        return cast(Callable[[int], int | None], set_context)
+
+    @contextmanager
+    def physical_capture_coordinates(self) -> Iterator[None]:
+        """Use per-monitor physical coordinates, even under a system-aware host."""
+        try:
+            set_context = self._set_capture_thread_dpi
+            previous = set_context(-4)  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        except (AttributeError, OSError):
+            raise RuntimeError("window_dpi_unavailable") from None
+        if not previous:
+            raise RuntimeError("window_dpi_unavailable")
+        try:
+            yield
+        finally:
+            if not set_context(previous):
+                raise RuntimeError("window_dpi_unavailable")
+
+    def capture_window_pixels(self, hwnd: int, native: Mapping[str, Any]) -> NativeSidecarFrame:
+        from .window_sidecar import capture_wgc
+
+        return capture_wgc(hwnd, native)
+
+    @cached_property
+    def _capture_window_queries(self) -> tuple[Any, Any]:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        load = getattr(ctypes, "WinDLL")
+        dwm = load("dwmapi").DwmGetWindowAttribute
+        dwm.argtypes = [wt.HWND, wt.DWORD, wt.LPVOID, wt.DWORD]
+        dwm.restype = wt.LONG
+        region = load("user32").GetWindowRgnBox
+        region.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+        region.restype = ctypes.c_int
+        return dwm, region
+
+    def visible_capture_window(self, hwnd: int) -> dict[str, Any]:
+        """Read physical bounds and visibility for an exact top-level HWND, without focus."""
+        import ctypes
+        from ctypes import wintypes as wt
+
+        gui = self._gui
+        if not gui.IsWindow(hwnd) or gui.GetWindowLong(hwnd, -16) & 0x40000000:  # GWL_STYLE / WS_CHILD
+            return {}
+        thread, pid = self._process.GetWindowThreadProcessId(hwnd)
+        if not thread or not pid:
+            return {}
+        row = {"process_id": pid, "thread_id": thread, "minimized": bool(gui.IsIconic(hwnd)),
+               "visible": bool(gui.IsWindowVisible(hwnd))}
+        if row["minimized"] or not row["visible"]:
+            return row
+        dwm, region = self._capture_window_queries
+        cloaked, visible = wt.DWORD(), wt.RECT()
+        if dwm(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) != 0:  # DWMWA_CLOAKED
+            raise RuntimeError("window_visibility_unavailable")
+        if cloaked.value:
+            row["visible"] = False
+            return row
+        # Layered, transparent, or redirection-less windows can expose pixels
+        # from below. Explicit window regions may also have holes.
+        if gui.GetWindowLong(hwnd, -20) & (0x80000 | 0x20 | 0x200000) or region(hwnd, ctypes.byref(visible)):
+            return {**row, "unsupported_surface": True}
+        if dwm(hwnd, 9, ctypes.byref(visible), ctypes.sizeof(visible)) != 0:  # DWMWA_EXTENDED_FRAME_BOUNDS
+            raise RuntimeError("window_bounds_unavailable")
+        return {
+            **row, "bounds": tuple(gui.GetWindowRect(hwnd)),
+            "visible_bounds": (visible.left, visible.top, visible.right, visible.bottom),
+        }
 
     def regions_unoccluded(self, hwnd: int, regions: tuple[CaptureRegion, ...]) -> bool:
         """Bound visible top-level occlusion in the same pixel space as GetWindowRect."""

@@ -333,12 +333,7 @@ impl Capturer {
             let size: SizeInt32 = item.Size().map_err(|e| e.to_string())?;
             // Harden: a minimized / zero-size window yields a 0x0 item. Creating a
             // frame pool with that size fails/panics, so reject it cleanly here.
-            if size.Width <= 0 || size.Height <= 0 {
-                return Err(format!(
-                    "capture target has zero size ({}x{}); window minimized or not capturable",
-                    size.Width, size.Height
-                ));
-            }
+            check_capture_item_size(key, size)?;
             elog(&format!("capturer item {}x{}", size.Width, size.Height));
 
             let pool =
@@ -347,6 +342,11 @@ impl Capturer {
             let session = pool
                 .CreateCaptureSession(&item)
                 .map_err(|e| e.to_string())?;
+            if matches!(key, TargetKey::Window(_)) {
+                session
+                    .SetIsCursorCaptureEnabled(false)
+                    .map_err(|e| e.to_string())?;
+            }
 
             let latest: FrameSlot = Arc::new((Mutex::new(None), Condvar::new()));
             let latest_cb = latest.clone();
@@ -395,17 +395,29 @@ impl Capturer {
     }
 }
 
-fn do_capture(cap: &Capturer, shm: &Shm) -> Result<CaptureMeta, String> {
-    // Harden: re-check the live item size every call. A minimized window collapses
-    // to 0x0 (clean error), and a resized window needs the frame pool recreated so
-    // the next frame matches the new dimensions.
-    let size = cap.item.Size().map_err(|e| e.to_string())?;
+fn check_capture_item_size(key: TargetKey, size: SizeInt32) -> Result<(), String> {
     if size.Width <= 0 || size.Height <= 0 {
         return Err(format!(
             "capture target has zero size ({}x{}); window minimized or not capturable",
             size.Width, size.Height
         ));
     }
+    if matches!(key, TargetKey::Window(_))
+        && (i64::from(size.Width) * i64::from(size.Height) > (SLOT_BYTES / 4) as i64
+            || size.Width > 16_384
+            || size.Height > 16_384)
+    {
+        return Err("window capture size exceeds frame limits".to_string());
+    }
+    Ok(())
+}
+
+fn do_capture(cap: &Capturer, shm: &Shm) -> Result<CaptureMeta, String> {
+    // Harden: re-check the live item size every call. A minimized window collapses
+    // to 0x0 (clean error), and a resized window needs the frame pool recreated so
+    // the next frame matches the new dimensions.
+    let size = cap.item.Size().map_err(|e| e.to_string())?;
+    check_capture_item_size(cap.key, size)?;
     if (size.Width, size.Height) != cap.last_size.get() {
         cap.pool
             .Recreate(&cap.d3d_winrt, PIXEL_FORMAT, 2, size)
@@ -418,6 +430,14 @@ fn do_capture(cap: &Capturer, shm: &Shm) -> Result<CaptureMeta, String> {
     }
 
     let frame = cap.take_frame()?;
+    if matches!(cap.key, TargetKey::Window(_)) {
+        // The texture dimensions alone reflect the pool size, not necessarily
+        // the content when the HWND briefly resized during capture.
+        let content = frame.ContentSize().map_err(|e| e.to_string())?;
+        if content.Width != size.Width || content.Height != size.Height {
+            return Err("window capture content size changed".to_string());
+        }
+    }
     let surface = frame.Surface().map_err(|e| e.to_string())?;
     let access: IDirect3DDxgiInterfaceAccess = surface.cast().map_err(|e| e.to_string())?;
     let tex: ID3D11Texture2D = unsafe { access.GetInterface().map_err(|e| e.to_string())? };

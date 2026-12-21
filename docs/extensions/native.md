@@ -20,7 +20,30 @@ startup_timeout = 2.0
 
 ## Operator path rules
 
-The sidecar uses only an operator-supplied absolute executable path. The path must be non-UNC and resolve to an existing canonical file before probe or startup. The runtime does not search the current directory or `PATH`. There is no machine-specific default.
+For the optional `native` extension, the sidecar uses only an operator-supplied
+absolute executable path. The path must be non-UNC and resolve to an existing
+canonical file before probe or startup. The runtime does not search the current
+directory or `PATH`. There is no machine-specific default.
+
+## Multi-window `observe_regions`
+
+The [`targets` mode](../usage.md#checked-operations) uses the helper for
+HWND-bound Windows Graphics Capture only. It does not enable the `native`
+extension or change the default screenshot backend.
+
+- A [signed desktop installation](../windows-desktop-deployment.md#build-and-install)
+  opted in at build time with `-IncludeNativeCapture` uses only its own
+  `winact-native.exe` beside `WinAct.exe` in the protected, versioned Program Files
+  directory. It needs no `[native]` change and does not fall back to a path in
+  `[native]` if that bundled helper is missing or untrusted.
+- Outside that installation, including portable use, configure
+  `[native] enabled = true` and an explicit absolute, non-UNC `executable`
+  path to an existing helper. An adjacent executable alone is not accepted;
+  no current-directory or `PATH` lookup is performed.
+
+If no eligible helper is available, the target reports
+`window_sidecar_unavailable`. There is no desktop screenshot fallback. The
+single-foreground-window `hwnd`/`regions` mode does not require this helper.
 
 ## Runtime constraints
 

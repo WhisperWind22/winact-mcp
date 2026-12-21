@@ -9274,21 +9274,117 @@
               ],
               "title": "NamedRegion",
               "type": "object"
+            },
+            "WindowCaptureTarget": {
+              "additionalProperties": false,
+              "properties": {
+                "hwnd": {
+                  "description": "Exact top-level window handle from window_list; never activated.",
+                  "exclusiveMaximum": 18446744073709551616,
+                  "exclusiveMinimum": 0,
+                  "title": "Hwnd",
+                  "type": "integer"
+                },
+                "pid": {
+                  "description": "Expected process_id from window_list; no fallback on mismatch.",
+                  "exclusiveMaximum": 4294967296,
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                },
+                "regions": {
+                  "description": "Named physical-pixel crops relative to this window. Each crop must be fully visible on one monitor.",
+                  "items": {
+                    "$ref": "#/$defs/WindowCrop"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "title": "Regions",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "hwnd",
+                "pid",
+                "regions"
+              ],
+              "title": "WindowCaptureTarget",
+              "type": "object"
+            },
+            "WindowCrop": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "description": "Crop height in physical pixels.",
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "id": {
+                  "description": "Region name, unique within this window.",
+                  "pattern": "^[a-zA-Z0-9_-]{1,48}$",
+                  "title": "Id",
+                  "type": "string"
+                },
+                "left": {
+                  "description": "Horizontal offset from the window rectangle in physical pixels.",
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "description": "Vertical offset from the window rectangle in physical pixels.",
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "description": "Crop width in physical pixels.",
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height",
+                "id"
+              ],
+              "title": "WindowCrop",
+              "type": "object"
             }
           },
           "properties": {
             "hwnd": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
               "description": "Exact foreground window handle. No activation or input is attempted.",
-              "title": "Hwnd",
-              "type": "integer"
+              "title": "Hwnd"
             },
             "regions": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/NamedRegion"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
               "description": "One to 16 rectangles with unique id, left, top, width and height in original window-relative pixels.",
-              "items": {
-                "$ref": "#/$defs/NamedRegion"
-              },
-              "title": "Regions",
-              "type": "array"
+              "title": "Regions"
             },
             "response_mode": {
               "default": "compact",
@@ -9299,12 +9395,27 @@
                 "full"
               ],
               "type": "string"
+            },
+            "targets": {
+              "anyOf": [
+                {
+                  "description": "Opt in to read-only crops of 2–4 distinct visible windows. Omit hwnd and regions at the top level. At most 16 crops in total; the vertical sheet is limited to 2,000,000 pixels and 16,384 per side. Samples are sequential, not simultaneous; inspect each target status and crop timestamps. No activation, lease token, or input-authorizing frame is used.",
+                  "items": {
+                    "$ref": "#/$defs/WindowCaptureTarget"
+                  },
+                  "maxItems": 4,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Opt in to read-only crops of 2–4 distinct visible windows. Omit hwnd and regions at the top level. At most 16 crops in total; the vertical sheet is limited to 2,000,000 pixels and 16,384 per side. Samples are sequential, not simultaneous; inspect each target status and crop timestamps. No activation, lease token, or input-authorizing frame is used.",
+              "title": "Targets"
             }
           },
-          "required": [
-            "hwnd",
-            "regions"
-          ],
           "title": "observe_regionsArguments",
           "type": "object"
         },
@@ -41187,13 +41298,19 @@
           "additionalProperties": false,
           "properties": {
             "hwnd": {
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "regions": {
               "items": {
                 "type": "object"
               },
-              "type": "array"
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "response_mode": {
               "default": "compact",
@@ -41202,12 +41319,19 @@
                 "compact",
                 "full"
               ]
+            },
+            "targets": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 4,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
             }
           },
-          "required": [
-            "hwnd",
-            "regions"
-          ],
           "type": "object"
         },
         "name": "observe_regions",
