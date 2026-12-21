@@ -228,7 +228,7 @@ def test_passive_points_isolates_current_right_edge_baseline_even_when_layout_mi
         assert np.array_equal(crop[:, :, 0], crop[:, :, 2])
 
 
-@pytest.mark.parametrize('evidence', ['complete', 'unknown', 'conflict'])
+@pytest.mark.parametrize('evidence', ['complete', 'dim_cap', 'unknown', 'conflict'])
 def test_character_calibrates_vitals_and_resistance_values_in_separate_columns(evidence):
     panel = [
         ('Герой', 398, 80, 80), ('Сила 50', 77, 220, 70), ('Здоровье', 90, 345, 80),
@@ -248,7 +248,7 @@ def test_character_calibrates_vitals_and_resistance_values_in_separate_columns(e
         if evidence == 'unknown' and y == 719:
             continue
         for left, right in ((2, 12), (14, 24), (26, 39), (45, 50), (52, 64), (66, 80), (82, 94)):
-            pixels[y+3:y+17, x+left:x+right] = 240
+            pixels[y+3:y+17, x+left:x+right] = 105 if evidence == 'dim_cap' and left >= 45 else 240
     context = ToolContext(backends={'region_ocr_layout': lambda *_a, **_kw: [
         (text, Rectangle(left=x, top=y, width=w, height=20)) for text, x, y, w in panel]})
     stats, resists = 'poe2.character.stats', 'poe2.character.resistances'
@@ -260,10 +260,10 @@ def test_character_calibrates_vitals_and_resistance_values_in_separate_columns(e
     assert resistances.area.top <= 573
     assert resistances.area.left + resistances.area.width >= 785
     expected = {
-        'fire': Rectangle(left=311, top=640, width=42, height=20),
-        'cold': Rectangle(left=687, top=640, width=42, height=20),
+        'fire': Rectangle(left=306, top=636, width=47, height=28),
+        'cold': Rectangle(left=682, top=636, width=47, height=28),
         'lightning': Rectangle(left=311, top=719, width=41, height=20),
-        'chaos': Rectangle(left=687, top=719, width=42, height=20),
+        'chaos': Rectangle(left=682, top=715, width=47, height=28),
     }
     if evidence == 'unknown':
         del expected['chaos']

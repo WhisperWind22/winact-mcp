@@ -189,6 +189,40 @@ def _aligned_slots(layout: SkillsLayout, viewport: Rectangle, pitch: int, origin
     return slots
 
 
+def _resampled_displacement(before: Any, after: Any, names: list[Rectangle], viewport: Rectangle) -> int | None:
+    """Corroborate a one-pixel rasterization residual in multiple independent rows."""
+    votes: Counter[int] = Counter()
+    spans = []
+    bottom = viewport.top + viewport.height
+    for box in names:
+        if min(box.width, box.height) < 8:
+            continue
+        template = box.crop(before).astype(np.int16)
+        plane = template.max(axis=2)
+        # Use a bright, locally distinct stroke to bound candidate offsets,
+        # then check every channel of the complete crop against each candidate.
+        gradient = np.abs(np.diff(plane, axis=1))
+        y, x = np.unravel_index(int(gradient.argmax()), gradient.shape)
+        if gradient[y, x] < 64:
+            continue
+        x += int(plane[y, x+1] > plane[y, x])
+        low, high = viewport.top - box.top, bottom - box.top - box.height
+        spans.append((low, high))
+        column = after[viewport.top + y:bottom - box.height + y + 1, box.left + x]
+        for offset in np.flatnonzero((np.abs(column - template[y, x]) <= 36).all(axis=1)):
+            top = viewport.top + int(offset)
+            sample = after[top:top+box.height, box.left:box.left+box.width]
+            delta = np.subtract(template, sample)
+            np.abs(delta, out=delta)
+            # A changed shape is not scrolling. Retain all original
+            # pixels; no masked glyphs, cropped disagreement or majority.
+            if delta.max() <= 36 and delta.max(axis=2).mean() <= 4:
+                votes[low + int(offset)] += 1
+    matches = [dy for dy, count in votes.items()
+               if count >= 2 and count == sum(low <= dy <= high for low, high in spans)]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _displacement(before: Any, after: Any, names: list[Rectangle], viewport: Rectangle, direction: str) -> int | None:
     """Register the scrolling crops, not their OCR names or a presumed wheel distance."""
     bottom = viewport.top + viewport.height
@@ -217,10 +251,10 @@ def _displacement(before: Any, after: Any, names: list[Rectangle], viewport: Rec
             if same_pixels(template, after[top:top + height, left:right]):
                 votes[low + int(offset)] += 1
     candidates = [dy for dy, count in votes.items() if count == sum(low <= dy <= high for low, high in bounds)]
-    if len(candidates) != 1:
+    if len(candidates) > 1:
         return None
-    dy = candidates[0]
-    return dy if (dy < 0 if direction == "down" else dy > 0) else None
+    dy = candidates[0] if candidates else _resampled_displacement(before, after, names, viewport)
+    return dy if dy is not None and (dy < 0 if direction == "down" else dy > 0) else None
 
 
 _Rows = dict[int, dict[str, Any] | None]

@@ -270,10 +270,34 @@ def _first_resistance_glyphs(pixels: Any, box: Rectangle) -> Rectangle | None:
         # recognizable percent glyph can disambiguate the first value.
         crop = box.crop(pixels)
         stable = [(end, start) for end, start in stable if percent_boundary(crop[:, :end]) is not None]
+        if len(stable) != 1:
+            return None
+    if not stable:
+        # PoE 2 renders the current percent in bright ink, and the
+        # parenthesized cap in dim ink that the ordinary thresholds omit.
+        # Require the same split at two low thresholds and a separate
+        # dim glyph group. This still does not supply a numeric value.
+        bright = np.flatnonzero((plane > low + .60 * (high-low)).any(axis=0))
+        if bright.size and .8*h <= bright[-1] - bright[0] + 1 <= 3.25*h:
+            end = int(bright[-1]) + 1
+            for level in (.28, .36):
+                columns = np.flatnonzero((plane[:, end:] > low + level * (high-low)).any(axis=0))
+                if (columns.size < 5 or columns[0] < max(2, h/7)
+                        or columns[-1] - columns[0] + 1 < h):
+                    break
+                candidate = (end, end + int(columns[0]))
+                if stable and abs(stable[0][1] - candidate[1]) > 2:
+                    break
+                stable.append(candidate)
+            if len(stable) != 2:
+                return None
+            stable = stable[:1]
     if len(stable) != 1:
         return None
     end, start = stable[0]
-    return Rectangle(left=box.left, top=box.top, width=(end+start)//2, height=h)
+    left, top = max(0, box.left - h//4), max(0, box.top - h//5)
+    height = min(pixels.shape[0], box.top+box.height+h//5) - top
+    return Rectangle(left=left, top=top, width=box.left+(end+start)//2-left, height=height)
 
 
 def _resistance_crops(lines: _Layout, pixels: Any, area: Rectangle) -> dict[str, Rectangle]:

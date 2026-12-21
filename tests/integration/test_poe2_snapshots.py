@@ -163,6 +163,28 @@ def test_skills_one_request_covers_nine_instances_and_reports_inactive_skill(mon
     run(desktop, scenario, "poe2")
 
 
+@pytest.mark.parametrize(('changed', 'expected'), [(False, -11), (True, None)])
+def test_scroll_matches_resampled_rows_but_rejects_a_different_glyph(changed, expected):
+    from winact_mcp.extensions.poe2_snapshots import _displacement
+    from winact_mcp.state.frames import Rectangle
+
+    view = Rectangle(**rect(0, 4, 48, 74))
+    boxes = [Rectangle(**rect(3, y, 34, 10)) for y in (9, 26, 43, 60)]
+    before = np.full((82, 48, 3), 20, dtype=np.uint8)
+    for i, box in enumerate(boxes):
+        y = box.top
+        before[y + 3:y + 8, 9+3*i:12+3*i] = 195
+        before[y + 2:y + 5, 16+i:24+i] = 148
+    after = np.full_like(before, 20)
+    after[:-11] = before[11:]
+    # Rerender the same strokes at a fractional pixel, without an exact
+    # copied patch. The first row is clipped by the scrolling viewport.
+    after[1:] = (.9 * after[1:] + .1 * after[:-1]).astype(np.uint8)
+    if changed:
+        after[43-11+3:43-11+8, 15:18] = 20
+    assert _displacement(before, after, boxes, view, "down") == expected
+
+
 class PixelScrollSkillsDesktop(GestureDesktop):
     tool_profile = "poe2"
     offsets = (0, 3, 9, 14, 18)
