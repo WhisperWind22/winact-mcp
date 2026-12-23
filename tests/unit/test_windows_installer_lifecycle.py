@@ -5,6 +5,7 @@ import base64
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -58,6 +59,43 @@ if(-not $failed){throw 'unsafe name accepted'}
         capture_output=True, text=True, timeout=15, check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("subsystem,error", [(2, ""), (3, "requires a windowless"), (None, "Invalid PE header")])
+def test_installer_rejects_console_and_malformed_scheduled_launchers(tmp_path, subsystem, error):
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if not powershell:
+        pytest.skip("PowerShell unavailable")
+    installer = Path(__file__).resolve().parents[2] / "scripts/install_windows_desktop.ps1"
+    image = tmp_path / "WinAct.exe"
+    # Only header bytes are read; no executable is created or run.
+    header = bytearray(256 if subsystem is not None else 64)
+    struct.pack_into("<H", header, 0, 0x5A4D)
+    struct.pack_into("<I", header, 60, 64)
+    if subsystem is not None:
+        struct.pack_into("<I", header, 64, 0x4550)
+        struct.pack_into("<H", header, 84, 160)
+        struct.pack_into("<H", header, 88, 0x20B)
+        struct.pack_into("<H", header, 156, subsystem)
+    image.write_bytes(header)
+    source = r"""
+$ErrorActionPreference='Stop'
+$tokens=$null;$errors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile('INSTALLER',[ref]$tokens,[ref]$errors)
+if($errors.Count){throw 'installer parse failed'}
+$function=$ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-WindowlessExecutable'},$false)
+Invoke-Expression $function.Extent.Text
+Assert-WindowlessExecutable 'IMAGE'
+""".replace("INSTALLER", str(installer).replace("'", "''")).replace("IMAGE", str(image).replace("'", "''"))
+    encoded = base64.b64encode(source.encode("utf-16le")).decode("ascii")
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+    if error:
+        assert result.returncode != 0 and error in result.stderr, result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell lifecycle regression")

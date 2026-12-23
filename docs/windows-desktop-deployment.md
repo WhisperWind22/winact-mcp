@@ -39,9 +39,13 @@ From an elevated administrative PowerShell session, with reviewed source and an
 external private TOML configuration:
 
 ```powershell
-& scripts/build_windows_desktop.ps1 -SourceRoot <CHECKOUT> -Python <BUILD_PYTHON> -OutputRoot <BUILD_OUTPUT> -SourceCommit <FULL_COMMIT>
+& scripts/build_windows_desktop.ps1 -SourceRoot <CHECKOUT> -Python <BUILD_PYTHON> -OutputRoot <BUILD_OUTPUT> -SourceCommit <FULL_COMMIT> -Windowless
 & scripts/install_windows_desktop.ps1 -DistRoot <BUILD_OUTPUT>/dist/WinAct -ConfigPath <PRIVATE_TOML> -ProductVersion 0.1.1 -SourceCommit <FULL_COMMIT> -SourceSha256 <PACKAGE_SOURCE_SHA256> -SigningThumbprint <EXISTING_CERTIFICATE_THUMBPRINT> -EnableWow
 ```
+
+The installer requires a `-Windowless` build so scheduled startup cannot take
+focus by creating a console. Keep the default console build for portable stdio
+clients and CLI output.
 
 Use `-ToolProfile poe2`, `wow`, `desktop` or `diagnostics` for a
 [compact profile](usage.md#compact-profiles), or `observe` for observation
@@ -88,8 +92,10 @@ supported UAC consent on the actual installed executable.
 The installer leaves the new watchdog disabled until acceptance. Run the
 protected `windows_desktop_watchdog.ps1 -HealthOnly` first; it supports stateless
 HTTP initialization and checks repository build identity. Then enable
-`CodexMcpServerWatchdog`. Its restart path rechecks the signed bundle/task and
-refuses foreign port owners.
+`CodexMcpServerWatchdog`. It starts a stopped, verified task only when both
+server ports are free. It does not terminate a running server on a busy or
+failed probe; inspect its logs and verify that no lease or input is active
+before manually restarting an unresponsive server.
 
 To restore the exact previous task/config/manifest snapshot:
 

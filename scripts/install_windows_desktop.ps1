@@ -26,6 +26,25 @@ $manifestPath = Join-Path $stateRoot 'install-manifest.json'
 $configRoot = Join-Path $stateRoot 'config'
 $taskNames = @('CodexMcpServer', 'CodexMcpUacBroker', 'CodexMcpServerWatchdog')
 
+function Assert-WindowlessExecutable([string]$Path) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        $stream = $reader.BaseStream
+        if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) { throw 'Expected a Windows executable' }
+        $stream.Position = 60
+        $pe = $reader.ReadUInt32()
+        if ($pe -lt 64 -or $pe + 94 -gt $stream.Length) { throw 'Invalid PE header' }
+        $stream.Position = $pe
+        if ($reader.ReadUInt32() -ne 0x4550) { throw 'Invalid PE signature' }
+        $stream.Position = $pe + 20
+        if ($reader.ReadUInt16() -lt 70) { throw 'Invalid PE optional header' }
+        $stream.Position = $pe + 24
+        if ($reader.ReadUInt16() -notin 0x10B,0x20B) { throw 'Invalid PE optional header' }
+        $stream.Position = $pe + 92
+        if ($reader.ReadUInt16() -ne 2) { throw 'Scheduled WinAct requires a windowless (-Windowless) build' }
+    } finally { $reader.Dispose() }
+}
+
 function Get-DesktopExtensionArguments([string[]]$Names, [string]$BuildStamp) {
     # Existing switches also work with bundles predating the extension catalog.
     $requested = @()
@@ -212,6 +231,7 @@ Assert-NoLinks $ConfigPath
 $sourceExe = Join-Path $DistRoot 'WinAct.exe'
 $extensionArguments = Get-DesktopExtensionArguments $Extensions (Join-Path $DistRoot '_internal\winact_mcp\data\deployment-build.json')
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf) -or -not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw 'Executable or private config missing' }
+Assert-WindowlessExecutable $sourceExe
 $cert = Get-Item "Cert:\LocalMachine\My\$SigningThumbprint" -ErrorAction Stop
 if (-not $cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date)) { throw 'Existing signing certificate unavailable or expired' }
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1

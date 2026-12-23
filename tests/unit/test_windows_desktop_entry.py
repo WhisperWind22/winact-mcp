@@ -99,5 +99,22 @@ def test_frozen_installed_server_preserves_protected_logging(
     assert Path(handlers[0].baseFilename) == protected_logs / "server.log"
 
 
+def test_frozen_windowless_http_supplies_streams_for_uvicorn(frozen_entry, monkeypatch):
+    from uvicorn.logging import DefaultFormatter
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    try:
+        handlers = frozen_entry("--serve-dual")
+        DefaultFormatter()
+        assert handlers[0].stream is sys.stderr
+        assert sys.stdout.write("uvicorn log") == 11
+    finally:
+        if sys.stdout is not None:
+            sys.stdout.close()
+        if sys.stderr is not None:
+            sys.stderr.close()
+
+
 def test_frozen_broker_skips_logging_setup_before_cli_validation(frozen_entry):
     assert frozen_entry("--uac-dispatch", "--serve") == []

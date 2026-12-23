@@ -18,9 +18,10 @@ a = Analysis([str(root / 'packaging/windows_desktop_entry.py')],
     hiddenimports=hidden, hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=['tkinter', 'matplotlib', 'pandas', 'pytest'], noarchive=False, optimize=0)
 pyz = PYZ(a.pure)
+console = os.environ.get('WINACT_WINDOWLESS') != 'true'
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='WinAct',
     debug=False, bootloader_ignore_signals=False, strip=False, upx=False,
-    console=True, hide_console='hide-early', disable_windowed_traceback=False,
+    console=console, hide_console='hide-early' if console else None, disable_windowed_traceback=not console,
     argv_emulation=False, target_arch=None, codesign_identity=None, entitlements_file=None)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False,
     upx_exclude=[], name='WinAct')

@@ -58,6 +58,12 @@ def _server_log_handler(*, transport: str | None, dual: bool, config: str | None
 
 
 def main() -> int:
+    # PyInstaller's Windows GUI bootloader leaves the console streams unset.
+    # Uvicorn inspects them even when the installed server logs to a file.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
     from winact_mcp.cli import build_parser, main as cli_main
 
     arguments = sys.argv[1:]
