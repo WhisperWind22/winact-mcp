@@ -178,10 +178,17 @@ function Stop-VerifiedServer($Manifest) {
             Stop-ScheduledTask -TaskName CodexMcpServer
         }
         foreach ($owned in $ownedProcesses) {
-            if ($owned.WaitForExit(1000)) { continue }
+            # The task can report stopped before its process handle is signalled.
+            # Give Windows time to finish teardown before forcing a termination.
+            $stopWait = if ($task) { 10000 } else { 1000 }
+            if ($owned.WaitForExit($stopWait)) { continue }
             $script:serverStopIssued = $true
             try { $owned.Kill() }
-            catch { if (-not $owned.WaitForExit(0)) { throw } }
+            catch {
+                # Kill can be denied while an already-terminating process exits.
+                if ($owned.WaitForExit(2000)) { continue }
+                throw
+            }
             if (-not $owned.WaitForExit(2000)) { throw 'Verified server did not exit' }
         }
     } finally {

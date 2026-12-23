@@ -99,7 +99,9 @@ Assert-WindowlessExecutable 'IMAGE'
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell lifecycle regression")
-@pytest.mark.parametrize("mode", ["exited", "fallback", "fallback_no_task", "foreign", "stop_throws"])
+@pytest.mark.parametrize("mode", [
+    "exited", "terminating", "fallback", "fallback_no_task", "late_exit", "kill_denied", "foreign", "stop_throws",
+])
 def test_installer_stop_uses_verified_pinned_process_and_marks_partial_stop(mode):
     installer = Path(__file__).resolve().parents[2] / "scripts/install_windows_desktop.ps1"
     source = r"""
@@ -113,11 +115,18 @@ $script:fake=[pscustomobject]@{Exited=$false;MainModule=[pscustomobject]@{FileNa
 if($script:mode -eq 'foreign'){$script:fake.MainModule.FileName='C:\foreign.exe'}
 $script:fake|Add-Member ScriptProperty Handle {$script:handles++;return 123}
 $script:fake|Add-Member ScriptProperty HasExited {return $this.Exited}
-$script:fake|Add-Member ScriptMethod WaitForExit {param($timeout);return $this.Exited}
+$script:fake|Add-Member ScriptMethod WaitForExit {
+    param($timeout)
+    if($script:mode -eq 'terminating' -and $script:stopped -eq 1 -and $timeout -ge 5000){$this.Exited=$true}
+    if($script:mode -eq 'late_exit' -and $script:killed -eq 1 -and $timeout -gt 0){$this.Exited=$true}
+    return $this.Exited
+}
 $script:fake|Add-Member ScriptMethod Dispose {$script:disposed++}
 $script:fake|Add-Member ScriptMethod Kill {
     if(-not [object]::ReferenceEquals($this,$script:fake)){throw 'must kill the pinned object'}
-    $script:killed++;$this.Exited=$true
+    $script:killed++
+    if($script:mode -in @('terminating','late_exit','kill_denied')){throw 'Access is denied'}
+    $this.Exited=$true
 }
 function Get-VerifiedListeners($Manifest){return 41}
 function Get-ScheduledTask {param($TaskName);if($script:mode -eq 'fallback_no_task'){return $null};return [pscustomobject]@{Actions=@([pscustomobject]@{Execute=$expected})}}
@@ -147,11 +156,13 @@ if($script:mode -eq 'foreign'){
     if(-not $failed -or $script:stopped -ne 0 -or $script:killed -ne 0 -or $script:serverStopIssued){throw 'foreign process was not refused before effect'}
 } elseif($script:mode -eq 'stop_throws'){
     if(-not $failed -or $script:stopped -ne 1 -or -not $script:serverStopIssued){throw 'partial stop was not marked for rollback'}
+} elseif($script:mode -eq 'kill_denied'){
+    if(-not $failed -or $script:stopped -ne 1 -or $script:killed -ne 1 -or -not $script:serverStopIssued){throw 'unconfirmed kill did not fail closed'}
 } else {
     $expectedStops=if($script:mode -eq 'fallback_no_task'){0}else{1}
     if($failed -or $script:stopped -ne $expectedStops -or -not $script:serverStopIssued){throw 'verified stop failed'}
-    if($script:mode -eq 'exited' -and $script:killed -ne 0){throw 'exited process was killed'}
-    if($script:mode -in @('fallback','fallback_no_task') -and $script:killed -ne 1){throw 'running process was not stopped through its handle'}
+    if($script:mode -in @('exited','terminating') -and $script:killed -ne 0){throw 'exiting process was killed'}
+    if($script:mode -in @('fallback','fallback_no_task','late_exit') -and $script:killed -ne 1){throw 'running process was not stopped through its handle'}
 }
 if($script:handles -ne 1 -or $script:disposed -ne 1){throw 'process handle lifecycle mismatch'}
 Write-Output 'lifecycle regression passed'
