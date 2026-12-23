@@ -70,13 +70,18 @@ _ENUM_FIELDS = {
     }),
     "action_stage": frozenset({"preflight", "input", "verification", "cleanup", "completed"}),
     "delivery_stage": frozenset({"input", "mouse", "key", "wheel", "unicode", "drag", "cleanup_release", "script_key_down", "script_mouse_down"}),
+    "transfer_stage": frozenset({"source_preflight", "source_description", "source_recheck", "pickup",
+                                 "held_probe", "placement", "slot_verification", "destination_description"}),
+    "guard_reason": frozenset({"active_tab_changed", "control_changed", "item_patch_changed", "grid_changed",
+                               "tooltip_overlap", "tooltip_changed", "insufficient_witnesses", "hover_highlight",
+                               "minor_pixel_drift"}),
     "verification_kind": frozenset({"changed", "unchanged", "color", "template_present", "template_absent", "window_state", "disabled", "launch"}),
     "verification_stage": frozenset({"post_wait", "after_capture", "diff"}),
     "verification_error": frozenset({"unknown_kind", "verification_unavailable", "verification_input_unavailable", "window_state_unavailable", "unknown_window_operation", "invalid_window_target", "window_target_mismatch"}),
     "cleanup_status": frozenset({"ok", "partial", "not_attempted", "unavailable", "incomplete"}),
 }
 _BOOLEAN_FIELDS = frozenset({
-    "delivery_attempted", "delivery_completed", "verification_matched",
+    "delivery_attempted", "delivery_completed", "verification_matched", "input_sent",
     "target_mismatch", "target_prevented", "target_force_bypassed",
 })
 _CLEANUP_COUNT_FIELDS = frozenset({
@@ -167,6 +172,9 @@ def _result_semantics(tool: str, result: ToolOutcome) -> dict[str, Any]:
         "target_prevented": decision.get("prevented"),
         "target_force_bypassed": decision.get("force_bypassed"),
     }
+    if tool == "move_verified" and error == "guard_changed":
+        summary.update(transfer_stage=data.get("transfer_stage"), guard_reason=data.get("suspected_reason"),
+                       input_sent=data.get("input_sent"))
     verification_error = summary["verification_error"]
     if isinstance(verification_error, str) and verification_error.startswith("unknown_kind:"):
         summary["verification_error"] = "unknown_kind"

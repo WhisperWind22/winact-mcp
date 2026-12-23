@@ -38,7 +38,8 @@ class SlotEvidence:
 
 
 def _relay_guard(op: CheckedAction, reader: CheckedAction) -> None:
-    for key in ("guard_index", "changed_pixels", "total_pixels", "changed_ratio", "suspected_reason", "recoverable"):
+    for key in ("guard_index", "changed_pixels", "total_pixels", "changed_ratio", "suspected_reason",
+                "recoverable", "guard_evidence", "tooltip_evidence"):
         if key in reader.data:
             op.data[key] = reader.data[key]
 
@@ -71,6 +72,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
     controls = tracker.controls
     regions = (source, dest, empty, probe, *controls)
     if frame.pending is None:
+        op.data["transfer_stage"] = "pickup"
         tracker.begin(source.center)
         hover.execute(source.center, regions, hover=True, pixel_match=_delivery_match(op, regions, controls))
         op.data["pointer_moved"] = True
@@ -177,10 +179,12 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
 
     # A departing tooltip can obscure the probe and reference on the
     # pre-move frame. Only park here; both must be proved after parking.
+    op.data["transfer_stage"] = "held_probe"
     picked = approach(probe, (guard,))
     if not all(_matches(box.crop(picked), box.crop(frame.pixels)) for box in controls):
         op.data.update(guard_diagnostics(controls, frame.pixels, picked))
         raise FrameRefusal("guard_changed")
+    op.data["transfer_stage"] = "placement"
     approach(dest, regions, probe.crop(picked))
     place = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
     try:
@@ -275,11 +279,14 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
                 raise FrameRefusal("invalid_continuation")
             fingerprint = frame.pending.fingerprint
         else:
+            op.data["transfer_stage"] = "source_preflight"
             op.target.validate(frame, regions, points, frame.cursor, {},
                                pixel_match=_delivery_match(op, regions, (guard,)))
+            op.data["transfer_stage"] = "source_description"
             fingerprint = sha256(_description(op, source, guard).encode()).hexdigest()
             # Revalidate the disjoint empty footprints after parking, before
             # the source hover can obscure them with another tooltip.
+            op.data["transfer_stage"] = "source_recheck"
             op.target.validate(op.frame, cells, points, op.frame.cursor, {},
                                pixel_match=_delivery_match(op, cells, (guard,), exact=True))
         if expected_fingerprint is not None and fingerprint != expected_fingerprint:
@@ -335,6 +342,8 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
     expected = slots.expected(pickup=pickup, probe=cursor_probe is not None)
 
     def verify_slots() -> None:
+        if poe:
+            op.data["transfer_stage"] = "slot_verification"
         final = op
         try:
             if cursor_probe is None:
@@ -392,6 +401,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
         assert cursor_probe is not None and sampled_pixels is not None
         op.data["last_confirmed_step"] = "slots_verified"
         op.frame = replace(frame, pixels=sampled_pixels, cursor=frame.screen(cursor_probe.center))
+        op.data["transfer_stage"] = "destination_description"
         if sha256(_description(op, destination, guard).encode()).hexdigest() != fingerprint:
             raise FrameRefusal("destination_description_mismatch")
         op.data.update(destination_confirmed=True, last_confirmed_step="destination_confirmed")
@@ -401,6 +411,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
 
     position = cursor_probe.center if cursor_probe else endpoint or start
     op.data.update(effect_verified=True, cursor_position=list(position))
+    op.data.pop("transfer_stage", None)
     if cursor_probe is not None:
         op.data.update(cursor_verified=True, cursor_state=op.data["observed"]["cursor"])
     if pickup:

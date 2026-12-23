@@ -546,13 +546,23 @@ Never repeat a move automatically. In PoE 2, `empty_reference` can be a
 single empty cell; each tile must match. A red placement highlight vetoes
 the placement click, even when the held sprite matches.
 
+If a PoE 2 move reports `guard_changed`, read `transfer_stage`,
+`suspected_reason` and `input_sent` separately. A refusal during source
+description or recheck can occur after the pointer moved or the clipboard
+changed, even when no pickup click was sent. Verify the slots on a new
+observation if there is no continuation; do not retry the old frame or
+switch to `drag` as a fallback. Choose a stationary guard on the intended
+panel that does not overlap any footprint, tooltip or hover highlight.
+
 If a PoE pickup stops with `continuation_id`, **do not observe again first**.
 Call `cursor_state` with that ID as `frame_id` and the same active lease token.
 This takes a fresh capture without moving or clicking. Unknown evidence is
 null, not false. Dimensions require a measurable original grid. On an
-ordinary observation supply `source` and `empty_reference` instead. If the
-item is held and the intended destination is still safe, pass the continuation
-as `frame_id` with `mode="recover"`, unchanged rectangles and the same token
+ordinary observation supply `source` and `empty_reference` instead. To
+verify an empty cursor with no pending pickup, park it in a known empty slot
+separate from `empty_reference`; a cursor over the item is not proof.
+If the item is held and the intended destination is still safe, pass the
+continuation as `frame_id` with `mode="recover"`, unchanged rectangles and the same token
 within 30 seconds. This only attempts placement after rechecking the sprite
 and original controls. A new observation invalidates the continuation.
 

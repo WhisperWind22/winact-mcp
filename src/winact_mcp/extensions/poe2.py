@@ -193,7 +193,8 @@ def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
         if cut_gem and label in _GEM_LEVELS:
             if gem_level is not None or multiline:
                 raise ItemFormatError()
-            gem_level = _number(value)
+            # The cap marker belongs to the gem level, not to requirements.
+            gem_level = _number(value if label == "level" else value.removesuffix(" (макс.)"))
             properties.append(line)
         elif label in {"item level", "уровень предмета"}:
             if item_level is not None:

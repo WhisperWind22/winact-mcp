@@ -36,11 +36,13 @@ SUPPORT = """Класс предмета: Камни поддержки
 UNSUPPORTED = "Future clipboard dialect\nUnrecognized fields"
 TRUNCATED = SKILL.partition("Требуется: Боевой посох")[0] + "Требуется: Боевой"
 TRUNCATED_COST = SKILL.partition("Расход ресурсов:")[0] + "Расход ресурсов:"
+MAX_LEVEL = SKILL.replace("Уровень: 8", "Уровень: 20 (макс.)").replace("Уровень 26", "Уровень 90 (unmet)")
 
 
 @pytest.mark.parametrize("text, item_class, name, gem_level, required_level", [
     (SKILL, "Камни умений", "Учебная волна", 8, 26),
     (SUPPORT, "Камни поддержки", "Учебная поддержка", 1, 9),
+    (MAX_LEVEL, "Камни умений", "Учебная волна", 20, 90),
 ])
 def test_cut_gem_class_and_levels_are_independent_of_newlines(text, item_class, name, gem_level, required_level):
     item = parse_item(text)
@@ -62,6 +64,10 @@ def test_cut_gem_class_and_levels_are_independent_of_newlines(text, item_class, 
     SKILL.partition("Гнезда:")[0] + "Гнезда",
     SKILL.replace("Уровень: 8", "Уровень:"),
     SKILL.replace("Уровень: 8", "Уровень: 8\nУровень: 9"),
+    SKILL.replace("Уровень: 8", "Уровень: 20 (макс."),
+    SKILL.replace("Уровень: 8", "Уровень: 20 (unmet)"),
+    SKILL.replace("Уровень: 8", "Уровень: 20 (макс.)\nУровень: 19"),
+    SKILL.replace("Уровень: 8", "Уровень: 0 (макс.)"),
     SKILL.replace("Требуется: Боевой посох", "Требуется: Уровень 42"),
 ])
 def test_cut_gem_rejects_truncated_and_conflicting_fields(text):
@@ -74,7 +80,7 @@ def test_scan_compact_and_full_share_outcomes_and_resume_only_transient_reads():
     desktop = Desktop()
     desktop.response = "normal"
     hotkey = desktop.hotkey
-    copies = {6: SKILL, 7: SKILL, 8: UNSUPPORTED, 9: UNSUPPORTED, 10: TRUNCATED_COST, 12: SUPPORT}
+    copies = {6: MAX_LEVEL, 7: MAX_LEVEL, 8: UNSUPPORTED, 9: UNSUPPORTED, 10: TRUNCATED_COST, 12: SUPPORT}
     retry = False
     visited = []
 
@@ -122,7 +128,8 @@ def test_scan_compact_and_full_share_outcomes_and_resume_only_transient_reads():
         first, duplicate, unknown, identical, broken, stale = details[1]
         assert first["fingerprint"] == duplicate["fingerprint"]
         assert first["text_ref"] != duplicate["text_ref"]
-        assert first["item"]["gem_level"] == 8 and first["item"]["required_level"] == 26
+        assert first["item"]["gem_level"] == 20 and first["item"]["required_level"] == 90
+        assert "Уровень: 20 (макс.)" in first["item"]["properties"]
         for row in (unknown, identical):
             assert row["fresh"] and not row["usable"] and row["raw_text"] == UNSUPPORTED
             assert "text_ref" not in row

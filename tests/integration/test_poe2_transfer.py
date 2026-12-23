@@ -5,7 +5,7 @@ from hashlib import sha256
 import numpy as np
 import pytest
 
-from tests.integration.test_checked_tools import ITEM, MOVE, _PROBE, _TransferDesktop, rect, run
+from tests.integration.test_checked_tools import GUARD, ITEM, MOVE, _PROBE, _TransferDesktop, rect, run
 
 
 _SOURCE = (-34, 10)
@@ -120,6 +120,29 @@ def test_poe2_transfer_refuses_unverified_source_or_destination_before_press(fai
             assert not desktop.copies
         if failure == "wrong_fingerprint":
             assert result["error"] == "source_description_mismatch"
+        if failure == "occupied_during_read":
+            assert result["error"] == "guard_changed"
+            assert result["data"]["transfer_stage"] == "source_recheck"
+            assert result["data"]["suspected_reason"] == "item_patch_changed"
+            assert result["data"]["cursor_state"] == "unknown"
+
+    run(desktop, scenario, "poe2")
+
+
+def test_poe2_transfer_refuses_changed_explicit_guard_before_hover_or_copy():
+    desktop = _ItemDesktop(None)
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        cursor = desktop.cursor
+        desktop.pixels[GUARD["top"], GUARD["left"]] = 255
+        result, _ = await call("move_verified", frame_id=key, mode="poe2", cursor_probe=_PROBE, **MOVE)
+        assert result["error"] == "guard_changed"
+        assert result["data"]["transfer_stage"] == "source_preflight"
+        assert result["data"]["suspected_reason"] == "control_changed"
+        assert result["data"]["input_sent"] is False
+        assert result["data"]["cursor_state"] == "unknown"
+        assert desktop.cursor == cursor and not desktop.copies and not desktop.events
 
     run(desktop, scenario, "poe2")
 

@@ -26,6 +26,24 @@ def _records(path: Path) -> list[dict]:
     return [json.loads(line) for line in (path / "winact-mcp.jsonl").read_text().splitlines()]
 
 
+@pytest.mark.parametrize("stage, reason, sent, expected", [
+    ("source_recheck", "item_patch_changed", False,
+     {"transfer_stage": "source_recheck", "guard_reason": "item_patch_changed", "input_sent": False}),
+    ("placement", "control_changed", True,
+     {"transfer_stage": "placement", "guard_reason": "control_changed", "input_sent": True}),
+    ("private-stage", "private-reason", 0, {}),
+])
+def test_move_guard_audit_preserves_only_allowlisted_evidence(tmp_path, stage, reason, sent, expected):
+    result = ToolResultEnvelope(tool="move_verified", status="error", error="guard_changed", text="private", data={
+        "transfer_stage": stage, "suspected_reason": reason, "input_sent": sent, "source": ["private"],
+    })
+    ActionEventLog(tmp_path).wrap("move_verified", lambda: result)()
+    record, = _records(tmp_path)
+    assert record["error_code"] == "guard_changed"
+    assert {key: record[key] for key in ("transfer_stage", "guard_reason", "input_sent") if key in record} == expected
+    assert "private" not in json.dumps(record)
+
+
 def test_checked_guard_refusal_is_diagnosable_without_item_or_clipboard_text(tmp_path):
     result = ToolResultEnvelope(
         tool="inspect_many", status="error", error="guard_changed", text="private",
