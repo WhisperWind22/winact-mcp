@@ -106,7 +106,7 @@ class Snapshot:
     previous_id: str | None
     expires: float
     grid: Rectangle
-    frame_captured_at: float
+    frame_order: int
     copies: dict[str, CopyEvidence] = field(default_factory=dict)
     carried: dict[str, CopyEvidence] = field(default_factory=dict)
     owner: bytes | None = None
@@ -205,7 +205,7 @@ def _snapshot(frame_id: str, frame: Frame, grid: Rectangle, size: int, rows: int
         if view is not None:
             grid_pixels = view.copy()
     return Snapshot(secrets.token_hex(16), frame_id, binding, tab_guard, entries, free, unknown, probes,
-                    previous_id, now + (_TTL if owner is None else _TRANSFER_TTL), grid, frame.captured_at, owner=owner,
+                    previous_id, now + (_TTL if owner is None else _TRANSFER_TTL), grid, frame.observation_order, owner=owner,
                     observed_at=now, grid_pixels=grid_pixels,
                     grid_digest=_digest(grid_pixels) if grid_pixels is not None else "", empty_pixels=empty_pixels,
                     summary=summary)
@@ -449,7 +449,7 @@ class InventoryDiff:
         if before is not None:
             if before.owner != owner or before.summary != summary:
                 raise FrameRefusal("inventory_context_changed")
-            if frame_id == before.frame_id or frame.captured_at <= before.frame_captured_at:
+            if frame_id == before.frame_id or frame.observation_order <= before.frame_order:
                 raise FrameRefusal("inventory_evidence_not_linked")
         current = _snapshot(frame_id, frame, region, size, rows, empty_reference, outline_rgb, tab_guard, previous_id,
                             owner, before.empty_pixels if before is not None else None, summary=summary)

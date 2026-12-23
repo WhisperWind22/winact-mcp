@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import replace
 import time
 from typing import Any, cast
 
@@ -228,8 +227,8 @@ class FrameTarget:
         if self.cursor() != cursor:
             raise FrameRefusal("cursor_moved")
         captured_at = time.monotonic()
-        return replace(frame, region=scope, pixels=pixels, cursor=cursor, guards=(),
-                       expires=captured_at + ttl_seconds, captured_at=captured_at)
+        return Frame(frame.window, scope, pixels, cursor, captured_at + ttl_seconds,
+                     pending=frame.pending, captured_at=captured_at, foreground_generation=frame.foreground_generation)
 
     def check_state(self, frame: Frame, *, pixel_guards: bool = True) -> None:
         if not frame.guards:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import count
 import secrets
 from threading import Timer
 import time
@@ -17,6 +18,7 @@ FRAME_TTL = 30
 _MAX_FRAMES = 4
 _MAX_FRAME_REASONS = 32
 _MAX_FRAME_BYTES = 128 * 1024 * 1024
+_OBSERVATION_ORDER = count()
 Point = tuple[int, int]
 
 
@@ -75,6 +77,8 @@ class Frame:
     guards: tuple[Rectangle, ...] = ()
     captured_at: float = field(default_factory=time.monotonic, repr=False)
     foreground_generation: int | None = None
+    # Separate order from the lease clock: distinct captures can share a tick.
+    observation_order: int = field(default_factory=_OBSERVATION_ORDER.__next__, repr=False)
 
     def screen(self, point: Point) -> Point:
         x, y = point

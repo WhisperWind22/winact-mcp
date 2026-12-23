@@ -241,6 +241,8 @@ def test_broken_large_outline_cannot_make_empty_looking_center_disappear(summary
 def test_inventory_delta_rejects_same_and_older_frames(summary, reused):
     state = InventoryDiff()
     a, b = grid({(0, 0): 44}), grid({(0, 0): 50})
+    # Distinct acquisitions on Windows can share the same monotonic tick.
+    b = replace(b, captured_at=a.captured_at)
     first = snapshot(state, "a", a, summary=summary)
     second = snapshot(state, "b", b, first["snapshot_id"], summary=summary)
     key, desktop = ("b", b) if reused == "same" else ("a", a)
