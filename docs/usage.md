@@ -559,8 +559,15 @@ Call `cursor_state` with that ID as `frame_id` and the same active lease token.
 This takes a fresh capture without moving or clicking. Unknown evidence is
 null, not false. Dimensions require a measurable original grid. On an
 ordinary observation supply `source` and `empty_reference` instead. To
-verify an empty cursor with no pending pickup, park it in a known empty slot
-separate from `empty_reference`; a cursor over the item is not proof.
+verify an empty cursor with no pending pickup, center it over a known empty
+block matching the source footprint, separate from `empty_reference`.
+Use the original pixel grid: being over an empty-looking cell is not enough.
+For `holding_item: null`, read `uncertainty_reason`. For example,
+`probe_empty_reference_mismatch` means the block did not match the reference
+in either view; `probe_changed_since_observation` means it matched in the
+initial observation but not now. Neither identifies a highlight or proves an
+item is held. `empty_reference_changed` means the reference itself is no
+longer stable. Do not move an item while the cursor state is unknown.
 If the item is held and the intended destination is still safe, pass the
 continuation as `frame_id` with `mode="recover"`, unchanged rectangles and the same token
 within 30 seconds. This only attempts placement after rechecking the sprite

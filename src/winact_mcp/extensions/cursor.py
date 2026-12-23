@@ -40,19 +40,25 @@ def cursor_evidence(target: FrameTarget, frame: Frame, source: Rectangle | None,
                                 placement_valid=None, confidence=0.0, cursor_position=[x, y], input_sent=False)
     left, top = x - source.width // 2, y - source.height // 2
     if left < 0 or top < 0 or left + source.width > frame.region.width or top + source.height > frame.region.height:
-        return data
+        return {**data, "uncertainty_reason": "probe_outside_frame"}
     slot = source.model_copy(update={"left": left, "top": top})
-    if slot.overlaps(empty_reference) or not slot_match(empty_reference.crop(pixels), empty):
-        return data
+    if slot.overlaps(empty_reference):
+        return {**data, "uncertainty_reason": "probe_overlaps_empty_reference"}
+    if not slot_match(empty_reference.crop(pixels), empty):
+        return {**data, "uncertainty_reason": "empty_reference_changed"}
     if tiled_slot_match(slot.crop(pixels), empty):
         data.update(holding_item=False, confidence=1.0)
         return data
     # A stationary inventory icon under the pointer is not a carried item.
-    if slot.overlaps(source) or not tiled_slot_match(source.crop(pixels), empty):
-        return data
+    if slot.overlaps(source):
+        return {**data, "uncertainty_reason": "probe_overlaps_source"}
+    if not tiled_slot_match(source.crop(pixels), empty):
+        reason = ("probe_changed_since_observation" if tiled_slot_match(slot.crop(frame.pixels), empty)
+                  else "probe_empty_reference_mismatch")
+        return {**data, "uncertainty_reason": reason}
     scale, confidence, tint = held_evidence(pixels, slot, item)
     if not scale:
-        return data
+        return {**data, "uncertainty_reason": "held_item_unverified"}
     data.update(holding_item=True, placement_valid=tint, confidence=confidence, held_scale=scale)
     try:
         grid, count = calibrate(frame.pixels)
