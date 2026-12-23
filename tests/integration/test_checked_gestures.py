@@ -133,6 +133,40 @@ def test_chord_holds_then_releases_in_reverse_and_checks_explicit_keyboard_guard
     run(desktop, scenario)
 
 
+@pytest.mark.parametrize("tool,args,expected", [
+    ("keypress_checked", {"key": "p"}, [("key_down", "p"), ("key_up", "p")]),
+    ("drag_checked", {"start": {"x": 4, "y": 8}, "end": {"x": 28, "y": 8}, "duration_ms": 0},
+     [("down", (-36, 8)), ("up", (-12, 8))]),
+])
+@pytest.mark.parametrize("change,mode,error", [
+    ("pixel", "off", None), ("pixel", "strict", "guard_changed"),
+    ("cursor", "off", "cursor_moved"), ("focus", "off", "target_mismatch"),
+    ("lease", "off", "control_lease_required"),
+])
+def test_id_only_frame_guard_mode_preserves_nonpixel_checks(tool, args, expected, change, mode, error):
+    desktop = GestureDesktop()
+
+    async def scenario(observe, call):
+        frame, _ = await call("observe", hwnd=10, capture_mode="id_only")
+        if change == "pixel":
+            desktop.pixels[0, 0] = 99
+        elif change == "cursor":
+            desktop.cursor = (-38, 2)
+        elif change == "focus":
+            desktop.window["hwnd"] += 1
+        else:
+            assert desktop.lease.release(token=desktop.token)["released"]
+        result, _ = await call(tool, **desktop.args(frame["data"], mode), **args)
+        assert result["status"] == ("ok" if error is None else "error")
+        assert result.get("error") == error
+        assert result["data"]["input_sent"] is (error is None)
+        assert desktop.events == ([] if error else expected)
+        if mode == "off":
+            assert desktop.captures == 1
+
+    run(desktop, scenario)
+
+
 @pytest.mark.parametrize("response", ["focus_loss", "expired"])
 def test_hold_interruption_releases_key_and_modifier_without_waiting_for_full_duration(response):
     desktop = GestureDesktop(response)

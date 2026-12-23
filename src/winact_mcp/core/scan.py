@@ -309,21 +309,24 @@ def read_confirmed(op: CheckedAction, point: Point, guard: Rectangle) -> str:
     return str(row["text"])
 
 
-def park_cursor(op: CheckedAction, guard: Rectangle) -> None:
-    # The guard is itself a validated target. No key or click is sent while
-    # the next item's patch is occluded. Never adopt the overlay as baseline.
-    op.execute(guard.center, (guard,), hover=True, pixel_match=_delivery_match(op, (guard,), (guard,), exact=True))
+def park_cursor(op: CheckedAction, guard: Rectangle, mode: GuardMode) -> None:
+    # The parking point still requires target, cursor and lease checks in off
+    # mode, but its pixels need not match the original frame.
+    if mode == "off":
+        op.execute(guard.center, (), hover=True)
+    else:
+        op.execute(guard.center, (guard,), hover=True, pixel_match=_delivery_match(op, (guard,), (guard,), exact=True))
     op.frame = replace(op.frame, cursor=op.frame.screen(guard.center))
     inputs.sleep(op.context, 0.12)
 
 
-def clear_hover(op: CheckedAction, scan: Scan, guard: Rectangle) -> None:
+def clear_hover(op: CheckedAction, scan: Scan, guard: Rectangle, mode: GuardMode) -> None:
     """Do not let a previous card's fade be attributed to the next point."""
     if scan.last_hover is None:
         return
     bounds, previous, original = scan.last_hover
     # Park away from both points, then require the old panel's pixels to clear.
-    park_cursor(op, guard)
+    park_cursor(op, guard, mode)
     for _ in range(8):
         frame = op.frame
         op.target.check(frame, frame.cursor)
@@ -392,7 +395,7 @@ def _hover_reading(op: CheckedAction, point: Point, bounds: Rectangle, crop: Any
 
 def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
            delay: int, mode: GuardMode) -> tuple[Rectangle, Any] | None:
-    clear_hover(op, scan, guard)
+    clear_hover(op, scan, guard, mode)
     frame = op.frame
     baseline = frame.pixels
     if scan.rows:
@@ -401,7 +404,7 @@ def _hover(op: CheckedAction, scan: Scan, p: ScanPoint, guard: Rectangle,
         if mode == "strict" and (not same_pixels(patch.crop(baseline), patch.crop(frame.pixels))
                                  or not same_pixels(guard.crop(baseline), guard.crop(frame.pixels))):
             if frame.cursor != frame.screen(guard.center):
-                park_cursor(op, guard)
+                park_cursor(op, guard, mode)
                 frame = op.frame
                 baseline = op.target.capture(frame.region)
             # Already parked: wait without further input while a fading card

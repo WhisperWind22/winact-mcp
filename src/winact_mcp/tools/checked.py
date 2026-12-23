@@ -457,10 +457,11 @@ class _Checked:
                     require_tooltip_match: bool = True, limit: int = 20,
                     auto_lease: bool = False) -> ImageToolResultEnvelope:
         scan: Scan | None = None
+        op: CheckedAction | None = None
         activity: LeaseActivity | None = None
         error = None
         sheet = None
-        data: dict[str, Any] = {"input_sent": False,
+        data: dict[str, Any] = {"input_sent": False, "guard_mode": guard_mode,
                                 "last_confirmed_step": "none", "effect_verified": False}
         try:
             with self.lease.operation():
@@ -468,14 +469,13 @@ class _Checked:
                 self.scans.require_idle()
                 frame = self.frames.consume(frame_id, continuation=False)
                 self._authorize("screenshot", token)
-                self.target.check_state(frame)
+                op = CheckedAction(self.context, self.target, frame, token, timeout, data)
+                self.target.check_state(frame, pixel_guards=guard_mode != "off")
                 validate_scan(frame, points, guard, delay, columns,
                               limit=576 if tool == "inspect_many" else 20, start_index=start_index)
                 if not 0 <= timeout <= 5000:
                     raise FrameRefusal("invalid_timeout")
-                op = CheckedAction(self.context, self.target, frame, token, timeout, data)
                 active_guard: Rectangle | ScanGuard = guard
-                data["guard_mode"] = guard_mode
                 if retry_only and resume_id is None:
                     raise FrameRefusal("resume_required")
                 if tool == "inspect_many":
@@ -564,7 +564,7 @@ class _Checked:
                             active_guard.park()
                             revalidate_series(op, points, active_guard, allow_ownerless, layout)
                         else:
-                            clear_hover(op, scan, guard)
+                            clear_hover(op, scan, guard, guard_mode)
                             revalidate_hover(op, points, guard, guard_mode, layout)
                         op.frame = replace(op.frame, expires=time.monotonic() + FRAME_TTL)
                     transfer_target = transfer_targets.get(point.id)
@@ -585,13 +585,15 @@ class _Checked:
             raise
         except FrameRefusal as exc:
             error = str(exc)
+            if op is not None:
+                op.record_target_change(exc, op.delivery_stage())
         except ControlLeaseExpiredError:
             error = "control_lease_expired"
         except Exception:
             error = "operation_unavailable"
         finally:
             with self.lease.operation():
-                if error == "stale_frame":
+                if error == "stale_frame" and "frame_invalid_reason" not in data:
                     data["frame_invalid_reason"] = self.frames.invalid_reason(frame_id)
                 if error in _TARGET_FAILURES:
                     self.frames.discard(reason=error)
@@ -815,7 +817,7 @@ class _Checked:
                     self._authorize("observe", token)
                     self._authorize("screenshot", token)
                     scope, crops = self._result_scope(frame, return_regions, paired=compare_regions)
-                self.target.check_state(frame)
+                self.target.check_state(frame, pixel_guards=data.get("guard_mode") != "off")
                 before_failure = self._pair_before(frame, scope, crops) if compare_regions else None
                 action(op)
                 if expected_transition is not None:

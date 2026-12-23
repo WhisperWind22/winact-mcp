@@ -230,12 +230,12 @@ class FrameTarget:
         return replace(frame, region=scope, pixels=pixels, cursor=cursor, guards=(),
                        expires=time.monotonic() + ttl_seconds)
 
-    def check_state(self, frame: Frame) -> None:
+    def check_state(self, frame: Frame, *, pixel_guards: bool = True) -> None:
         if not frame.guards:
             if frame.foreground_generation is not None:
                 self.check(frame)
             return
-        self.validate(frame, frame.guards, (), frame.cursor, {})
+        self.validate(frame, frame.guards if pixel_guards else (), (), frame.cursor, {})
 
     def validate(self, frame: Frame, regions: tuple[Rectangle, ...], points: tuple[Point, ...],
                  cursor: Point, references: Mapping[Rectangle, Rectangle], *,

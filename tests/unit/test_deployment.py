@@ -124,6 +124,11 @@ def test_dual_queue_remains_responsive_during_native_capture(monkeypatch):
                     assert claim.structuredContent["data"]["status"] == "busy"
                     denied = await b.call_tool("tap", {"key": "x"})
                     assert denied.structuredContent["error"] == "desktop_busy"
+                    # The watchdog's HTTP probe reaches the protocol, but its
+                    # runtime identity call needs the outstanding desktop slot.
+                    assert "server_info" in {tool.name for tool in (await a.list_tools()).tools}
+                    health = await a.call_tool("server_info", {})
+                    assert health.structuredContent["error"] == "desktop_busy"
                     cancelled = await b.call_tool("control_lease_acquire", {"cancel_token": ticket})
                     assert cancelled.structuredContent["data"]["status"] == "cancelled"
                     assert not capture.done()

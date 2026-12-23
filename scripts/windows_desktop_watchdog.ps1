@@ -63,6 +63,7 @@ function Test-McpProtocolHealth {
             params = @{ name = "server_info"; arguments = @{} }
         }
         $serverInfoJson = ConvertFrom-McpResponse -Content $serverInfo.Content
+        if ($serverInfoJson.result.structuredContent.error -eq "desktop_busy") { throw "desktop_busy" }
         $text = [string](@($serverInfoJson.result.content | Where-Object { $_.type -eq "text" })[0].text)
         $info = $serverInfoJson.result.structuredContent.data
         if (-not $info -and $text) { $info = $text | ConvertFrom-Json }
@@ -179,26 +180,34 @@ if ((Test-SignedRuntimeIdentity) -and (Test-McpProtocolHealth)) {
     exit 0
 }
 
-Write-WatchdogLog "unhealthy ($script:LastMcpError); restarting $TaskName"
+Write-WatchdogLog "unhealthy ($script:LastMcpError)"
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if (-not $task) {
-    Write-WatchdogLog "restart failed; task missing"
+    Write-WatchdogLog "start refused: task missing"
+    exit 1
+}
+# Busy desktop dispatch and transport timeouts do not prove the runtime died
+# or that its in-memory lease and input recovery are idle. Never stop it here.
+if ($task.State -ne 'Ready') {
+    Write-WatchdogLog "start deferred: server task is $($task.State)"
     exit 1
 }
 if (-not (Test-SignedRuntimeIdentity -TaskOnly)) {
-    Write-WatchdogLog "restart refused ($script:LastMcpError)"
+    Write-WatchdogLog "start refused ($script:LastMcpError)"
     exit 1
 }
-$manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
-foreach ($listener in @(Get-NetTCPConnection -LocalPort 8766,8767 -State Listen -ErrorAction SilentlyContinue)) {
-    $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
-    if ($owner.ExecutablePath -ne $manifest.installed_exe) {
-        Write-WatchdogLog "restart refused: foreign port owner"
-        exit 1
-    }
+try {
+    $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop |
+        Where-Object { $_.LocalPort -in 8766,8767 })
+} catch {
+    Write-WatchdogLog "start deferred: listener status unavailable"
+    exit 1
 }
-Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-Start-Sleep -Seconds 1
+if ($listeners.Count -ne 0) {
+    Write-WatchdogLog "start deferred: a server port is already listening"
+    exit 1
+}
+Write-WatchdogLog "starting stopped task $TaskName"
 Start-ScheduledTask -TaskName $TaskName
 
 foreach ($attempt in 1..5) {

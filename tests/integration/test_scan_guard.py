@@ -253,6 +253,27 @@ def test_off_and_fresh_only_still_stop_on_context_loss(change, error):
     run(desktop, scenario, "poe2")
 
 
+@pytest.mark.parametrize("tool,args", [
+    ("inspect_item", {"x": 6, "y": 10, "require_tooltip_match": False}),
+    ("inspect_many", {"points": [{"id": "a", "x": 6, "y": 10}], "require_tooltip_match": False}),
+    ("hover_scan", {"points": [{"id": "a", "x": 6, "y": 10}], "delay_ms": 0}),
+])
+def test_scan_off_skips_id_only_pixel_guard(tool, args):
+    desktop = Desktop()
+    desktop.response = "normal"
+
+    async def scenario(observe, call):
+        frame, _ = await call("observe", hwnd=10, capture_mode="id_only")
+        desktop.pixels[0, 0] = 99
+        result, _ = await call(tool, frame_id=frame["data"]["frame_id"],
+                               guard_mode="off", timeout_ms=0, **args)
+        assert result["status"] == "ok", result
+        assert desktop.cursor == (-34, 10)
+        assert desktop.events == ([] if tool == "hover_scan" else [("ctrl", "c")])
+
+    run(desktop, scenario, "poe2")
+
+
 @pytest.mark.parametrize("owner", ["normal", "ownerless"])
 def test_explicit_fresh_copy_can_ignore_a_contradictory_requested_image(monkeypatch, owner):
     from winact_mcp.core import item_evidence

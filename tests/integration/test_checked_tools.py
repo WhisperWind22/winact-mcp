@@ -522,6 +522,44 @@ def test_hover_scan_checks_each_point_and_never_clicks(mode):
     run(desktop, scenario)
 
 
+@pytest.mark.parametrize("obstruction", [False, True])
+def test_hover_off_parking_ignores_guard_pixels_but_requires_window_point(obstruction):
+    desktop = Desktop()
+    desktop.response = "normal"
+    moves = []
+
+    def move(x, y, duration):
+        moves.append((x, y))
+        desktop.cursor = (x, y)
+        desktop.pixels[5:16, 14:26] = 0
+        if x == -34:
+            desktop.pixels[5:16, 14:26] = 255
+            desktop.pixels[6:15, 15:25] = 100
+            desktop.pixels[0, 0] = 99
+            if obstruction:
+                desktop.obstruction = (-38, 2)
+
+    desktop.move_to = move
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        result, _ = await call("hover_scan", frame_id=key, guard_mode="off", delay_ms=0, timeout_ms=100,
+                               points=[{"id": "a", "x": 6, "y": 10}, {"id": "b", "x": 9, "y": 10}])
+        data = result["data"]
+        assert data["results"][0]["image_status"] == "ok"
+        assert not desktop.events
+        if obstruction:
+            assert result["error"] == "target_mismatch"
+            assert data["target_transition"]["point_occluded"] is True
+            assert data["target_transition"]["focus_lost"] is False
+            assert data["processed"] == 1 and moves == [(-34, 10)]
+        else:
+            assert result["status"] == "ok", result
+            assert data["processed"] == 2 and moves == [(-34, 10), (-38, 2), (-31, 10)]
+
+    run(desktop, scenario)
+
+
 def test_timeout_preserves_last_crop_and_stops_batch_even_if_continue_requested():
     desktop = Desktop()
     desktop.response = "none"
