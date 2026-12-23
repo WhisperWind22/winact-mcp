@@ -12540,6 +12540,57 @@
         "description": "Observe a carried item against a continuation or observed source without input. Null means unknown. Never infer safe placement from occupancy or tint alone.",
         "inputSchema": {
           "$defs": {
+            "EmptyCursorCalibration": {
+              "additionalProperties": false,
+              "properties": {
+                "operator_confirmed_empty": {
+                  "description": "Human confirmed the cursor and the entire probe clearance were empty and unobscured in this view.",
+                  "title": "Operator Confirmed Empty",
+                  "type": "boolean"
+                },
+                "panel": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Stable panel containing the probe, surrounding clearance and panel guard."
+                },
+                "panel_guard": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Visible, distinctive heading or active tab outside the probe clearance."
+                },
+                "probe": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Exact rectangle of the visually empty, cursor-centred probe."
+                }
+              },
+              "required": [
+                "panel",
+                "probe",
+                "panel_guard",
+                "operator_confirmed_empty"
+              ],
+              "title": "EmptyCursorCalibration",
+              "type": "object"
+            },
+            "EmptyCursorCheck": {
+              "additionalProperties": false,
+              "properties": {
+                "calibration_id": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Calibration Id",
+                  "type": "string"
+                },
+                "operator_confirmed_pointer_only": {
+                  "description": "Human confirmed only pointer motion since calibration: no buttons, keys, scrolling or panel changes.",
+                  "title": "Operator Confirmed Pointer Only",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "calibration_id",
+                "operator_confirmed_pointer_only"
+              ],
+              "title": "EmptyCursorCheck",
+              "type": "object"
+            },
             "Rectangle": {
               "additionalProperties": false,
               "properties": {
@@ -12575,6 +12626,18 @@
             }
           },
           "properties": {
+            "calibrate_empty": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EmptyCursorCalibration"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional human-attested empty cursor and probe before hovering. Returns a one-shot calibration."
+            },
             "control_lease_token": {
               "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
               "title": "Control Lease Token",
@@ -12618,6 +12681,18 @@
               ],
               "default": null,
               "description": "Original item footprint on an observation. Omit on a continuation."
+            },
+            "verify_empty": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EmptyCursorCheck"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Check the same calibrated position on a fresh frame. Requires human confirmation of pointer-only motion."
             }
           },
           "required": [
@@ -43321,6 +43396,12 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "calibrate_empty": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "control_lease_token": {
               "type": "string"
             },
@@ -43342,6 +43423,12 @@
               ]
             },
             "source": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "verify_empty": {
               "type": [
                 "object",
                 "null"

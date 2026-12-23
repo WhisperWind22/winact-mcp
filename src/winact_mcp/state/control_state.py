@@ -366,6 +366,16 @@ class ControlLeaseManager:
         with self._lock:
             return self._lease["owner"] if self._lease is not None else None
 
+    def active_generation(self, token: str | None = None) -> str | None:
+        """Return the identity of an unexpired lease, optionally authenticating the token."""
+        with self._lock:
+            lease = self._lease
+            if self._closed or lease is None or not self._active(lease, self._clock()):
+                return None
+            if token is not None and not self._token_matches(lease, token):
+                return None
+            return str(lease["input_owner"])
+
     def operation_generation(self) -> str | None:
         """Read one lease identity without waiting behind the operation lock."""
         lease = self._lease

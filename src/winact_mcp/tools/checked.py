@@ -28,6 +28,7 @@ from winact_mcp.core.scan_guard import ScanGuard, clear_initial_card
 from winact_mcp.core.sequence import (
     Actions, Button, Direction, Duration, ExpectedTransition, Interval, Method, Position, Steps, Text, execute_sequence,
 )
+from winact_mcp.extensions.cursor_calibration import CursorCalibrations, EmptyCursorCalibration, EmptyCursorCheck
 from winact_mcp.schemas import ImagePayload, ImageToolResultEnvelope, ToolResultEnvelope, full_response
 from winact_mcp.state.control_state import ControlLeaseExpiredError, LeaseActivity
 from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, FrameStore, Rectangle
@@ -184,6 +185,7 @@ class _Checked:
         self.archive = ScanArchive(context.config)
         self.inventory = InventoryDiff()
         self.target = FrameTarget(context.backends, lambda region: _capture_frame(context, region=region.as_monitor()))
+        self.cursor_calibrations = CursorCalibrations(self.frames, self.target, self.lease)
 
     def observe(self, hwnd: StrictInt, region: Rectangle | None = None, ttl_seconds: Lifetime = FRAME_TTL,
                 image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
@@ -209,6 +211,7 @@ class _Checked:
                 if capture_mode != "delta" and (baseline_frame_id is not None or ignore_regions):
                     raise FrameRefusal("delta_options_require_delta")
                 actionable = capture_mode != "overview"
+                capture_lease = self.lease.active_generation() if actionable else None
                 frame = self.target.observe(hwnd, region, ttl_seconds=ttl_seconds, actionable=actionable)
                 pixels = frame.pixels
                 delta_data: dict[str, Any] = {}
@@ -234,7 +237,10 @@ class _Checked:
                         pixels = None
                         view = None
                         delta_data["same_as"] = previous[0]
-                key = self.frames.issue(frame, retain_image=True, actionable=actionable)
+                if capture_lease is not None and capture_lease != self.lease.active_generation():
+                    capture_lease = None
+                key = self.frames.issue(frame, retain_image=True, actionable=actionable,
+                                        capture_lease_generation=capture_lease)
                 data = {**_capture_metadata(frame), "image_ref": self.frames.image_ref(key), **delta_data}
                 if capture_mode == "overview":
                     # Evidence only, including when another HWND owns the lease.
@@ -1132,17 +1138,49 @@ class _Checked:
                          settle_ms=settle_ms, id_only=id_only, panel_guard=guard)
 
     def cursor_state(self, frame_id: str, control_lease_token: str, source: Rectangle | None = None,
-                     empty_reference: Rectangle | None = None) -> ToolResultEnvelope:
+                     empty_reference: Rectangle | None = None, calibrate_empty: EmptyCursorCalibration | None = None,
+                     verify_empty: EmptyCursorCheck | None = None) -> ToolResultEnvelope:
         from winact_mcp.extensions.cursor import cursor_evidence
 
         tool = "cursor_state"
         with self.lease.operation():
             try:
-                self._authorize(tool, control_lease_token)
+                baseline = None
+                generation = None
+                if verify_empty is not None:
+                    generation = self.lease.active_generation(control_lease_token)
+                    if generation is None:
+                        raise FrameRefusal("control_lease_required")
+                    # Spend the owner's attempt before policy, frame or argument checks can refuse it.
+                    baseline = self.cursor_calibrations.take(verify_empty.calibration_id, generation)
+                    if not self.context.check_policy(tool, {}):
+                        raise FrameRefusal("policy_denied")
+                else:
+                    self._authorize(tool, control_lease_token)
                 if not self.context.check_policy("screenshot", {}):
                     raise FrameRefusal("policy_denied")
-                frame = self.frames.inspect(frame_id, control_lease_token)
-                data = cursor_evidence(self.target, frame, source, empty_reference)
+                if calibrate_empty is None and verify_empty is None:
+                    frame = self.frames.inspect(frame_id, control_lease_token)
+                    data = cursor_evidence(self.target, frame, source, empty_reference)
+                else:
+                    if source is not None or empty_reference is not None or (calibrate_empty and verify_empty):
+                        raise FrameRefusal("invalid_cursor_calibration_arguments")
+                    self.scans.require_idle()
+                    if self.lease.recovery_pending():
+                        raise FrameRefusal("manual_recovery_required")
+                    if any(inputs.registry(self.context).snapshot()["counts"].values()):
+                        raise FrameRefusal("held_input")
+                    generation = generation or self.lease.active_generation(control_lease_token)
+                    if generation is None:
+                        raise FrameRefusal("control_lease_required")
+                    frame = self.frames.observation(frame_id, lease_generation=generation)
+                    if reason := self.lease.frame_error(frame.window.hwnd, frame.window.pid, frame.captured_at):
+                        raise FrameRefusal(reason)
+                    if calibrate_empty is not None:
+                        data = self.cursor_calibrations.register(frame_id, frame, generation, calibrate_empty)
+                    else:
+                        assert baseline is not None and verify_empty is not None
+                        data = self.cursor_calibrations.verify(frame, baseline, verify_empty)
                 self.lease.check_expiry()
                 return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
             except (FrameRefusal, ControlLeaseExpiredError) as exc:

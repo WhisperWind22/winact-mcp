@@ -263,6 +263,8 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "frame_id": "Unspent PoE pickup continuation or unused observation. Does not consume it.",
         "source": "Original item footprint on an observation. Omit on a continuation.",
         "empty_reference": "Independent empty cell or footprint on an observation. Omit on a continuation.",
+        "calibrate_empty": "Optional human-attested empty cursor and probe before hovering. Returns a one-shot calibration.",
+        "verify_empty": "Check the same calibrated position on a fresh frame. Requires human confirmation of pointer-only motion.",
     },
     "execute_inventory_plan": {
         "frame_id": "Current unused stash observation; cancel by this ID and the same lease.",

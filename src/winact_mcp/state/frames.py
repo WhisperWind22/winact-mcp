@@ -105,6 +105,7 @@ class _StoredFrame:
     image_ref: str | None
     spent: bool = False
     view: tuple[str, str, int] | None = None
+    capture_lease_generation: str | None = field(default=None, repr=False)
 
 
 class FrameStore:
@@ -139,7 +140,8 @@ class FrameStore:
         with self._lease.operation():
             self.discard(key, reason="expired")
 
-    def issue(self, frame: Frame, *, retain_image: bool = False, actionable: bool = True) -> str:
+    def issue(self, frame: Frame, *, retain_image: bool = False, actionable: bool = True,
+              capture_lease_generation: str | None = None) -> str:
         frame.check_age()
         # An RGB view can keep an entire RGBA or row-padded capture alive.
         backing = getattr(frame.pixels, "base", None)
@@ -175,7 +177,8 @@ class FrameStore:
         timer.daemon = True
         timer.start()
         image_ref = f"image:{secrets.token_hex(16)}" if retain_image and frame.pending is None else None
-        self._frames[key] = _StoredFrame(frame, size, timer, image_ref, spent=not actionable)
+        self._frames[key] = _StoredFrame(frame, size, timer, image_ref, spent=not actionable,
+                                         capture_lease_generation=capture_lease_generation)
         return key
 
     def _get(self, key: str) -> Frame:
@@ -220,10 +223,12 @@ class FrameStore:
     def mark_view(self, key: str, view: tuple[str, str, int]) -> None:
         self._frames[key].view = view
 
-    def observation(self, key: str) -> Frame:
+    def observation(self, key: str, *, lease_generation: str | None = None) -> Frame:
         frame = self._get(key)
         if frame.pending:
             raise FrameRefusal("stale_frame")
+        if lease_generation is not None and self._frames[key].capture_lease_generation != lease_generation:
+            raise FrameRefusal("cursor_calibration_frame_lease_mismatch")
         return frame
 
     def inspect(self, key: str, token: str) -> Frame:

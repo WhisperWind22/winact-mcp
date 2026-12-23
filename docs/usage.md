@@ -573,6 +573,37 @@ continuation as `frame_id` with `mode="recover"`, unchanged rectangles and the s
 within 30 seconds. This only attempts placement after rechecking the sprite
 and original controls. A new observation invalidates the continuation.
 
+For a **separate read-only cursor check**, an operator can calibrate the same
+position without using a sample from a different cell. Never use this with a
+pending pickup or to recover or retry a move.
+
+1. Under the same active lease, with the pointer **outside the panel**, take
+   an ordinary `observe`. A human must confirm that the cursor holds nothing
+   and that the probe and its surroundings are empty and unobscured. Do not
+   infer this from matching snapshots or fill in the confirmation automatically.
+2. Call `cursor_state` with that `frame_id`, the lease token and
+   `calibrate_empty: {panel, probe, panel_guard, operator_confirmed_empty: true}`.
+   Rectangles are in original frame pixels. `panel` must contain the full
+   stable visible panel with identifying `panel_guard` (active tab or distinct
+   fixed heading) and the empty area centred on `probe.center`, twice its
+   width and height. That clearance must not overlap the guard. The server
+   checks visibility and a second exact capture before issuing a calibration.
+3. Manually move only the pointer to the exact centre of `probe`. No buttons,
+   keys, scroll, window or panel switches between steps. Take another ordinary
+   `observe` with the same capture rectangle. Within the original frame's
+   lifetime and no more than 30 seconds, pass the new frame, same lease and
+   `verify_empty: {calibration_id, operator_confirmed_pointer_only: true}`.
+   Do not include `source` or `empty_reference` in either calibration call.
+4. `holding_item: false` with `evidence: "operator_confirmed_same_position"`
+   means the human-confirmed state and exact panel pixels remained consistent.
+   This is conditional on the human confirmations: pixels alone do not
+   establish an empty cursor. It returns no permission to transfer an item
+   or bypass the old source, destination, cursor or continuation checks.
+   Any error or `null` is a stop. Both frames must be captured under the
+   same uninterrupted lease; renewing that lease is fine. The lease owner's
+   first verification attempt spends the calibration even if the frame is
+   stale or another check refuses it.
+
 `execute_inventory_plan` defaults to `dry_run=true`. Supply a fresh `frame_id`,
 token, grid, complete footprints and `sort_items` with verified fingerprints,
 empty cells, a known-empty cell reference and a stable guard outside the grid.
