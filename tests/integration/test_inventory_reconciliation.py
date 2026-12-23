@@ -61,6 +61,56 @@ class Panels(Desktop):
         super().hotkey(*keys)
 
 
+def test_summary_page_preserves_no_update_pagination_and_lease_scoped_full_text():
+    desktop = Panels()
+    copied = item(SHARD, 3)
+    desktop.put(LEFT, 1, 1, copied)
+    desktop.put(LEFT, 2, 1, copied, copy=False)
+    desktop.put(LEFT, 3, 1, copied)
+    guard = rect(LEFT, 14, 20, 8)
+
+    async def scenario(observe, call):
+        frame = (await observe())["frame_id"]
+        capture = dict(frame_id=frame, region=rect(LEFT, TOP, 120, 50), size=12, rows=5,
+                       empty_reference=rect(LEFT+110, TOP+40, 10, 10), outline_rgb=OUTLINE, tab_guard=guard)
+        result, blocks = await call("inventory_diff", summary=True, **capture)
+        assert result["status"] == "ok" and not blocks and not desktop.events
+        baseline = result["data"]
+        assert baseline["instance_count"] == 3
+        legacy, _ = await call("inventory_diff", **capture)
+        assert "item_evidence" in legacy["data"] and "counts" not in legacy["data"]
+        refused, _ = await call("inventory_diff", summary=True, bind_transfer=True, **capture)
+        assert refused["error"] == "invalid_inventory_evidence"
+
+        result, blocks = await call("inspect_many", frame_id=frame, points=baseline["inspect_points"], guard=guard,
+                                    options=dict(compact=True, timeout_ms=0, delay_ms=0, limit=2))
+        assert result["status"] == "ok" and not blocks and copied not in str(result)
+        scan = result["data"]
+        assert scan["next_index"] == 2 and scan["retry_indices"] == [1] and scan["resume_id"]
+        assert scan["results"][1]["status"] == "no_update" and not scan["results"][1]["usable"]
+        assert desktop.events == [("ctrl", "c"), ("ctrl", "c")]
+
+        attachment = dict(snapshot_id=baseline["snapshot_id"], inspection_operation_id=scan["operation_id"],
+                          control_lease_token=desktop.token)
+        refused, _ = await call("inventory_diff", **attachment)
+        assert refused["error"] == "inventory_context_changed"
+        attached, blocks = await call("inventory_diff", summary=True, **attachment)
+        view = attached["data"]
+        assert attached["status"] == "ok" and not blocks and copied not in str(attached)
+        assert view["counts"]["copied_footprints"] == 1 and view["instance_count"] == 3
+        assert view["inspection"] == {"operation_id": scan["operation_id"], "text_refs": {"c1r1": "text:c1r1"}}
+        assert [p["id"] for p in view["inspect_points"]] == ["c2r1", "c3r1"]
+
+        query = dict(operation_id=view["inspection"]["operation_id"], refs=["text:c1r1"])
+        refused, _ = await call("operation_results", **query, control_lease_token="foreign")
+        assert refused["status"] == "error" and copied not in str(refused)
+        full, _ = await call("operation_results", **query, control_lease_token=desktop.token)
+        assert full["data"]["results"] == [{"text_ref": "text:c1r1", "text": copied}]
+        assert desktop.events == [("ctrl", "c"), ("ctrl", "c")]
+
+    run(desktop, scenario, "poe2")
+
+
 async def inventory_pair(desktop, observe, call, previous=(None, None), *, both_guards=True):
     frame_id = (await observe())["frame_id"]
     panels = []

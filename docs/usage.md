@@ -118,6 +118,73 @@ the complete occupancy matrix; request `full` for planning evidence.
 the live result with `snapshot_id`, `inspection_operation_id` and the lease.
 Unchanged pixels do not verify hidden properties or unique identity.
 
+#### Compact inventory snapshots
+
+Use `inventory_diff` with top-level `summary: true` for both the baseline
+and later comparisons. Example for a measured 12×5 backpack; replace the
+coordinates and outline color with evidence from the actual observation:
+
+```json
+{
+  "summary": true,
+  "frame_id": "<fresh observe frame_id>",
+  "region": {"left": 0, "top": 10, "width": 120, "height": 50},
+  "size": 12,
+  "rows": 5,
+  "empty_reference": {"left": 110, "top": 50, "width": 10, "height": 10},
+  "outline_rgb": [222, 65, 161],
+  "tab_guard": {"left": 0, "top": 0, "width": 20, "height": 8}
+}
+```
+
+The baseline uses `changes: null`. On a fresh observation of the same
+panel, include `previous_id` from the previous summary. Use a selected-tab
+witness outside the grid that distinguishes the actual tabs. The comparison
+rejects different witness pixels or window/grid geometry; identical witnesses
+cannot identify different tabs. An expired or evicted ID is not a baseline.
+The initial empty reference must be a whole known-empty cell. If it fills up,
+the server uses a current exact match to the original template; without a
+match it does not infer empty cells. Do not mix summary IDs with regular
+`inventory_diff` IDs or transfer evidence. A delta must use an observation
+captured strictly after its baseline, not an earlier unspent frame. This
+does not prevent attaching copies from the snapshot's original frame.
+
+- `outlined_instances` counts complete visual footprints, not cells or stack
+  units. `wide_footprints` maps multi-cell anchors to `[width, height]`. The
+  visual `instance_count` is `null` while any cell is unresolved; without
+  complete outlines even repeated successful reads at neighboring cells
+  do not establish separate instances. `unknown_cells` lists `c<column>r<row>`
+  positions, one-based.
+- `changes` groups anchor IDs by visual evidence: `appeared` and `disappeared`
+  require known empty space on the opposite observation; `visual_changed`
+  and `visually_unchanged` are position comparisons. `prior_coverage_unknown`
+  and `current_coverage_unknown` flag insufficient coverage. A moved-looking
+  sprite is not matched across positions, even if it resembles a unique item.
+  `copy_changed` is separate from visual equality; `stack_changes` requires
+  accepted copies at the same footprint on both observations. A stack counts
+  as one outlined instance regardless of its quantity.
+- `inspect_points` can be passed as-is to `inspect_many`; `inspect_reasons`
+  groups the IDs separately. Empty position and inspection groups are omitted.
+  Inspect on the same unused observation with
+  `guard_mode: "strict"` and the actual `tab_guard`. In the `poe2` profile,
+  set `options: {"compact": true}` to avoid full item texts and images.
+  Follow `next_index`, `resume_id` and `retry_indices`; an unchanged unknown
+  cell is not automatically reread or claimed empty. Record each page's
+  outcome before starting another. For multiple attached pages, capture a new
+  summary of the panel on each fresh frame; attachments still require the
+  corresponding observation and are not transferable between frame IDs.
+- Attach a finished page using `inventory_diff(summary=true, snapshot_id=...,
+  inspection_operation_id=..., control_lease_token=...)`. Copy coverage counts
+  are reported only when copies have been attached, and are separate from
+  footprint counts. `inspection.text_refs` only lists
+  copies accepted from that live operation. A strict scan can return usable
+  text even if the full footprint or tab is obscured or changed; in that case
+  the copy is not attached to the old snapshot. Read full text using the usual
+  `operation_results(operation_id=..., control_lease_token=..., refs=[...])`
+  while the scan and lease are available. If it is replaced or expires, the
+  summary does not preserve the text or confer access. A visually unchanged
+  footprint is not a substitute for a fresh copy when contents matter.
+
 The PoE 2 extension also provides `poe2_character_snapshot`,
 `poe2_skills_snapshot`, `poe2_passive_snapshot` and `poe2_try_equipment`.
 Supply layouts calibrated to a fresh frame and a stable guard. Inspect

@@ -519,10 +519,16 @@ class _Checked:
                     raise FrameRefusal("no_pending_points")
                 page = [points[i] for i in indices]
                 transfer_targets = {}
+                same_frame_targets = {}
                 if guard_mode == "strict" and isinstance(active_guard, ScanGuard):
                     transfer_targets = self.inventory.inspection_targets(
                         self.target, op.frame, token, points, active_guard.explicit,
                     )
+                    same_frame_targets = self.inventory.same_frame_inspection_targets(
+                        frame_id, page, active_guard.explicit,
+                    )
+                    if same_frame_targets:
+                        active_guard.inventory_reference = frame.pixels
                 if auto_lease and page:
                     if any(inputs.registry(self.context).snapshot()["counts"].values()):
                         raise FrameRefusal("held_input")
@@ -568,15 +574,20 @@ class _Checked:
                             revalidate_hover(op, points, guard, guard_mode, layout)
                         op.frame = replace(op.frame, expires=time.monotonic() + FRAME_TTL)
                     transfer_target = transfer_targets.get(point.id)
+                    candidates = same_frame_targets.get(point.id)
                     if isinstance(active_guard, ScanGuard):
                         active_guard.inventory_footprint = transfer_target[1] if transfer_target else None
+                        active_guard.inventory_candidates = candidates
                     scan_point(op, scan, point, active_guard, point_index=indices[index], images=images, delay=delay,
                                allow_ownerless=allow_ownerless, compact=compact, guard_mode=guard_mode)
                     row = scan.rows[-1]
                     row["index"] = indices[index]
                     state.advance(indices[index], row)
-                    if transfer_target is not None and row["usable"]:
-                        scan.inventory_evidence[point.id] = transfer_target[0]
+                    if row["usable"] and (transfer_target or candidates):
+                        linked = {key for ids in (candidates or {}).values() for key in ids}
+                        if transfer_target is not None:
+                            linked.add(transfer_target[0])
+                        scan.inventory_evidence[point.id] = linked
             more = state.next_index < len(points)
             data["effect_verified"] = bool(scan.rows) and all(row["status"] == "ok" for row in scan.rows)
             data["last_confirmed_step"] = ("page_completed" if more else "scan_completed") if page else "layout_verified"
@@ -714,6 +725,8 @@ class _Checked:
             description="Bind this capture to the current lease for transfer reconciliation.")] = False,
         transfer: Annotated[InventoryDiff.Transfer, Field(
             description="Read-only reconciliation of two lease-bound snapshots per panel and a live cursor check.")] | None = None,
+        summary: Annotated[StrictBool, Field(
+            description="Return compact visual counts, changes and inspect points. Use on capture and attachment; not for transfer.")] = False,
     ) -> ToolResultEnvelope:
         from winact_mcp.extensions.grid_calibration import calibrate
 
@@ -722,6 +735,8 @@ class _Checked:
             try:
                 if not all(self.context.check_policy(name, {}) for name in (tool, "grid_scan", "screenshot")):
                     raise FrameRefusal("policy_denied")
+                if summary and (bind_transfer or transfer is not None):
+                    raise FrameRefusal("invalid_inventory_evidence")
                 if transfer is not None:
                     if bind_transfer or any(value is not None for value in (
                             frame_id, region, size, rows, empty_reference, outline_rgb, tab_guard, previous_id,
@@ -744,7 +759,7 @@ class _Checked:
                     scan = self.scans.find(inspection_operation_id, token)
                     if scan is None:
                         raise FrameRefusal("scan_not_available")
-                    data = self.inventory.attach(snapshot_id, scan)
+                    data = self.inventory.attach(snapshot_id, scan, summary=summary)
                 else:
                     if frame_id is None or empty_reference is None or tab_guard is None or inspection_operation_id is not None:
                         raise FrameRefusal("incomplete_grid_evidence")
@@ -763,7 +778,7 @@ class _Checked:
                         self.target.validate(frame, (region, tab_guard, empty_reference), (), frame.cursor, {})
                         self.lease.check_expiry()
                     data = self.inventory.capture(frame_id, frame, region, size, rows, empty_reference, outline_rgb,
-                                                  tab_guard, previous_id, token=token)
+                                                  tab_guard, previous_id, token=token, summary=summary)
                 return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
             except (FrameRefusal, ControlLeaseExpiredError) as exc:
                 reason = str(exc) if isinstance(exc, FrameRefusal) else "control_lease_expired"

@@ -476,6 +476,8 @@ class ScanGuard:
             anchors, parking, self._tabs, self.grid = _anchors(op.frame)
             self.controls = tuple(dict.fromkeys((*explicit, *anchors)))
             self._parking = (*parking, *explicit)
+        self.inventory_reference: Any = None
+        self.inventory_candidates: dict[tuple[Rectangle, Rectangle], set[str]] | None = None
         self._reset()
 
     def _reset(self) -> None:
@@ -532,6 +534,13 @@ class ScanGuard:
         box = self.inventory_footprint
         if box is not None and not same_pixels(box.crop(pixels), box.crop(self.op.frame.pixels)):
             raise FrameRefusal("inventory_inspection_changed")
+        # Optional, same-frame links compare the original, unmasked pixels.
+        # Drift or an overlay drops only the link, not the independent read.
+        if candidates := self.inventory_candidates:
+            for bounds in tuple(candidates):
+                if any(not same_pixels(region.crop(pixels), region.crop(self.inventory_reference))
+                       for region in bounds):
+                    del candidates[bounds]
         return pixels
 
     def _refuse(self, box: Rectangle, current: Any, reason: str = "control_changed", *,

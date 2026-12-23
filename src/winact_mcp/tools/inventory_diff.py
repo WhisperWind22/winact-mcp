@@ -106,6 +106,7 @@ class Snapshot:
     previous_id: str | None
     expires: float
     grid: Rectangle
+    frame_captured_at: float
     copies: dict[str, CopyEvidence] = field(default_factory=dict)
     carried: dict[str, CopyEvidence] = field(default_factory=dict)
     owner: bytes | None = None
@@ -114,6 +115,7 @@ class Snapshot:
     grid_digest: str = ""
     empty_pixels: Any = field(default=None, repr=False)
     guarded_copies: dict[str, tuple[Rectangle, ...]] = field(default_factory=dict)
+    summary: bool = False
 
     def matches(self, frame: Frame) -> bool:
         return ((frame.window, frame.region) == self.binding[:2]
@@ -122,7 +124,7 @@ class Snapshot:
 
     @property
     def evidence_bytes(self) -> int:
-        return 0 if self.grid_pixels is None else int(self.grid_pixels.nbytes + self.empty_pixels.nbytes)
+        return sum(int(pixels.nbytes) for pixels in (self.grid_pixels, self.empty_pixels) if pixels is not None)
 
     def scan_target(self, entry: Entry | CellProbe) -> dict[str, Any]:
         point = entry.target()
@@ -141,7 +143,7 @@ def _digest(pixels: Any) -> str:
 def _snapshot(frame_id: str, frame: Frame, grid: Rectangle, size: int, rows: int | None,
               empty: Rectangle, outline_rgb: tuple[int, int, int] | None,
               tab_guard: Rectangle, previous_id: str | None, owner: bytes | None,
-              previous_empty: Any = None) -> Snapshot:
+              previous_empty: Any = None, *, summary: bool = False) -> Snapshot:
     if tab_guard.overlaps(grid):
         raise FrameRefusal("tab_guard_overlaps_grid")
     tab = tab_guard.crop(frame.pixels)
@@ -175,8 +177,8 @@ def _snapshot(frame_id: str, frame: Frame, grid: Rectangle, size: int, rows: int
     # matching clipboard copies cannot establish their size or unique identity.
     occupied = {cell for entry in entries.values() for cell in entry.cells()}
     free = {(cell["column"]-1, cell["row"]-1) for cell in data["empty_cells"]} if sample is not None else set()
-    if owner is not None and previous_empty is None:
-        # Reconciliation cannot use an arbitrary crop as proof of an empty cursor or cell.
+    if (owner is not None or summary) and previous_empty is None:
+        # Reuse only a full cell, never an arbitrary matching crop.
         if not any(empty.left == xs[x] and empty.top == ys[y]
                    and empty.width == xs[x + 1] - xs[x] and empty.height == ys[y + 1] - ys[y] for x, y in free):
             raise FrameRefusal("inventory_empty_reference_unverified")
@@ -194,16 +196,19 @@ def _snapshot(frame_id: str, frame: Frame, grid: Rectangle, size: int, rows: int
                empty if owner is None else None, outline_rgb)
     now = time.monotonic()
     grid_pixels = empty_pixels = None
-    if owner is not None:
-        view = grid.crop(frame.pixels)
-        empty_pixels = empty.crop(frame.pixels).copy() if previous_empty is None else previous_empty
-        if view.nbytes + empty_pixels.nbytes > _MAX_EVIDENCE_BYTES:
+    if owner is not None or summary:
+        empty_view = empty.crop(frame.pixels) if previous_empty is None else previous_empty
+        view = grid.crop(frame.pixels) if owner is not None else None
+        if empty_view.nbytes + (view.nbytes if view is not None else 0) > _MAX_EVIDENCE_BYTES:
             raise FrameRefusal("inventory_evidence_too_large")
-        grid_pixels = view.copy()
+        empty_pixels = empty_view.copy() if previous_empty is None else previous_empty
+        if view is not None:
+            grid_pixels = view.copy()
     return Snapshot(secrets.token_hex(16), frame_id, binding, tab_guard, entries, free, unknown, probes,
-                    previous_id, now + (_TTL if owner is None else _TRANSFER_TTL), grid, owner=owner,
+                    previous_id, now + (_TTL if owner is None else _TRANSFER_TTL), grid, frame.captured_at, owner=owner,
                     observed_at=now, grid_pixels=grid_pixels,
-                    grid_digest=_digest(grid_pixels) if grid_pixels is not None else "", empty_pixels=empty_pixels)
+                    grid_digest=_digest(grid_pixels) if grid_pixels is not None else "", empty_pixels=empty_pixels,
+                    summary=summary)
 
 
 def compare_snapshots(before: Snapshot | None, after: Snapshot) -> dict[str, Any]:
@@ -328,6 +333,92 @@ def compare_snapshots(before: Snapshot | None, after: Snapshot) -> dict[str, Any
             "visual_equality_verifies_properties": False}
 
 
+def _summarize(before: Snapshot | None, after: Snapshot) -> dict[str, Any]:
+    """Compare observations by location, without correlating item identities across slots."""
+    new_occupied = {cell for entry in after.entries.values() for cell in entry.cells()}
+    counts = {
+        "outlined_instances": len(after.entries),
+        "occupied_cells": len(new_occupied),
+        "empty_cells": len(after.empty),
+        "unknown_cells": len(after.probes),
+    }
+    if after.copies:
+        checked_footprints = sum(key in after.entries for key in after.copies)
+        counts.update(copied_footprints=checked_footprints, copied_unknown_cells=len(after.copies) - checked_footprints)
+    inspect: list[dict[str, Any]] = []
+    reasons: dict[str, list[str]] = {}
+    stack_changes: list[dict[str, Any]] = []
+    groups: dict[str, list[str]] = {key: [] for key in (
+        "appeared", "disappeared", "visual_changed", "visually_unchanged", "copy_changed",
+        "prior_coverage_unknown", "current_coverage_unknown",
+    )}
+    old = before.entries if before is not None else {}
+    old_known = before.empty | {cell for entry in old.values() for cell in entry.cells()} if before else set()
+    new_known = new_occupied | after.empty if before else set()
+
+    def request(entry: Entry | CellProbe, reason: str) -> None:
+        point = after.scan_target(entry)
+        inspect.append(point)
+        reasons.setdefault(reason, []).append(point["id"])
+
+    for key, entry in after.entries.items():
+        prior = old.get(key)
+        copied = after.copies.get(key)
+        reason = "baseline_footprint"
+        if before is not None:
+            old_copy = before.copies.get(key)
+            if prior is not None and prior.footprint == entry.footprint:
+                reason = "visually_unchanged" if prior.visual == entry.visual else "visual_changed"
+                if old_copy and copied:
+                    if old_copy.fingerprint != copied.fingerprint:
+                        groups["copy_changed"].append(key)
+                    if (old_copy.identity == copied.identity and old_copy.count is not None
+                            and copied.count is not None and old_copy.count != copied.count):
+                        stack_changes.append({"id": key, "before": old_copy.count, "after": copied.count})
+            else:
+                cells = entry.cells()
+                if cells <= before.empty:
+                    reason = "appeared"
+                elif cells <= old_known:
+                    reason = "visual_changed"
+                else:
+                    reason = "prior_coverage_unknown"
+            groups[reason].append(key)
+        if copied is None and reason != "visually_unchanged":
+            request(entry, reason)
+    for key, entry in old.items():
+        current = after.entries.get(key)
+        if current is not None and current.footprint == entry.footprint:
+            continue
+        cells = entry.cells()
+        if not cells <= new_known:
+            groups["current_coverage_unknown"].append(key)
+        elif current is None and cells <= after.empty:
+            groups["disappeared"].append(key)
+    for key, probe in after.probes.items():
+        previous = before.probes.get(key) if before is not None else None
+        if key not in after.copies and (previous is None or previous.visual != probe.visual):
+            request(probe, "unknown_cell")
+    data: dict[str, Any] = {
+        "snapshot_id": after.id, "previous_id": after.previous_id,
+        "counts": counts, "instance_count": None if after.probes else len(after.entries),
+        "changes": None if before is None else {key: ids for key, ids in groups.items() if ids},
+        "inspect_points": inspect,
+        "visual_equality_verifies_properties": False,
+    }
+    if after.probes:
+        data["unknown_cells"] = list(after.probes)
+    if reasons:
+        data["inspect_reasons"] = reasons
+    wide = {key: [e.footprint.width, e.footprint.height] for key, e in after.entries.items()
+            if e.footprint.width * e.footprint.height > 1}
+    if wide:
+        data["wide_footprints"] = wide
+    if stack_changes:
+        data["stack_changes"] = stack_changes
+    return data
+
+
 class InventoryDiff:
     """Bounded application-local snapshots. No snapshot is an input capability."""
 
@@ -351,13 +442,17 @@ class InventoryDiff:
 
     def capture(self, frame_id: str, frame: Frame, region: Rectangle, size: int, rows: int | None,
                 empty_reference: Rectangle, outline_rgb: tuple[int, int, int] | None,
-                tab_guard: Rectangle, previous_id: str | None, *, token: str | None = None) -> dict[str, Any]:
+                tab_guard: Rectangle, previous_id: str | None, *, token: str | None = None,
+                summary: bool = False) -> dict[str, Any]:
         before = self._get(previous_id) if previous_id is not None else None
         owner = sha256(token.encode()).digest() if token is not None else None
-        if before is not None and before.owner != owner:
-            raise FrameRefusal("inventory_context_changed")
+        if before is not None:
+            if before.owner != owner or before.summary != summary:
+                raise FrameRefusal("inventory_context_changed")
+            if frame_id == before.frame_id or frame.captured_at <= before.frame_captured_at:
+                raise FrameRefusal("inventory_evidence_not_linked")
         current = _snapshot(frame_id, frame, region, size, rows, empty_reference, outline_rgb, tab_guard, previous_id,
-                            owner, before.empty_pixels if before is not None else None)
+                            owner, before.empty_pixels if before is not None else None, summary=summary)
         if before is not None and before.binding != current.binding:
             raise FrameRefusal("inventory_context_changed")
         frame.check_age()
@@ -367,7 +462,7 @@ class InventoryDiff:
         while len(self._snapshots) >= _MAX_SNAPSHOTS or total > _MAX_EVIDENCE_BYTES:
             total -= self._snapshots.pop(next(iter(self._snapshots))).evidence_bytes
         self._snapshots[current.id] = current
-        return compare_snapshots(before, current)
+        return _summarize(before, current) if summary else compare_snapshots(before, current)
 
     def inspection_targets(self, target: FrameTarget, frame: Frame, token: str, points: list[ScanPoint],
                            guards: tuple[Rectangle, ...]) -> dict[str, tuple[str, Rectangle]]:
@@ -405,8 +500,26 @@ class InventoryDiff:
                 raise
         return selected
 
-    def attach(self, snapshot_id: str, scan: Scan) -> dict[str, Any]:
+    def same_frame_inspection_targets(
+        self, frame_id: str, points: list[ScanPoint], guards: tuple[Rectangle, ...],
+    ) -> dict[str, dict[tuple[Rectangle, Rectangle], set[str]]]:
+        """Find optional copy links without affecting unbound inspection delivery."""
+        selected: dict[str, dict[tuple[Rectangle, Rectangle], set[str]]] = {}
+        now = time.monotonic()
+        for snapshot in self._snapshots.values():
+            if (snapshot.owner is not None or snapshot.frame_id != frame_id
+                    or snapshot.expires <= now or snapshot.tab_guard not in guards):
+                continue
+            for point in points:
+                entry = snapshot.entries.get(point.id) or snapshot.probes.get(point.id)
+                if entry is not None and entry.point == point.point:
+                    selected.setdefault(point.id, {}).setdefault((entry.bounds, snapshot.tab_guard), set()).add(snapshot.id)
+        return selected
+
+    def attach(self, snapshot_id: str, scan: Scan, *, summary: bool = False) -> dict[str, Any]:
         snapshot = self._get(snapshot_id)
+        if snapshot.summary != summary:
+            raise FrameRefusal("inventory_context_changed")
         if (scan.running or not scan.strict or scan.tool != "inspect_many" or snapshot.tab_guard not in scan.controls
                 or (scan.frame_id != snapshot.frame_id if snapshot.owner is None else snapshot.owner != scan.owner)):
             raise FrameRefusal("inventory_inspection_mismatch")
@@ -415,17 +528,29 @@ class InventoryDiff:
         # Never bind a later valid copy to a hash of the previous overlay.
         entries: dict[str, Entry | CellProbe] = {**snapshot.entries, **snapshot.probes}
         targets = {snapshot.scan_target(entry)["id"]: entry for entry in entries.values()}
-        copies = {entry.id: _copy(row) for row in scan.rows if row.get("usable") and row.get("confirmation") in
-                  {"pid_matched", "tooltip_confirmed", "repeat_copy_confirmed"}
-                  and (entry := targets.get(row["id"])) is not None and entry.point == (row["x"], row["y"])
-                  and (snapshot.owner is None or scan.inventory_evidence.get(row["id"]) == snapshot.id)
-                  and not any(entry.bounds.overlaps(card) for card in scan.initial_occlusions)}
+        copies = {}
+        refs = {}
+        for row in scan.rows:
+            if (not row.get("usable") or row.get("confirmation") not in
+                    {"pid_matched", "tooltip_confirmed", "repeat_copy_confirmed"}
+                    or (entry := targets.get(row["id"])) is None or entry.point != (row["x"], row["y"])
+                    or snapshot.id not in scan.inventory_evidence.get(row["id"], ())
+                    or any(entry.bounds.overlaps(card) for card in scan.initial_occlusions)):
+                continue
+            copies[entry.id] = _copy(row)
+            if summary and (ref := row.get("text_ref")) in scan.texts:
+                refs[entry.id] = ref
         if not copies:
             raise FrameRefusal("no_verified_inventory_copies")
         snapshot.copies.update(copies)
         if snapshot.owner is not None:
             snapshot.guarded_copies.update(dict.fromkeys(copies, scan.controls))
-        return compare_snapshots(before, snapshot)
+        if not summary:
+            return compare_snapshots(before, snapshot)
+        data = _summarize(before, snapshot)
+        if refs:
+            data["inspection"] = {"operation_id": scan.operation_id, "text_refs": refs}
+        return data
 
     def reconcile(self, transfer: Transfer, token: str, target: FrameTarget) -> dict[str, Any]:
         def unknown(reason: str) -> dict[str, Any]:

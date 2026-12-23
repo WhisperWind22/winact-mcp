@@ -17082,7 +17082,7 @@
         }
       },
       {
-        "description": "Compare grid observations. Inspect changed cells only; pixels cannot prove hidden properties.",
+        "description": "Compare grid observations. Use summary=true for counts and targeted inspection. Pixels cannot prove item identity or hidden properties.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -17338,6 +17338,12 @@
               "default": null,
               "description": "Current snapshot ID when attaching a finished inspect_many scan.",
               "title": "Snapshot Id"
+            },
+            "summary": {
+              "default": false,
+              "description": "Return compact visual counts, changes and inspect points. Use on capture and attachment; not for transfer.",
+              "title": "Summary",
+              "type": "boolean"
             },
             "tab_guard": {
               "anyOf": [
@@ -44978,7 +44984,7 @@
         }
       },
       {
-        "description": "Compare grid observations. Inspect changed cells only; pixels cannot prove hidden properties.",
+        "description": "Compare grid observations. Use summary=true for counts and targeted inspection. Pixels cannot prove item identity or hidden properties.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -45066,6 +45072,10 @@
                 "string",
                 "null"
               ]
+            },
+            "summary": {
+              "default": false,
+              "type": "boolean"
             },
             "tab_guard": {
               "type": [

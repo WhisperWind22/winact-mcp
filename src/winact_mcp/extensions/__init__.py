@@ -154,7 +154,7 @@ _BUILTINS = (
             ExtensionTool("move_verified", "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. For an interrupted pickup use cursor_state then recover with continuation_id; never replay pickup.", 100008, image=True),
             ExtensionTool("plan_inventory", "Dry run on one grid. Sort known footprints by class and required level (missing first). Check temporary moves and conservation. No input.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
             ExtensionTool("grid_scan", "12x12 or 24x24 stash, or manual 12x5 inventory. Supply empty_reference and outline_rgb for occupancy. Pass changed_points to inspect_many.", 100020, "analysis", read_only=True),
-            ExtensionTool("inventory_diff", "Compare grid observations. Inspect changed cells only; pixels cannot prove hidden properties.", 100032, "analysis", read_only=True),
+            ExtensionTool("inventory_diff", "Compare grid observations. Use summary=true for counts and targeted inspection. Pixels cannot prove item identity or hidden properties.", 100032, "analysis", read_only=True),
         ),
     ),
     BuiltinExtension(

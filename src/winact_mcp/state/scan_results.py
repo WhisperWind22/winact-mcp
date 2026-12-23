@@ -95,7 +95,7 @@ class Scan:
     strict: bool = False
     controls: tuple[Rectangle, ...] = ()
     initial_occlusions: tuple[Rectangle, ...] = ()
-    inventory_evidence: dict[str, str] = field(default_factory=dict)
+    inventory_evidence: dict[str, set[str]] = field(default_factory=dict)
 
     def progress(self) -> dict[str, Any]:
         index = self.start_index + len(self.rows)

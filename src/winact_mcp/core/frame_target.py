@@ -227,8 +227,9 @@ class FrameTarget:
         self.check(frame)
         if self.cursor() != cursor:
             raise FrameRefusal("cursor_moved")
+        captured_at = time.monotonic()
         return replace(frame, region=scope, pixels=pixels, cursor=cursor, guards=(),
-                       expires=time.monotonic() + ttl_seconds)
+                       expires=captured_at + ttl_seconds, captured_at=captured_at)
 
     def check_state(self, frame: Frame, *, pixel_guards: bool = True) -> None:
         if not frame.guards:

@@ -65,6 +65,91 @@ def test_wide_footprint_replacement_outside_the_nine_pixel_patch_blocks_copy(dur
     run(desktop, scenario, 'poe2')
 
 
+@pytest.mark.parametrize("summary,mode,phase", [
+    (True, "strict", "before"), (True, "strict", "hover"), (True, "strict", "after_copy"),
+    (False, "strict", "hover"), (True, "off", "hover"),
+    (True, "strict", "unchanged"),
+])
+def test_unbound_copy_stays_available_but_cannot_attach_to_stale_wide_footprint(summary, mode, phase):
+    desktop = Panels()
+    replacement = item("Replacement blade")
+    view = desktop.put(RIGHT, 1, 1, item("Original blade"), w=2)
+    guard = panel_guard(RIGHT)
+
+    def replace():
+        view[1:-1, 15:-1] = 87
+        desktop.texts[RIGHT + 10, TOP + 5] = replacement
+
+    move, hotkey = desktop.move_to, desktop.hotkey
+
+    def hover(x, y, duration):
+        move(x, y, duration)
+        if phase == "hover" and (x, y) == (RIGHT - 30, TOP + 5):
+            replace()
+
+    def copy(*keys):
+        if phase == "after_copy":
+            replace()
+        hotkey(*keys)
+
+    desktop.move_to, desktop.hotkey = hover, copy
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        result, _ = await call("inventory_diff", frame_id=key, region=rect(RIGHT, TOP, 120, 50),
+                               size=12, rows=5, empty_reference=rect(RIGHT+110, TOP+40, 10, 10),
+                               outline_rgb=OUTLINE, tab_guard=guard, summary=summary)
+        assert result["status"] == "ok", result
+        snapshot = result["data"]
+        if phase == "before":
+            replace()
+        result, _ = await call("inspect_many", frame_id=key, points=snapshot["inspect_points"],
+                               guard=guard, guard_mode=mode, options={"compact": True, "timeout_ms": 0})
+        assert result["status"] == "ok" and result["data"]["confirmed"] == 1, result
+        operation = result["data"]["operation_id"]
+        text, _ = await call("operation_results", operation_id=operation, ref="text:c1r1",
+                             control_lease_token=desktop.token)
+        expected = item("Original blade") if phase == "unchanged" else replacement
+        assert text["data"]["text"] == expected and desktop.events == [("ctrl", "c")]
+        attached, _ = await call("inventory_diff", snapshot_id=snapshot["snapshot_id"], summary=summary,
+                                 inspection_operation_id=operation, control_lease_token=desktop.token)
+        if phase == "unchanged":
+            assert attached["data"]["inspection"]["text_refs"] == {"c1r1": "text:c1r1"}
+        else:
+            reason = "no_verified_inventory_copies" if mode == "strict" else "inventory_inspection_mismatch"
+            assert attached.get("error") == reason, attached
+
+    run(desktop, scenario, "poe2")
+
+
+def test_checked_result_frame_can_form_a_new_inventory_delta():
+    desktop = Panels()
+    sprite = desktop.put(LEFT, 1, 1, item("Practice blade"))
+    click = desktop.click
+
+    def change(x, y, **kwargs):
+        click(x, y, **kwargs)
+        sprite.fill(0)
+
+    desktop.click = change
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        guard = panel_guard(LEFT)
+        args = dict(region=rect(LEFT, TOP, 120, 50), size=12, rows=5,
+                    empty_reference=rect(LEFT+110, TOP+40, 10, 10), outline_rgb=OUTLINE,
+                    tab_guard=guard, summary=True)
+        first, _ = await call("inventory_diff", frame_id=key, **args)
+        action, _ = await call("act_checked", frame_id=key, x=LEFT+5, y=TOP+5, guard=guard,
+                               effect=rect(LEFT, TOP, 10, 10), return_frame=True, id_only=True)
+        assert action["status"] == "ok" and action["data"]["result_frame_status"] == "captured", action
+        later, _ = await call("inventory_diff", frame_id=action["data"]["frame_id"],
+                              previous_id=first["data"]["snapshot_id"], **args)
+        assert later["data"]["changes"] == {"disappeared": ["c1r1"]}
+
+    run(desktop, scenario, "poe2")
+
+
 def test_one_tab_guard_cannot_prove_two_inventory_panels():
     desktop = Panels()
     shared = rect(164, 14, 20, 8)

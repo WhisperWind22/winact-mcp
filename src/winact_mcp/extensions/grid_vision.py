@@ -77,6 +77,7 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
     # Each segment belongs to the inside edge of its cell. Do not join two
     # adjacent items when both have the same outline color and artwork.
     edges = {}
+    marks = {}
     unmarked = []
     for y in range(rows):
         for x in range(size):
@@ -87,7 +88,10 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
             sides = (stroke[:, 0], stroke[0], stroke[:, -1], stroke[-1])
             edges[x, y] = tuple(bool(side.all()) for side in sides)
             # A partial outline is neither a confirmed item nor empty space.
-            if not any(side.any() for side in sides):
+            present = tuple(bool(side.any()) for side in sides)
+            if any(present):
+                marks[x, y] = present
+            else:
                 unmarked.append((x, y))
 
     found = []
@@ -109,10 +113,26 @@ def scan_grid(pixels: Any, region: Rectangle, size: int, empty_reference: Rectan
                                width=right-x+1, height=bottom-y+1))
         occupied.update((i, j) for i in range(x, right+1) for j in range(y, bottom+1))
 
-    # The centre of a large outline can be indistinguishable from the empty
-    # reference. Give the complete footprint priority over its individual cells.
+    # A break in an outline can hide an empty-looking interior. Keep cells
+    # bracketed by residual marks on three sides unknown, not empty. Complete
+    # neighbouring footprints must not provide the marks for this inference.
+    left_edges, right_edges = [size] * rows, [-1] * rows
+    top_edges, bottom_edges = [rows] * size, [-1] * size
+    for (x, y), (left, top, right, bottom) in marks.items():
+        if (x, y) in occupied:
+            continue
+        if left:
+            left_edges[y] = min(x, left_edges[y])
+        if right:
+            right_edges[y] = max(x, right_edges[y])
+        if top:
+            top_edges[x] = min(y, top_edges[x])
+        if bottom:
+            bottom_edges[x] = max(y, bottom_edges[x])
     free = {(x, y) for x, y in unmarked
-            if (x, y) not in occupied and slot_match(view[ys[y]:ys[y+1], xs[x]:xs[x+1]], empty)}
+            if (x, y) not in occupied
+            and sum((left_edges[y] < x, x < right_edges[y], top_edges[x] < y, y < bottom_edges[x])) < 3
+            and slot_match(view[ys[y]:ys[y+1], xs[x]:xs[x+1]], empty)}
     occupancy = [["occupied" if (x, y) in occupied else "empty" if (x, y) in free else "unknown"
                   for x in range(size)] for y in range(rows)]
 
