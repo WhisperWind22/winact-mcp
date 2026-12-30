@@ -17,8 +17,26 @@ from tests.integration.test_checked_tools import Desktop, EFFECT, GUARD, rect
 from winact_mcp.provenance import source_identity
 
 
+class MeasuredDesktop(Desktop):
+    extra_backends: dict[str, Any]
+    counters: dict[str, int] | None = None
+    empty_x: int | None = None
+
+    def capture(self, *, region: Any, **kwargs: Any) -> Any:
+        if self.counters is not None:
+            self.counters['captures'] += 1
+            self.counters['capture_pixels'] += region.width * region.height
+        return super().capture(region=region, **kwargs)
+
+    def hotkey(self, *keys: str) -> None:
+        if self.cursor[0] == self.empty_x:
+            self.events.append(keys)  # Empty slot: the clipboard sequence does not advance.
+        else:
+            super().hotkey(*keys)
+
+
 async def benchmark() -> dict[str, Any]:
-    desktop = Desktop()
+    desktop = MeasuredDesktop()
     desktop.tool_profile = 'poe2'
     desktop.response = 'normal'
     references: dict[bytes, str] = {}
@@ -31,9 +49,10 @@ async def benchmark() -> dict[str, Any]:
     report: dict[str, Any] = {'source': source_identity(), 'environment': 'offline synthetic MCP', 'scenarios': {}}
     try:
         async with create_connected_server_and_client_session(desktop.app('poe2'), raise_exceptions=True) as client:
-            await client.initialize()
-            names = {tool.name for tool in (await client.list_tools()).tools}
-            modern = 'session_metrics' in names
+            handshake = await client.initialize()
+            schemas = {tool.name: tool.inputSchema for tool in (await client.list_tools()).tools}
+            modern = 'session_metrics' in schemas
+            can_reuse = 'reuse_points' in schemas['inspect_many']['properties']
 
             def begin(name: str) -> dict[str, int]:
                 row = dict(calls=0, images=0, pixels=0, input_bytes=0, output_bytes=0, text_bytes=0, elapsed_us=0, errors=0)
@@ -43,7 +62,9 @@ async def benchmark() -> dict[str, Any]:
             async def call(tool: str, **args: Any) -> tuple[dict[str, Any], Any]:
                 started = perf_counter_ns()
                 result = await client.call_tool(tool, args)
-                row['elapsed_us'] += (perf_counter_ns() - started) // 1000
+                elapsed = (perf_counter_ns() - started) // 1000
+                row['elapsed_us'] += elapsed
+                row[tool + '_us'] = row.get(tool + '_us', 0) + elapsed
                 row['calls'] += 1
                 body = result.structuredContent or {}
                 row['errors'] += int(result.isError or body.get('status') != 'ok')
@@ -60,10 +81,24 @@ async def benchmark() -> dict[str, Any]:
                         row['text_bytes'] -= len(part.data)
                 return body, image
 
-            async def frame() -> str:
-                args = {'capture_mode': 'id_only', 'response_mode': 'minimal'} if modern else {}
+            async def frame(region: dict[str, int] | None = None) -> str:
+                args: dict[str, Any] = {'capture_mode': 'id_only', 'response_mode': 'minimal'} if modern else {}
+                if region is not None:
+                    args['region'] = region
                 result, _ = await call('observe', hwnd=10, **args)
                 return result['data']['frame_id']
+
+            if can_reuse:
+                row = begin('connection')
+                info, _ = await call('server_info')
+                server = info['data']
+                assert {'observe', 'inspect_item', 'inspect_many', 'operation_results'} <= schemas.keys()
+                assert server['manifest']['profile'] == 'poe2'
+                report['connection'] = {
+                    'transport': 'memory', 'protocol': handshake.protocolVersion, 'tool_count': len(schemas),
+                    'profile': server['manifest']['profile'], 'sdk': server['mcp_sdk_version'],
+                    'version': server['server_version'], 'coordinates': server['coordinate_contract']['checked'],
+                }
 
             # Known synthetic glyphs provide a deterministic decoding oracle, not game OCR accuracy.
             for name, labels in [('character', ['Life 1448', 'Shield 477', 'Gold 153270']),
@@ -80,7 +115,7 @@ async def benchmark() -> dict[str, Any]:
                 desktop.window['rect'] = rect(-40, 0, *panel.size)
                 desktop.pixels = np.asarray(panel)
                 references = {panel.crop((0, i*16, 160, i*16+16)).tobytes(): label for i, label in enumerate(labels)}
-                decoded = []
+                decoded: list[str | None] = []
                 page = 16
                 for i in range(0, len(labels), page):
                     if modern:
@@ -104,6 +139,53 @@ async def benchmark() -> dict[str, Any]:
             row['confirmed'] = result['data']['confirmed']
             row['copies'] = desktop.events.count(('ctrl', 'c'))
             assert row['copies'] == row['confirmed'] == 20
+
+            if modern:
+                # Same points, duplicate descriptions and one empty slot. Measure
+                # MCP time separately from synthetic desktop actions and captures.
+                layout = points[:6]
+                desktop.empty_x = desktop.window['rect']['left'] + layout[2]['x']
+                try:
+                    for case in ('individual', 'paged', 'paged_crop'):
+                        row = begin(case)
+                        row.update(captures=0, capture_pixels=0)
+                        desktop.counters = row
+                        before = len(desktop.events)
+                        states = []
+                        if case == 'individual':
+                            for p in layout:
+                                single, _ = await call('inspect_item', frame_id=await frame(), x=p['x'], y=p['y'],
+                                                       response_mode='minimal', **auth)
+                                states.append(single['data']['text_status'])
+                        else:
+                            # Only this fixture has a known static panel with all
+                            # landmarks and points inside the upper-left 80x36.
+                            region = rect(0, 0, 80, 36) if case == 'paged_crop' else None
+                            page_args: dict[str, Any] = {'points': layout}
+                            for _ in range(2):
+                                batch, _ = await call('inspect_many', frame_id=await frame(region), options={'limit': 3},
+                                                      response_mode='minimal', **page_args, **auth)
+                                data = batch['data']
+                                states.extend('ok' if entry['usable'] else entry['status'] for entry in data['results'])
+                                page_args['resume_id'] = data['resume_id']
+                                if can_reuse:
+                                    page_args.update(points=[], reuse_points=True)
+                            assert data['next_index'] is None and data['retry_indices'] == [2]
+                        row['copies'] = desktop.events[before:].count(('ctrl', 'c'))
+                        row['confirmed'] = states.count('ok')
+                        row['no_update'] = states.count('no_update')
+                        assert states == ['ok', 'ok', 'no_update', 'ok', 'ok', 'ok'] and row['copies'] == 6
+                finally:
+                    desktop.counters = None
+                    desktop.empty_x = None
+
+                row = begin('lost_reply')
+                before = len(desktop.events)
+                current = await frame()
+                await call('inspect_item', frame_id=current, x=6, y=18, **auth)
+                receipt, _ = await call('operation_status', frame_id=current, control_lease_token=desktop.token)
+                row['copies'] = len(desktop.events) - before
+                assert receipt['data']['state'] == 'verified' and row['copies'] == 1
 
             row = begin('tab_update')
             grid = dict(region=rect(0, 0, 144, 144), size=12, rows=12,
