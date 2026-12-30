@@ -1,7 +1,8 @@
 # WinAct documentation
 
-Start with [installation](../README.md#install-from-source-on-windows), then
-connect your client over stdio using the `observe` profile. For desktop input,
+Choose the [portable Windows x64 ZIP](../README.md#portable-windows-x64) or
+[install from source](../README.md#install-from-source-on-windows). Then
+[connect over stdio](../README.md#start-and-connect) using `observe`. For desktop input,
 read the [security model](security-model.md) before enabling control.
 
 ## Use the server
@@ -35,7 +36,7 @@ read the [security model](security-model.md) before enabling control.
 | Guide | Purpose |
 | --- | --- |
 | [Publication review](publication-review.md) | Current-tree privacy review, cleanup and validation scope. |
-| [Release checklist](release-checklist.md) | Snapshot/package gates and separate Windows acceptance. |
+| [Release checklist](release-checklist.md) | Manual GitHub Actions build, artifact checks, Windows acceptance and publication. |
 | [Provenance](provenance.md) | Source and dependency provenance, existing Apache-2.0 license. |
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Dependency and generated-binding notices. |
 | [Compatibility inventory](migration-matrix.md) | Historical tool names retained by the current registry. |

@@ -6,11 +6,11 @@ screenshots. When you enable input, WinAct can click, type and check whether
 the target window changed. A successful input receipt alone does not prove
 that the application responded.
 
-[Install](#install-from-source-on-windows) · [Connect](#start-and-connect) ·
+[Windows x64 ZIP](#portable-windows-x64) · [Install from source](#install-from-source-on-windows) · [Connect](#start-and-connect) ·
 [Enable input](#enable-input-when-needed) · [Documentation](docs/README.md)
 
-**Pre-alpha, version 0.1.1 · Python 3.11+ · Apache-2.0.** This is a source project
-for supervised desktop automation. Portable tests cover its contracts and safety
+**Pre-alpha · 0.1.1 · Apache-2.0.** The Windows x64 ZIP bundles Python.
+Source installs require Python 3.11+. Portable tests cover contracts and safety
 logic; they do not establish reliability across real Windows applications. See
 [known limitations](docs/troubleshooting.md) and the
 [publication review](docs/publication-review.md).
@@ -42,6 +42,30 @@ and cannot be added to the full profile. Input and file access need explicit
 configuration. The server itself does not require an LLM API key; your MCP
 client supplies the agent/model.
 
+## Portable Windows x64
+
+Download [WinAct-0.1.1-windows-x64.zip](https://github.com/WhisperWind22/winact-mcp/releases/download/v0.1.1-rc.1/WinAct-0.1.1-windows-x64.zip)
+and [SHA256SUMS.txt](https://github.com/WhisperWind22/winact-mcp/releases/download/v0.1.1-rc.1/SHA256SUMS.txt)
+from [v0.1.1-rc.1](https://github.com/WhisperWind22/winact-mcp/releases/tag/v0.1.1-rc.1).
+This preview is **unsigned**. A checksum verifies the download against the
+manifest, not the publisher's identity.
+
+Open PowerShell in the download directory. Use a new destination for each build:
+
+```powershell
+$zip = 'WinAct-0.1.1-windows-x64.zip'
+$expected = Get-Content .\SHA256SUMS.txt | Where-Object { $_.EndsWith("  $zip") }
+if ($expected -ne "$((Get-FileHash $zip -Algorithm SHA256).Hash)  $zip") {
+    throw 'Missing or incorrect ZIP checksum. Do not run this build.'
+}
+Expand-Archive -LiteralPath $zip -DestinationPath .\winact-rc1 -ErrorAction Stop
+.\winact-rc1\WinAct\WinAct.exe --version
+```
+
+The executable reports `winact-mcp 0.1.1`. Keep `_internal` next to `WinAct.exe`.
+[Connect your client](#start-and-connect) without installing Python or running
+the signed deployment installer.
+
 ## Install from source on Windows
 
 Download or clone this repository, open PowerShell in its directory, and run:
@@ -59,8 +83,9 @@ No PyPI download or prebuilt executable is assumed by these instructions.
 
 ## Start and connect
 
-For a first session, set your MCP client's command to the absolute path of
-`.venv\Scripts\winact-mcp.exe` and use these arguments:
+Set your MCP client's command to the absolute path of the extracted
+`winact-rc1\WinAct\WinAct.exe` or the source install's `.venv\Scripts\winact-mcp.exe`.
+Start with these read-only arguments:
 
 ```text
 --serve --transport stdio --tool-profile observe
@@ -71,7 +96,8 @@ The client owns the process and protocol pipes. Logs use stderr. See the
 [usage guide](docs/usage.md). To send input, switch to `--tool-profile desktop`
 and pass `--config` with an external TOML path.
 
-For a client that connects over HTTP instead, start the server in PowerShell:
+For HTTP, start the server in PowerShell. The examples below use the source
+install; substitute `.\winact-rc1\WinAct\WinAct.exe` for the portable build:
 
 ```powershell
 .\.venv\Scripts\winact-mcp.exe --serve --host 127.0.0.1 --port 8767
@@ -94,9 +120,9 @@ the [usage guide](docs/usage.md) includes a direct Python MCP connection example
 | `--serve --transport sse` | `http://127.0.0.1:8767/sse` |
 | `--serve-dual` | HTTP on `8767/mcp`, SSE on `8766/sse` |
 
-The CLI reserves desktop control for a `full` or `desktop` server, even with
-input disabled; a second controlling server must wait for it to stop. An
-`observe` server does not reserve control. Native ownership and desktop behavior
+The CLI reserves desktop control for `full`, `desktop`, `poe2` and `wow`, even
+with input disabled. Stop the current controller before starting another.
+`observe` and `diagnostics` do not reserve control. Native ownership and desktop behavior
 still require the [Windows acceptance plan](docs/windows-validation-plan.md).
 
 A client running on another computer cannot reach
@@ -115,10 +141,17 @@ Older servers could bundle `move_verified` and `inspect_item` under `checked`;
 using advertised gate metadata, not version numbers. `unavailable` means
 the evidence was missing or inconclusive.
 
-Use `--extension checked` for [frame-bound observations and clicks](docs/usage.md#checked-operations).
-Game-specific tools stay hidden unless requested. Enable `--extension wow` or
-`--extension poe2` independently, or pass both. `poe2` includes the shared
-[grid inventory tools](docs/usage.md#gaming-inventory-tools) and `checked`.
+### Choosing a game profile
+
+For [PoE 2 inventory inspection](docs/usage.md#inspect-items-in-compact-poe-2),
+choose `--tool-profile poe2`. It includes [checked operations](docs/usage.md#checked-operations)
+and [grid inventory tools](docs/usage.md#gaming-inventory-tools). For WoW alone,
+choose `--tool-profile wow`. Reconnect the client after a profile change and
+refresh `tools/list`. Use `tool_help` for advanced options, not before every call.
+
+For both games, general desktop tools alongside a game, or a client that only
+reads text blocks, use `full` with `--extension poe2`, `--extension wow` or both.
+Use `--extension checked` alone for frame-bound input without a game parser.
 
 Use `winact-mcp --doctor --json` to check installed prerequisites and
 configuration. Doctor does not capture the desktop, send input or certify
@@ -160,8 +193,10 @@ Start with that file (replace the example path):
 ```
 
 Acquire a control lease before input and pass its token as `control_lease_token`
-to input calls. Observe the target, activate the intended window, and use the
-tool's `force` argument when the configured policy requires it. Finish with
+to input calls. Activate the intended window, then obtain a fresh `observe`
+frame for [checked input](docs/usage.md#checked-operations). An overview or
+retrieved original image cannot authorize input. Use the tool's `force`
+argument only when the configured policy requires it. Finish with
 `stop_all_input` and release the lease. The
 [usage guide](docs/usage.md) explains the sequence and result statuses.
 
@@ -199,7 +234,8 @@ See the [release checklist](docs/release-checklist.md).
 The project retains the [Apache-2.0 license](LICENSE) and
 [third-party notices](THIRD_PARTY_NOTICES.md).
 
-This checkout does not imply a published PyPI package or a verified portable
-Windows release. The [Windows acceptance plan](docs/windows-validation-plan.md)
+The [GitHub Actions build](docs/release-checklist.md#build-a-windows-candidate-on-github)
+is started manually. It does not publish to GitHub Releases or PyPI.
+The [Windows acceptance plan](docs/windows-validation-plan.md)
 separates installed-artifact checks, native debugging and semantic actions that
 remain to be implemented.

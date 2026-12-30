@@ -41,6 +41,32 @@ private paths, identities, hosts, tokens, raw logs, screenshots or client config
 in public files or release artifacts. The supported server boundary remains
 localhost; publication does not authorize LAN listeners or remote bridges.
 
+## Build a Windows candidate on GitHub
+
+The [Windows build workflow](../.github/workflows/release-candidate.yml)
+runs only on `workflow_dispatch`. Pushing to `main` or creating a `v*` tag
+does **not** build or publish a release.
+
+1. Open [Actions → Build Windows Release Candidate](https://github.com/WhisperWind22/winact-mcp/actions/workflows/release-candidate.yml),
+   choose **Run workflow**, select the reviewed branch and start the run.
+   Equivalent CLI command for `main`: `gh workflow run release-candidate.yml --ref main`.
+2. Verify the run's full commit SHA against the intended revision. Download
+   `winact-mcp-rc-x64-<full-commit-sha>` from the run's **Artifacts** section
+   within 14 days. Extract this outer archive; the portable ZIP is inside.
+3. Check the wheel, source distribution and portable ZIP against `SHA256SUMS.txt`.
+   Keep `build-environment.txt` and `build-summary.md` for review. The job uses
+   Python 3.12 x64 on `windows-latest` and checks packaging and artifact contents.
+   It does not sign the executable or test interactive desktop behavior.
+4. Follow the gates below. For an authorized GitHub preview, create a draft
+   prerelease targeting the **same commit**, not a moving branch. Attach the
+   original ZIP, wheel, source distribution and `SHA256SUMS.txt`. State that the
+   ZIP is unsigned and identify any outstanding Windows checks. After publication,
+   download the assets again and compare their hashes with the reviewed manifest.
+
+The [v0.1.1-rc.1 prerelease](https://github.com/WhisperWind22/winact-mcp/releases/tag/v0.1.1-rc.1)
+uses [build 50046308047](https://github.com/WhisperWind22/winact-mcp/actions/runs/50046308047).
+Its package version is `0.1.1`; use the tag and checksum to distinguish builds.
+
 ## Gate order
 
 Run gates in this order and stop on failure unless a downstream gate is needed to diagnose the same failure:
