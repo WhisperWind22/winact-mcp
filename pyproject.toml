@@ -32,7 +32,7 @@ winact-mcp = "winact_mcp.cli:main"
 dev = [
     "build>=1.2",
     "pytest>=8",
-    "ruff==0.17.5",
+    "ruff==0.17.8",
     "mypy>=1.10",
     "numpy>=1.24",
     "pillow>=10",
@@ -74,7 +74,7 @@ pythonpath = ["src", "scripts", "."]
 mypy_path = ["src", "scripts"]
 
 [tool.ruff]
-required-version = "==0.17.5"
+required-version = "==0.17.8"
 target-version = "py311"
 
 [tool.ruff.lint]
