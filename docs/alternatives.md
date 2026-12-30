@@ -38,13 +38,11 @@ scope is not a prerequisite for publishing WinAct.
 
 ## Current WinAct gaps
 
-**Installation:** the documented route installs from source with Python 3.11+
-and the Windows extra. OCR additionally needs Tesseract. The optional Rust
-capture sidecar has a separate build/path configuration. A manual
-[release-candidate workflow](../.github/workflows/release-candidate.yml) prepares
-an unsigned Windows x64 bundle; the existence of that workflow is not a tested
-public download. Validate the exact package on a clean Windows host before
-claiming a portable release.
+**Installation:** the [Windows x64 preview](../README.md#portable-windows-x64)
+bundles Python but is unsigned. Source installs require Python 3.11+ and the
+Windows extra. OCR additionally needs Tesseract. The optional Rust capture
+sidecar has a separate build/path configuration. See the
+[Windows validation plan](windows-validation-plan.md) for clean-host checks.
 
 **Semantic actions:** `ui_snapshot`, `ui_find` and `ui_read` use a native COM
 adapter and supervised process, but only in the opt-in stdio observe profile.

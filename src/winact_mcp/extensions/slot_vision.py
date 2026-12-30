@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 
+from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.state.frames import Rectangle
 
 
@@ -158,6 +159,54 @@ def _score(actual: Any, expected: Any) -> float:
     return score
 
 
+def _stack_score(actual: Any, expected: Any) -> float:
+    """The cursor re-typesets the white count independently of the item art."""
+    from PIL import Image
+
+    h, w = expected.shape[:2]
+    if actual.shape != expected.shape or h != w or h < 60 or placement_tint(actual) is None:
+        return 0.0
+    margin, end = h // 20, 2 * h // 5
+
+    def count(image: Any) -> Any:
+        # Only normalize clearly separated, high-contrast glyphs. Do not
+        # discard the corner when the badge is missing or runs into the art.
+        patch = image[margin:end, margin:end].min(axis=2)
+        y, x = np.nonzero(patch > 175)
+        if not x.size:
+            return None
+        left, right, top, bottom = x.min(), x.max() + 1, y.min(), y.max() + 1
+        if (min(left, top) == 0 or max(right, bottom) == len(patch)
+                or bottom - top < h // 6 or right - left < h // 12):
+            return None
+        glyphs = Image.fromarray(patch[top:bottom, left:right])
+        return np.asarray(glyphs.resize((12, 12), Image.Resampling.BILINEAR))[:, :, None]
+
+    stored, held = count(expected), count(actual)
+    if stored is None or held is None:
+        return 0.0
+    digits = _correlation(stored, held)
+    if digits < .90:
+        return 0.0
+
+    # Compare both arms of the remaining L at the same native-pixel offset.
+    # A matching number alone must never authorize placement.
+    bottom = expected[end:-margin, margin:-margin]
+    right = expected[margin:-margin, end:-margin]
+    if not _textured(bottom) or not _textured(right):
+        return 0.0
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            lower = actual[end+dy:h-margin+dy, margin+dx:w-margin+dx]
+            score = _correlation(lower, bottom)
+            if score >= .90:
+                side = actual[margin+dy:h-margin+dy, end+dx:w-margin+dx]
+                match = min(digits, score, _correlation(side, right))
+                if match >= .90:
+                    return match
+    return 0.0
+
+
 def follow_match(actual: Any, carried: Any) -> bool:
     """Verify that the observed sprite, not the previous background, followed."""
     h, w = carried.shape[:2]
@@ -171,6 +220,111 @@ def follow_match(actual: Any, carried: Any) -> bool:
     return _score(actual, carried) >= .90
 
 
+def gem_art_matches(actual: Any, expected: Any) -> bool:
+    """Match the entire native gem, with separate evidence from its outer rim."""
+    from PIL import Image
+
+    if actual.shape != expected.shape or actual.shape != (48, 48, 3):
+        return False
+    if same_pixels(actual, expected):
+        return _textured(expected[1:-1, 1:-1])
+    if _score(actual, expected) < .90:
+        return False
+
+    def reduced(pixels: Any) -> Any:
+        return np.asarray(Image.fromarray(pixels).resize((24, 24), Image.Resampling.BILINEAR))
+
+    def perimeter(pixels: Any) -> Any:
+        return np.concatenate((pixels[:5].reshape(-1, 3), pixels[-5:].reshape(-1, 3),
+                               pixels[5:-5, :5].reshape(-1, 3), pixels[5:-5, -5:].reshape(-1, 3)))
+
+    # Filter subpixel differences without cropping the borders, then demand a
+    # separate native rim match so an intact centre can't hide a replaced edge.
+    return (_correlation(reduced(actual), reduced(expected)) >= .90
+            and _correlation(perimeter(actual), perimeter(expected)) >= .70)
+
+
+def art_fits(actual: tuple[int, int], original: tuple[int, int]) -> bool:
+    h, w = actual
+    oh, ow = original
+    return (min(h, w, oh, ow) >= 24 and .65 <= h / oh <= 1.55 and .65 <= w / ow <= 1.55
+            and abs(w * oh - h * ow) <= .15 * max(w * oh, h * ow))
+
+
+def resize_art(original: Any, width: int, height: int) -> Any:
+    """Resample item artwork, never empty-slot evidence."""
+    if original.shape[:2] == (height, width):
+        return original
+    from PIL import Image
+
+    return np.asarray(Image.fromarray(original).resize((width, height), Image.Resampling.BILINEAR))
+
+
+def sprite_matches(observed: Any, original: Any) -> bool:
+    """Match artwork across compatible scales."""
+    h, w = observed.shape[:2]
+    return art_fits((h, w), original.shape[:2]) and follow_match(observed, resize_art(original, w, h))
+
+
+def locate_sprite(pixels: Any, nominal: Rectangle, original: Any,
+                  limit: Rectangle | None = None, *, gem: bool = False) -> Rectangle | None:
+    """Measure translation from artwork edges, then verify the complete candidate."""
+    w, h = nominal.width, nominal.height
+    expected = resize_art(original, w, h)
+    observed = nominal.crop(pixels)
+    fits = art_fits((h, w), original.shape[:2])
+    matches = gem_art_matches if gem else follow_match
+    if same_pixels(observed, expected) and fits and matches(expected, expected):
+        return nominal
+    channel = expected[..., 0].astype(np.int16)
+    gradients = channel[1:-1, 2:] - channel[1:-1, :-2]
+    edges = abs(gradients) >= 22
+    if gem:
+        margin = 5  # Native 48px art; gradient coordinates already omit one border pixel.
+        edges[:margin] = edges[-margin:] = False
+        edges[:, :margin] = edges[:, -margin:] = False
+    y, x = np.nonzero(edges)
+    if x.size < 24:
+        return nominal if fits and matches(observed, expected) else None
+    step = max(1, (x.size + 319) // 320)
+    x, y = x[::step] + 1, y[::step] + 1
+    reference = channel[y, x + 1] - channel[y, x - 1]
+    height, width = pixels.shape[:2]
+    radius = min(12, w // 6, h // 6)
+    left, top = (limit.left, limit.top) if limit else (0, 0)
+    right, bottom = (limit.left + limit.width, limit.top + limit.height) if limit else (width, height)
+    xs = np.arange(max(left, nominal.left-radius), min(right-w, nominal.left+radius) + 1)
+    ys = np.arange(max(top, nominal.top-radius), min(bottom-h, nominal.top+radius) + 1)
+    xx, yy = np.meshgrid(xs, ys)
+    gx, gy = xx.ravel(), yy.ravel()
+    if not gx.size:
+        return None
+    delta = np.subtract(pixels[gy[:, None] + y, gx[:, None] + x + 1, 0],
+                        pixels[gy[:, None] + y, gx[:, None] + x - 1, 0], dtype=np.float32)
+    # A uniform colour cast cancels in the edge response.
+    weights = reference.astype(np.float32)
+    scores = (delta @ weights) / np.maximum(np.linalg.norm(delta, axis=1) * np.linalg.norm(weights), 1.)
+    best = int(scores.argmax())
+    alternative = (abs(gx-gx[best]) > 2) | (abs(gy-gy[best]) > 2)
+    if scores[best] < .72 or (alternative.any() and scores[alternative].max() >= scores[best] - .025):
+        return None
+    candidate = nominal.model_copy(update={"left": int(gx[best]), "top": int(gy[best])})
+    matched = candidate.crop(pixels)
+    return candidate if fits and matches(matched, expected) else None
+
+
+def inventory_cell_art_score(actual: Any, expected: Any) -> float:
+    """Native single-cell sprites can change their transparent outer backing."""
+    if actual.shape != expected.shape or not all(70 <= side <= 71 for side in actual.shape[:2]):
+        return 0.0
+    h, w = actual.shape[:2]
+    center = np.s_[h//2-24:h//2+24, w//2-24:w//2+24]
+    core = _score(actual[center], expected[center])
+    # Corroborate the enclosed art with the broad silhouette. A matching
+    # centre pasted into a foreign border must not authorize placement.
+    return core if core >= .90 and _score(actual, expected) >= .80 else 0.0
+
+
 def held_evidence(pixels: Any, slot: Rectangle, item: Any) -> tuple[int, float, bool | None]:
     """Return verified sprite scale, visual similarity, and placement feedback."""
     native = slot.crop(pixels)
@@ -179,6 +333,8 @@ def held_evidence(pixels: Any, slot: Rectangle, item: Any) -> tuple[int, float, 
     if abs(h - slot.height) > 1 or abs(w - slot.width) > 1:
         return 0, 0.0, None
     score = _score(native, item)
+    if score < .90:
+        score = _stack_score(native, item)
     if score >= .90:
         return 1, score, placement_tint(native)
     if min(h, w) >= 10 and x >= w and y >= h and x + w <= pixels.shape[1] and y + h <= pixels.shape[0]:

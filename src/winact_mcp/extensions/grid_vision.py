@@ -168,15 +168,21 @@ class GridChanges:
         now = time.monotonic()
         self._entries = {k: v for k, v in self._entries.items() if v[0] > now}
         layout = data if "cell_centers" in data else geometry(region, size, rows)
-        identity = (frame.window, frame.region, layout["grid"])
+        identity = (frame.window, frame.region, frame.foreground_generation, layout["grid"])
         previous = self._entries.get(since_id) if since_id is not None else None
         if since_id is not None and (previous is None or previous[1] != identity):
             raise FrameRefusal("grid_snapshot_mismatch")
         xs, ys = layout["x_edges"], layout["y_edges"]
         digests = []
         changed = []
-        points = []
-        occupancy = data.get("occupancy")
+        points = {}
+        empty = {(cell["column"], cell["row"]) for cell in data.get("empty_cells", ())}
+        footprints = {
+            (x, y): point
+            for item, point in zip(data.get("footprints", ()), data.get("points", ()), strict=True)
+            for y in range(item["row"], item["row"] + item["height"])
+            for x in range(item["column"], item["column"] + item["width"])
+        }
         for index, point in enumerate(layout["cell_centers"]):
             y, x = divmod(index, size)
             tile = frame.pixels[ys[y]:ys[y+1], xs[x]:xs[x+1]]
@@ -185,11 +191,14 @@ class GridChanges:
             if previous and previous[2][index] == digest:
                 continue
             changed.append({"column": x+1, "row": y+1})
-            if occupancy is None or occupancy[y][x] != "empty":
-                points.append(point)
+            if (x+1, y+1) not in empty:
+                # A changed tile of a known multi-cell item schedules its
+                # footprint once. An estimated empty tile is still unproved.
+                inspect = footprints.get((x+1, y+1), point)
+                points[inspect["id"]] = inspect
         frame.check_age()
         if len(self._entries) >= 4:
             del self._entries[next(iter(self._entries))]
         key = secrets.token_hex(16)
         self._entries[key] = (now + 120, identity, digests)
-        data.update(snapshot_id=key, changed_cells=changed, changed_points=points)
+        data.update(snapshot_id=key, changed_cells=changed, changed_points=list(points.values()))

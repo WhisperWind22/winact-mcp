@@ -361,7 +361,12 @@ class TrialDesktop(_TransferDesktop, GestureDesktop):
         self.active = 0
         self.skill_panel = False
         self.fail_capture = False
+        self.original_copies = 0
         self.pixels[8:12, 12:16] = 132
+        if failure == "occupied_return":
+            self.pixels[8:12, 20:24] = 60
+        if failure == "occupied_probe":
+            self.held = 132
         self.pixels[1, 3] = 20
         self.pixels[5, 3:5] = np.arange(60, 62)[:, None]
         self.pixels[19, 4:11] = np.arange(65, 72)[:, None]
@@ -381,6 +386,8 @@ class TrialDesktop(_TransferDesktop, GestureDesktop):
                     "chaos_resistance": 83}.get(key, 25)
             if self.failure == "lost_requirement_bonus" and column == 13 and self.pixels[8, 4, 0] == 0:
                 base = 27
+            if key == "mana" and self.pixels[8, 4, 0] == 132:
+                base = 29
             same_life = key == "life" and (
                 self.failure == "same_stat_initial"
                 or self.failure == "same_stat_after" and self.pixels[8, 4, 0] == 132
@@ -402,10 +409,19 @@ class TrialDesktop(_TransferDesktop, GestureDesktop):
             raise RuntimeError("test capture failure during rollback verification")
         return super().capture(**kwargs)
 
+    def move_to(self, x, y, duration):
+        super().move_to(x, y, duration)
+        if self.failure == "late_occupied_return" and self.cursor == (-34, 10) and self.original_copies == 2:
+            self.pixels[8:12, 20:24] = 60
+
     def hotkey(self, *keys):
         box = _SLOTS[self.cursor]
         value = self.pixels[box["top"], box["left"], 0]
         self.copy = {144: ITEM, 132: _CANDIDATE}.get(value)
+        if value == 144:
+            self.original_copies += 1
+        if value == 132 and self.failure == "stale_candidate" and self.pixels[8, 20, 0] == 144:
+            self.copy = _CANDIDATE.replace("Rapid Pace", "Stale Pace")
         super().hotkey(*keys)
 
     def click(self, x, y, **kwargs):
@@ -416,8 +432,12 @@ class TrialDesktop(_TransferDesktop, GestureDesktop):
             crop[:] = self.held
             self.held = 0
         else:
+            if self.failure == "original_stuck":
+                return
             self.held = int(crop[0, 0, 0])
             crop[:] = 0
+            if self.failure == "untouched_slot_changed":
+                self.pixels[8:12, 12:16] = 133
             if self.failure == "lost_sprite" and self.held == 132:
                 self.held = 0
         self.draw_stats()
@@ -425,11 +445,13 @@ class TrialDesktop(_TransferDesktop, GestureDesktop):
 
 @pytest.mark.parametrize("failure", [
     None, "lost_sprite", "rollback_capture", "lost_requirement_bonus", "same_stat_initial", "same_stat_after",
+    "occupied_return", "occupied_probe", "late_occupied_return", "original_stuck", "untouched_slot_changed",
+    "stale_candidate",
 ])
 def test_try_equipment_rolls_back_both_items_only_when_cursor_and_slots_are_verified(monkeypatch, failure):
     desktop = TrialDesktop(failure)
     _reader(monkeypatch, {20: "Character", 21: "I", 24: "II", 22: "62%", 23: "47%", 28: "61%",
-                          25: "100", 26: "60", 27: "36", 125: "101", 127: "37",
+                          25: "100", 26: "60", 27: "36", 29: "105", 125: "101", 127: "37", 129: "106",
                           62: "Skills", 65: "Shot", 66: "16", 67: "None", 68: "2", 69: "On", 70: "Off", 71: "Enabled",
                           **{i: "75%" for i in range(80, 84)}, **{i: "76%" for i in range(180, 184)}})
     extra_stats = {key: rect(6 + i, 5, 1, 1) for i, key in enumerate(s for s in STAT_FIELDS if s != "evasion_percent")}
@@ -449,7 +471,22 @@ def test_try_equipment_rolls_back_both_items_only_when_cursor_and_slots_are_veri
         data = result["data"]
         clicks = [event[1] for event in desktop.events if event[0] == "click"]
         assert data["accepted"] is False, result
-        if failure in {"same_stat_initial", "same_stat_after"}:
+        if failure in {"occupied_return", "occupied_probe"}:
+            error = "trial_slots_unverified" if failure == "occupied_return" else "cursor_or_inventory_unverified"
+            assert result["error"] == error and not desktop.events
+            assert data["cursor_state"] == "unknown" and data["rollback_verified"] is None
+        elif failure in {"original_stuck", "untouched_slot_changed", "stale_candidate", "late_occupied_return"}:
+            reason, attempts = {"original_stuck": ("pickup_unverified", 1),
+                                "untouched_slot_changed": ("trial_slots_changed", 1),
+                                "stale_candidate": ("source_description_mismatch", 2),
+                                "late_occupied_return": ("destination_occupied", 0)}[failure]
+            assert result["error"] == "rollback_state_unknown" and data["trial_error"] == reason, result
+            assert data["manual_inspection_required"] and data["cursor_state"] == "unknown"
+            assert not data["rollback_verified"]
+            assert clicks == [(-34, 10), (-18, 10)][:attempts]
+            if failure in {"untouched_slot_changed", "original_stuck"}:
+                assert "continuation_id" not in data["moves"][-1] and desktop.lease.recovery_pending()
+        elif failure in {"same_stat_initial", "same_stat_after"}:
             assert result["error"] == "trial_stats_unverified", result
             assert desktop.active == 0 and not desktop.skill_panel and not desktop.held
             assert desktop.pixels[8, [4, 12, 20], 0].tolist() == [144, 132, 0]
@@ -467,6 +504,7 @@ def test_try_equipment_rolls_back_both_items_only_when_cursor_and_slots_are_veri
             assert result["error"] == "rollback_state_unknown", result
             assert data["rollback_verified"] is False and data["cursor_state"] == "unknown"
             assert clicks == [(-34, 10), (-18, 10), (-26, 10)]
+            assert "continuation_id" not in data["moves"][-1] and desktop.lease.recovery_pending()
         elif failure == "rollback_capture":
             assert result["error"] == "operation_unavailable", result
             assert data["rollback_verified"] is False and data["manual_inspection_required"]
@@ -479,6 +517,8 @@ def test_try_equipment_rolls_back_both_items_only_when_cursor_and_slots_are_veri
         else:
             assert result["status"] == "ok", result
             assert data["violations"][0]["weapon_set"] == "II" and data["violations"][0]["after"] == 47
+            assert data["changes"]["II"]["evasion_percent"] == {"before": 61, "after": 47, "delta": -14}
+            assert data["changes"]["II"]["mana"] == {"before": 101, "after": 106, "delta": 5}
             assert data["rollback_verified"] and desktop.active == 0 and not desktop.skill_panel
             assert clicks == [(-34, 10), (-18, 10), (-26, 10), (-34, 10),
                               (-34, 10), (-26, 10), (-18, 10), (-34, 10)]

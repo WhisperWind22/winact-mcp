@@ -16,7 +16,7 @@ from winact_mcp.extensions.poe2_snapshot_session import Session
 from winact_mcp.extensions.poe2_snapshots import (
     active_set, character_values, select_set, skills_values, validate_character, validate_skills,
 )
-from winact_mcp.extensions.slot_vision import slot_match, tiled_slot_match
+from winact_mcp.extensions.slot_vision import tiled_slot_match
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FrameRefusal, FrameStore, Rectangle
 
@@ -83,34 +83,34 @@ class Trial:
         validate_character(run, character)
         validate_skills(run, skills)
 
+    def _check_slots(self) -> None:
+        p, pixels = self.positions, self.run.pixels
+        if (not self.skills_closed or not same_pixels(p.guard.crop(pixels), self.inventory_guard)
+                or not same_pixels(p.empty_reference.crop(pixels), self.empty)
+                or not all(same_pixels(box.crop(pixels), expected)
+                           for box, expected in zip(self.slots, self.expected, strict=True))):
+            raise FrameRefusal("trial_slots_changed")
+
     def probe(self) -> None:
-        p = self.positions
-        run = self.run
+        p, run = self.positions, self.run
+        self.data["cursor_state"] = "unknown"
         if run.op.frame.cursor != run.op.frame.screen(p.cursor_probe.center):
             raise FrameRefusal("cursor_unverified")
-        pixels = run.capture()
-        if (not same_pixels(p.guard.crop(pixels), self.inventory_guard)
-                or not slot_match(p.empty_reference.crop(pixels), self.empty)
-                or not tiled_slot_match(p.cursor_probe.crop(pixels), self.empty)):
-            self.data["cursor_state"] = "unknown"
+        run.capture()
+        self._check_slots()
+        if not tiled_slot_match(p.cursor_probe.crop(run.pixels), self.empty):
             raise FrameRefusal("cursor_or_inventory_unverified")
         self.data["cursor_state"] = "empty"
 
     def slots_verified(self) -> None:
-        p = self.positions
-        self.run.capture()
-        if (not self.skills_closed or not same_pixels(p.guard.crop(self.run.pixels), self.inventory_guard)
-                or not all(slot_match(box.crop(self.run.pixels), expected)
-                           for box, expected in zip(self.slots, self.expected, strict=True))):
-            raise FrameRefusal("trial_slots_changed")
-        if self.run.op.frame.cursor != self.run.op.frame.screen(p.cursor_probe.center):
-            # Moving the pointer cannot pick up or place an item. A carried item
-            # must be absent on the independent probe before any click.
-            self.run.hover(p.cursor_probe, ())
+        p, run = self.positions, self.run
+        self.data["cursor_state"] = "unknown"
+        if run.op.frame.cursor != run.op.frame.screen(p.cursor_probe.center):
+            # Prove the observed slots still match before parking the pointer.
+            run.capture()
+            self._check_slots()
+            run.hover(p.cursor_probe, ())
         self.probe()
-        if not all(slot_match(box.crop(self.run.pixels), expected)
-                   for box, expected in zip(self.slots, self.expected, strict=True)):
-            raise FrameRefusal("trial_slots_changed")
 
     def description(self, slot: Rectangle, fingerprint: str) -> dict[str, Any]:
         self.slots_verified()
@@ -139,15 +139,17 @@ class Trial:
         self.data["cursor_state"] = "unknown"
         transfer_completed = False
         try:
-            transfer(child, self.store, "poe2", source, dest, p.empty_reference, p.guard, p.cursor_probe, fingerprint)
+            transfer(child, self.store, "poe2", source, dest, p.empty_reference, p.guard, p.cursor_probe, fingerprint,
+                     unchanged=tuple(box for box in self.slots if box not in (source, dest)))
             if not (row["effect_verified"] and row.get("source_confirmed") and row.get("destination_confirmed")
                     and row.get("cursor_verified") and row["cursor_state"] == "empty"):
                 raise FrameRefusal("trial_move_unverified")
-            # transfer parks at the checked probe, after checking the new item
-            # copy. Re-observe that exact parking position and the same window.
-            run.capture(op.frame.screen(p.cursor_probe.center))
+            # Recheck against the transfer's proved transition, not against a
+            # subsequent arbitrary capture. Never rebaseline the untouched slot.
+            op.frame = child.frame
+            self.expected = tuple(box.crop(child.frame.pixels) if box in (source, dest) else expected
+                                  for box, expected in zip(self.slots, self.expected, strict=True))
             self.probe()
-            self.expected = tuple(box.crop(run.pixels) for box in self.slots)
             self.phase = phase
             self.data["last_confirmed_step"] = phase
             transfer_completed = True
@@ -226,6 +228,7 @@ class Trial:
             raise FrameRefusal("rollback_state_unknown")
         # No simultaneous exchange and no hotkey that chooses a placement.
         # Both inverse moves must reverify the exact instance and empty cursor.
+        self.slots_verified()
         select_set(run, self.character, self.original)
         if self.phase == "candidate_equipped":
             self.move(p.equipped, p.candidate, p.candidate_fingerprint, "candidate_returned")
@@ -234,7 +237,7 @@ class Trial:
         # stats. Read it after a checked switch back, using the same two taps.
         restored, restored_gems = self.sets(gems=True, original_last=True)
         self.slots_verified()
-        slots_restored = all(slot_match(box.crop(run.pixels), initial)
+        slots_restored = all(same_pixels(box.crop(run.pixels), initial)
                              for box, initial in zip(self.slots, self.original_slots, strict=True))
         self.data.update(restored=restored, rollback_verified=slots_restored and restored == before and restored_gems == gems,
                          original_items_restored=slots_restored, original_weapon_set=self.original)
@@ -270,7 +273,12 @@ class Trial:
                         violations.append({"stat": "working_skill", "skill": key[0], "weapon_set": weapon_set,
                                            "missing_instances": count})
                 self.slots_verified()
-                self.data.update(after=after, violations=violations, unknown_constraints=unknown,
+                changes = {
+                    weapon_set: {key: {"before": original, "after": values[key], "delta": values[key] - original}
+                                 for key, original in before[weapon_set].items() if values[key] != original}
+                    for weapon_set, values in after.items()
+                }
+                self.data.update(after=after, violations=violations, unknown_constraints=unknown, changes=changes,
                                  gems={"before": _gem_payload(gems), "after": _gem_payload(after_gems)})
                 if not violations and not unknown:
                     self.data.update(accepted=True, effect_verified=True, last_confirmed_step="trial_verified")
@@ -288,7 +296,14 @@ class Trial:
         if self.phase == "unknown":
             self.data["rollback_verified"] = False
             raise FrameRefusal("rollback_state_unknown") from error
+        # Unknown inventory evidence is never authority for inverse input,
+        # even if a later observation might make the pixels look familiar.
         if self.phase in {"original_reserved", "candidate_equipped"}:
+            if error is not None and (self.data["cursor_state"] == "unknown" or str(error) not in {
+                "trial_stats_unverified", "skill_coverage_unverified", "gem_state_unverified", "insufficient_control_budget",
+            }):
+                self.data.update(rollback_verified=False, manual_inspection_required=True, cursor_state="unknown")
+                raise error
             try:
                 self.rollback(before, gems)
             finally:

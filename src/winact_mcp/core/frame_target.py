@@ -47,6 +47,54 @@ def same_pixels(a: Any, b: Any) -> bool:
     return bool(np.array_equal(a, b))
 
 
+class GuardChanged(FrameRefusal):
+    """An exact observation guard failed; report statistics, never pixel values."""
+
+    def __init__(self, index: int, region: Rectangle, source: str, old: Any, new: Any) -> None:
+        import numpy as np
+
+        super().__init__("guard_changed")
+        changed = max_delta = 0
+        # Bound scratch space even if this guard covers the entire window.
+        for y in range(0, region.height, 128):
+            delta = np.subtract(new[y:y + 128], old[y:y + 128], dtype=np.int16)
+            np.abs(delta, out=delta)
+            changed += int(np.count_nonzero(np.any(delta, axis=2)))
+            max_delta = max(max_delta, int(delta.max()))
+        total = region.width * region.height
+        self.detail: dict[str, Any] = {
+            "guard_index": index,
+            "region": region.model_dump(),
+            "source": source,
+            "changed_pixels": changed,
+            "total_pixels": total,
+            "changed_ratio": changed / total,
+            "max_channel_delta": max_delta,
+            "guidance": (
+                "Take a fresh observe with guard_regions around stable target landmarks, "
+                "or narrow the capture to the panel with observe.region. Keep strict checks enabled."
+                if source == "whole_capture" else
+                "Take a fresh observe with guard_regions on stable landmarks that still identify "
+                "the intended panel or control. Keep strict checks enabled."
+            ),
+        }
+        if source == "explicit_landmark" and min(region.width, region.height) >= 9:
+            # Only consider the center of a caller-selected landmark, not
+            # an arbitrary quiet area of a window. It is a hint, not evidence.
+            width, height = max(9, region.width // 2), max(9, region.height // 2)
+            x, y = (region.width - width) // 2, (region.height - height) // 2
+            center = old[y:y + height, x:x + width]
+            if same_pixels(center, new[y:y + height, x:x + width]) and np.any(center != center[0, 0]):
+                self.detail["candidate_guard_region"] = Rectangle(
+                    left=region.left + x, top=region.top + y, width=width, height=height,
+                ).model_dump()
+                self.detail["guidance"] = (
+                    "The candidate was unchanged in these two captures. Use it in guard_regions "
+                    "on a fresh observe only if you can verify that it still identifies the intended "
+                    "panel or control. Keep strict checks enabled."
+                )
+
+
 class FrameTarget:
     def __init__(self, backends: Mapping[str, Any], capture: Callable[[CaptureRegion], Any]) -> None:
         self._backends = backends
@@ -158,8 +206,9 @@ class FrameTarget:
         return scope
 
     def observe(self, hwnd: int, region: Rectangle | None, *, ttl_seconds: int = FRAME_TTL,
-                sample_points: tuple[Point, ...] = (), actionable: bool = True) -> Frame:
-        generation = self._foreground_generation() if actionable else None
+                sample_points: tuple[Point, ...] = (), actionable: bool = True,
+                visible_regions: tuple[Rectangle, ...] = ()) -> Frame:
+        generation = self._foreground_generation() if actionable or visible_regions or sample_points else None
         window, bounds = self._window(hwnd)
         scope = self._scope(window, bounds, region)
         # Point offsets are relative to the actual capture, not the window.
@@ -167,9 +216,18 @@ class FrameTarget:
         cursor = self.cursor()
         if points:
             self._check_window(window, *points)
+        visible = tuple(CaptureRegion(scope.left + r.left, scope.top + r.top, r.width, r.height)
+                        for r in visible_regions)
+        if visible:
+            pending = Frame(window, scope, None, cursor, 0, foreground_generation=generation)
+            if reason := self.regions_unoccluded(pending, visible):
+                raise FrameRefusal(reason)
         frame = Frame(window, scope, self.capture(scope), cursor, time.monotonic() + ttl_seconds,
                       foreground_generation=generation)
-        self.check(frame, *points)
+        if points or not visible:
+            self.check(frame, *points)
+        if visible and (reason := self.regions_unoccluded(frame, visible)):
+            raise FrameRefusal(reason)
         if self.cursor() != cursor:
             raise FrameRefusal("cursor_moved")
         return frame
@@ -235,7 +293,26 @@ class FrameTarget:
             if frame.foreground_generation is not None:
                 self.check(frame)
             return
-        self.validate(frame, frame.guards if pixel_guards else (), (), frame.cursor, {})
+        guards = frame.guards if pixel_guards else frame.guards[:frame.required_guard_count]
+        index = 0
+
+        def match(new: Any, old: Any) -> bool:
+            nonlocal index
+            if not same_pixels(new, old):
+                region = guards[index]
+                if index < frame.required_guard_count:
+                    source = "explicit_landmark"
+                elif (region.left, region.top, region.width, region.height) == (
+                    0, 0, frame.region.width, frame.region.height,
+                ):
+                    source = "whole_capture"
+                else:
+                    source = "result_guard"
+                raise GuardChanged(index, region, source, old, new)
+            index += 1
+            return True
+
+        self.validate(frame, guards, (), frame.cursor, {}, pixel_match=match)
 
     def validate(self, frame: Frame, regions: tuple[Rectangle, ...], points: tuple[Point, ...],
                  cursor: Point, references: Mapping[Rectangle, Rectangle], *,

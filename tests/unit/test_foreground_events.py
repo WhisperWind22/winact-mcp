@@ -17,6 +17,9 @@ class DesktopAPI:
         self.post_available = True
         self.events_after_fence = []
         self.callback = None
+        self.input_callbacks = {}
+        self.input_hooks_available = True
+        self.held_key = 0
         self.user = SimpleNamespace(
             SetWinEventHook=lambda *args: self.set_hook(*args),
             UnhookWinEvent=lambda hook: self.unhook(hook),
@@ -24,11 +27,26 @@ class DesktopAPI:
             GetMessageW=lambda *args: self.get_message(*args),
             DispatchMessageW=lambda *_: 0,
             PostThreadMessageW=lambda *args: self.post(*args),
+            SetWindowsHookExW=lambda kind, callback, *_: self.set_input_hook(kind, callback),
+            UnhookWindowsHookEx=lambda hook: self.input_callbacks.pop(hook, None) is not None,
+            CallNextHookEx=lambda *_: 0,
+            GetLastInputInfo=lambda ref: self.last_input(ref),
+            GetAsyncKeyState=lambda key: 0x8000 if key == self.held_key else 0,
         )
-        kernel = SimpleNamespace(GetCurrentThreadId=lambda: get_ident())
+        kernel = SimpleNamespace(GetCurrentThreadId=lambda: get_ident(), GetModuleHandleW=lambda _: 1)
         monkeypatch.setattr(events.ctypes, "WinDLL", lambda name, **_: self.user if name == "user32" else kernel,
                             raising=False)
         monkeypatch.setattr(events.ctypes, "WINFUNCTYPE", lambda *_: (lambda callback: callback), raising=False)
+
+    def set_input_hook(self, kind, callback):
+        if not self.input_hooks_available:
+            return 0
+        self.input_callbacks[kind] = callback
+        return kind
+
+    def last_input(self, ref):
+        ref._obj.tick = 15
+        return 1
 
     def set_hook(self, first, last, module, callback, pid, thread, flags):
         assert first == last == 3 and (module, pid, thread, flags) == (None, 0, 0, 0)
@@ -109,3 +127,30 @@ def test_focus_hook_failure_returns_no_generation(monkeypatch, install):
     finally:
         monitor.close()
     assert [action for action, _ in api.activity] == (["set", "unhook"] if install else ["set"])
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_input_witness_separates_only_tagged_injected_events(monkeypatch, available):
+    api = DesktopAPI(monkeypatch)
+    api.input_hooks_available = available
+    monitor = events.ForegroundEvents()
+    stamp = events.INPUT_STAMP
+    try:
+        assert monitor.generation() == 0
+        if not available:
+            assert monitor.input_witness() is None
+            return
+        # Native Win32 events can deliver only the low DWORD of dwExtraInfo.
+        press = events._MouseEvent(flags=1, extra=stamp & 0xFFFFFFFF)
+        mimic = events._KeyboardEvent(flags=0, extra=stamp)
+        foreign = events._KeyboardEvent(flags=0x10, extra=stamp ^ 1)
+        api.input_callbacks[14](0, 0x0200, events.ctypes.addressof(press))
+        api.input_callbacks[14](0, 0x0201, events.ctypes.addressof(press))
+        api.input_callbacks[13](0, 0x0100, events.ctypes.addressof(mimic))
+        api.input_callbacks[13](0, 0x0100, events.ctypes.addressof(foreign))
+        assert monitor.input_witness() == (2, 1, 1, 15)
+        api.held_key = 0x10
+        assert monitor.input_witness() is None
+    finally:
+        monitor.close()
+    assert not api.input_callbacks

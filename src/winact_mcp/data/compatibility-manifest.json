@@ -3434,7 +3434,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease, omit enqueue and target fields. For a window-bound lease, first send enqueue=true with target_hwnd and target_pid, then send only claim_token=data.queue.token in a separate call when at the head and control is free. Neither step activates a window. Keep tickets and lease tokens private; use data.lease.token as control_lease_token for input or renew_token to extend the lease. For an opted-in pending equipment move, recovery_token rotates the original owner's expired or released lease.",
         "inputSchema": {
           "properties": {
             "cancel_token": {
@@ -3472,6 +3472,11 @@
               "minimum": 1,
               "title": "Queue Ttl Ms",
               "type": "integer"
+            },
+            "recovery_token": {
+              "description": "Private previous lease token for a pending equipment move. After release/expiry this rotates the token without clearing the recovery barrier. Observe again under the new lease.",
+              "title": "Recovery Token",
+              "type": "string"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -3616,6 +3621,20 @@
               "default": null,
               "description": "Legacy descriptive label; it is ignored for authorization. Supply token or use the explicitly permitted force path.",
               "title": "Owner"
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required to acknowledge a restored pending transfer.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -6544,8 +6563,89 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
+          "$defs": {
+            "FocusRequest": {
+              "additionalProperties": false,
+              "properties": {
+                "image_ref": {
+                  "anyOf": [
+                    {
+                      "pattern": "^image:[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Image Ref"
+                },
+                "pid": {
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                },
+                "prior_input": {
+                  "enum": [
+                    "not_sent",
+                    "possibly_sent"
+                  ],
+                  "title": "Prior Input",
+                  "type": "string"
+                },
+                "process": {
+                  "maxLength": 180,
+                  "minLength": 1,
+                  "title": "Process",
+                  "type": "string"
+                },
+                "step": {
+                  "enum": [
+                    "start",
+                    "preview",
+                    "select"
+                  ],
+                  "title": "Step",
+                  "type": "string"
+                },
+                "ticket": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ticket"
+                },
+                "title": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "title": "Title",
+                  "type": "string"
+                },
+                "visual_confirmed": {
+                  "default": false,
+                  "title": "Visual Confirmed",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "step",
+                "pid",
+                "process",
+                "title",
+                "prior_input"
+              ],
+              "title": "FocusRequest",
+              "type": "object"
+            }
+          },
           "properties": {
             "control_lease_token": {
               "anyOf": [
@@ -6564,6 +6664,18 @@
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
               "type": "integer"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Explicit window-bound focus recovery. Start with identity and prior_input; on native refusal request preview, inspect the HWND-bound thumbnail with observe overview, then select once."
             },
             "response_mode": {
               "default": "compact",
@@ -7822,7 +7934,7 @@
         }
       },
       {
-        "description": "Capture foreground window or crop. Up to four single-use IDs per window, 30s by default (max 120s). Use original pixels.",
+        "description": "Capture the foreground window or a crop in original pixels. Up to four single-use IDs per window; 30s by default, max 120s. same_as refers to an earlier image; no new image is attached. If the requested window loses focus, target_mismatch refuses capture; this tool never activates it.",
         "inputSchema": {
           "$defs": {
             "Rectangle": {
@@ -8153,7 +8265,7 @@
         }
       },
       {
-        "description": "Click once with optional modifiers. Check input_sent separately from effect_verified. Never replay on timeout.",
+        "description": "Click once with optional modifiers. Use zero-based physical pixels of the original observe image for x, y and guard. guard and effect require {left, top, width, height}; effect uses the same origin by default (effect_space=window uses the window origin). Check input_sent separately from effect_verified. Never replay on timeout.",
         "inputSchema": {
           "$defs": {
             "ColorSample": {
@@ -8406,7 +8518,7 @@
             },
             "guard": {
               "$ref": "#/$defs/Rectangle",
-              "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
+              "description": "Stable, distinguishing region in the original observe image; choose a noninteractive area."
             },
             "guard_mode": {
               "default": "strict",
@@ -9046,9 +9158,219 @@
         }
       },
       {
-        "description": "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. For an interrupted pickup use cursor_state then recover with continuation_id; never replay pickup.",
+        "description": "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. Use recover with continuation_id, or recover_pending with the original operation ID and a fresh frame for opted-in equipment moves. Never replay pickup.",
         "inputSchema": {
           "$defs": {
+            "EmptyPositions": {
+              "additionalProperties": false,
+              "properties": {
+                "frame_id": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "Frame Id",
+                  "type": "string"
+                },
+                "operator_confirmed_cursor_empty": {
+                  "description": "A human saw an empty cursor centred on the probe in the current action observation.",
+                  "title": "Operator Confirmed Cursor Empty",
+                  "type": "boolean"
+                },
+                "operator_confirmed_empty": {
+                  "description": "A human confirmed the source, destination, probe and its double-size clearance were empty and unoccluded in the earlier observation, and that the same panel and geometry remained open.",
+                  "title": "Operator Confirmed Empty",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "frame_id",
+                "operator_confirmed_cursor_empty",
+                "operator_confirmed_empty"
+              ],
+              "title": "EmptyPositions",
+              "type": "object"
+            },
+            "EquipmentMotion": {
+              "additionalProperties": false,
+              "properties": {
+                "columns": {
+                  "description": "Thirteen backpack column edges in original frame pixels.",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "maxItems": 13,
+                  "minItems": 13,
+                  "title": "Columns",
+                  "type": "array"
+                },
+                "destination_art": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Expected complete item art inside the destination slot."
+                },
+                "dry_run": {
+                  "default": true,
+                  "description": "Validate current geometry and backgrounds without sending input.",
+                  "title": "Dry Run",
+                  "type": "boolean"
+                },
+                "extra_empty_references": {
+                  "default": [],
+                  "description": "Additional separate, known-empty backpack cells for different grid phases. Never invent their pixels.",
+                  "items": {
+                    "$ref": "#/$defs/Rectangle"
+                  },
+                  "maxItems": 12,
+                  "title": "Extra Empty References",
+                  "type": "array"
+                },
+                "probe_art": {
+                  "anyOf": [
+                    {
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "prefixItems": [
+                        {
+                          "$ref": "#/$defs/Rectangle"
+                        },
+                        {
+                          "$ref": "#/$defs/Rectangle"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Native sprite crops inside the two zones, with the same offset from their pointer centres. Defaults to the zones.",
+                  "title": "Probe Art"
+                },
+                "probes": {
+                  "description": "Two verified backpack zones; WinAct parks at their centres.",
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    }
+                  ],
+                  "title": "Probes",
+                  "type": "array"
+                },
+                "recovery_identity": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/RecoveryIdentity"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Opt in to fresh-frame recovery after expiry. WinAct must read the current character name on screen and match this same protected label again before recovery."
+                },
+                "rows": {
+                  "description": "Six backpack row edges in original frame pixels.",
+                  "items": {
+                    "type": "integer"
+                  },
+                  "maxItems": 6,
+                  "minItems": 6,
+                  "title": "Rows",
+                  "type": "array"
+                },
+                "source_art": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Complete visible item art inside the source slot; may be the whole slot."
+                },
+                "source_point": {
+                  "anyOf": [
+                    {
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "prefixItems": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "integer"
+                        }
+                      ],
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional [x,y] inside source_art, away from socket controls. Applies to the source copy and pickup.",
+                  "title": "Source Point"
+                },
+                "vacated_frame_id": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional recent positive empty-slot observation after removal from exactly this equipment slot.",
+                  "title": "Vacated Frame Id"
+                },
+                "verify_source_read": {
+                  "default": false,
+                  "description": "With dry_run=false, verify the source Ctrl+C and clean return without a pickup or placement.",
+                  "title": "Verify Source Read",
+                  "type": "boolean"
+                },
+                "visual_policy": {
+                  "default": "strict",
+                  "description": "Tolerant handles bounded in-game placement feedback and sprite drift; identity and occupancy remain required.",
+                  "enum": [
+                    "strict",
+                    "tolerant"
+                  ],
+                  "title": "Visual Policy",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "source_art",
+                "destination_art",
+                "probes",
+                "columns",
+                "rows"
+              ],
+              "title": "EquipmentMotion",
+              "type": "object"
+            },
+            "RecoveryIdentity": {
+              "additionalProperties": false,
+              "properties": {
+                "character": {
+                  "description": "Exact visible character name.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "title": "Character",
+                  "type": "string"
+                },
+                "region": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Tight crop showing the current character name, visible with inventory open."
+                }
+              },
+              "required": [
+                "character",
+                "region"
+              ],
+              "title": "RecoveryIdentity",
+              "type": "object"
+            },
             "Rectangle": {
               "additionalProperties": false,
               "properties": {
@@ -9105,9 +9427,50 @@
               "$ref": "#/$defs/Rectangle",
               "description": "Same-size, non-overlapping frame-relative destination footprint."
             },
+            "empty_positions": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EmptyPositions"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Optional earlier, human-confirmed empty source, destination and probe at the same positions. Direct poe2 only; requires the full footprints, same active lease and expected_fingerprint."
+            },
             "empty_reference": {
               "$ref": "#/$defs/Rectangle",
               "description": "Separate known-empty footprint. In PoE2 one empty cell can verify each tile of a larger destination. Outer rulings are excluded."
+            },
+            "equipment_endpoint": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "source",
+                    "destination"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Declare an equipment endpoint with mode=poe2. Supply exact empty_positions or the separate equipment_motion protocol. Omit on recovery.",
+              "title": "Equipment Endpoint"
+            },
+            "equipment_motion": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EquipmentMotion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Equipment art, inventory probes, and optional character-bound recovery evidence; use only for a new mode=poe2 move."
             },
             "expected_fingerprint": {
               "anyOf": [
@@ -9131,6 +9494,18 @@
               "$ref": "#/$defs/Rectangle",
               "description": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."
             },
+            "inventory_recovery_identity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RecoveryIdentity"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Opt in to new-frame recovery for a verified native 1×1 PoE2 backpack move; requires supported Character+Inventory framing, SendInput, and an unbroken input witness."
+            },
             "mode": {
               "description": "drag sends one drag; pick stops before place. Direct poe2 checks both descriptions. recover takes a PoE pickup continuation and never picks up again.",
               "enum": [
@@ -9138,10 +9513,36 @@
                 "pick",
                 "place",
                 "poe2",
-                "recover"
+                "recover",
+                "recover_pending"
               ],
               "title": "Mode",
               "type": "string"
+            },
+            "recovery_action": {
+              "default": "destination",
+              "description": "With recover_pending, complete the original destination, request a verified return, or verify an equipment placement without any click and without reusing the held-source background.",
+              "enum": [
+                "destination",
+                "return_source",
+                "confirm_destination"
+              ],
+              "title": "Recovery Action",
+              "type": "string"
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Original interrupted transfer operation ID; use only with recover_pending and a fresh observe.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -9304,7 +9705,7 @@
         }
       },
       {
-        "description": "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.",
+        "description": "Capture named window crops. Set landmarks to start a 30 s baseline; compare_to resamples the foreground and returns only changed crops, or requests fresh visual evidence. No input ID.",
         "inputSchema": {
           "$defs": {
             "NamedRegion": {
@@ -9428,6 +9829,20 @@
             }
           },
           "properties": {
+            "compare_to": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "capture_id from a baseline with landmarks, valid 30 seconds. Reuses its regions on the same foreground HWND, PID and geometry. Exact pixels only; changed landmarks require a fresh visual observation. Never authorizes input.",
+              "title": "Compare To"
+            },
             "hwnd": {
               "anyOf": [
                 {
@@ -9440,6 +9855,24 @@
               "default": null,
               "description": "Exact foreground window handle. No activation or input is attempted.",
               "title": "Hwnd"
+            },
+            "landmarks": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "IDs of stable named crops identifying the panel/tab. Returns a visual baseline and capture_id. Inspect it before comparing. Single foreground window only.",
+              "title": "Landmarks"
             },
             "regions": {
               "anyOf": [
@@ -9454,7 +9887,7 @@
                 }
               ],
               "default": null,
-              "description": "One to 16 rectangles with unique id, left, top, width and height in original window-relative pixels.",
+              "description": "One to 16 named rectangles in window-relative physical pixels. Omit on compare_to to reuse them.",
               "title": "Regions"
             },
             "response_mode": {
@@ -12127,7 +12560,7 @@
               "type": "integer"
             },
             "points": {
-              "description": "1–576 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
+              "description": "1–576 objects with unique ASCII id and original frame-relative x, y in pixels, in scan order. Use [] only with reuse_points=true and resume_id.",
               "items": {
                 "$ref": "#/$defs/ScanPoint"
               },
@@ -12167,6 +12600,12 @@
               "default": false,
               "description": "With resume_id, inspect only previously unsuccessful indices. Does not advance past unvisited points.",
               "title": "Retry Only",
+              "type": "boolean"
+            },
+            "reuse_points": {
+              "default": false,
+              "description": "With points=[] and resume_id, reuse the ordered points under the same lease and strict guards.",
+              "title": "Reuse Points",
               "type": "boolean"
             },
             "start_index": {
@@ -12591,6 +13030,232 @@
               "title": "EmptyCursorCheck",
               "type": "object"
             },
+            "EquipmentCursorMotion": {
+              "additionalProperties": false,
+              "description": "Two-pose diagnostic only; an archive is not an identity credential.",
+              "properties": {
+                "columns": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "maxItems": 13,
+                  "minItems": 13,
+                  "title": "Columns",
+                  "type": "array"
+                },
+                "first_frame_id": {
+                  "description": "Earlier observe in the current lease.",
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "First Frame Id",
+                  "type": "string"
+                },
+                "identity": {
+                  "$ref": "#/$defs/RecoveryIdentity"
+                },
+                "probes": {
+                  "description": "Disjoint equal-footprint native backpack rectangles (2×1 or 2×2), in pose order.",
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "prefixItems": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    }
+                  ],
+                  "title": "Probes",
+                  "type": "array"
+                },
+                "rows": {
+                  "items": {
+                    "type": "integer"
+                  },
+                  "maxItems": 6,
+                  "minItems": 6,
+                  "title": "Rows",
+                  "type": "array"
+                },
+                "source_art_rgb": {
+                  "description": "Base64 of the complete native RGB crop of the historically occupied 2×1 or 2×2 source.",
+                  "maxLength": 80656,
+                  "minLength": 39200,
+                  "title": "Source Art Rgb",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "first_frame_id",
+                "source_art_rgb",
+                "probes",
+                "columns",
+                "rows",
+                "identity"
+              ],
+              "title": "EquipmentCursorMotion",
+              "type": "object"
+            },
+            "GemMotion": {
+              "additionalProperties": false,
+              "description": "Caller-supplied archived evidence, never an input or recovery credential.",
+              "properties": {
+                "empty_row": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Rectangle"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Full recognised empty skills row for a skill gem."
+                },
+                "expected_fingerprint": {
+                  "description": "Original inspect_item SHA-256.",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "title": "Expected Fingerprint",
+                  "type": "string"
+                },
+                "first_frame_id": {
+                  "description": "First fresh observe under the same lease.",
+                  "pattern": "^[0-9a-f]{32}$",
+                  "title": "First Frame Id",
+                  "type": "string"
+                },
+                "icon_centers": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      },
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional frame-local search hints; never override agreement with pointer motion.",
+                  "title": "Icon Centers"
+                },
+                "probes": {
+                  "description": "Two disjoint 1×1 backpack cells under the two poses.",
+                  "items": {
+                    "$ref": "#/$defs/Rectangle"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Probes",
+                  "type": "array"
+                },
+                "settle": {
+                  "default": false,
+                  "description": "Allow bounded read-only settling of the latest pose.",
+                  "title": "Settle",
+                  "type": "boolean"
+                },
+                "source_art_rgb": {
+                  "anyOf": [
+                    {
+                      "maxLength": 9216,
+                      "minLength": 9216,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Central 48×48 native RGB as base64 for archive-only diagnostics; omit with a bound strict inspection.",
+                  "title": "Source Art Rgb"
+                },
+                "source_copy": {
+                  "description": "Original full Ctrl+C text, not a tooltip.",
+                  "maxLength": 16000,
+                  "minLength": 1,
+                  "title": "Source Copy",
+                  "type": "string"
+                },
+                "source_inspection_id": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional strict inspect_item operation on that observation.",
+                  "title": "Source Inspection Id"
+                },
+                "source_observation_id": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Optional original observation used by strict inspect_item.",
+                  "title": "Source Observation Id"
+                },
+                "support_socket": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/SupportSocket"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "A specific empty support socket for a support gem."
+                }
+              },
+              "required": [
+                "first_frame_id",
+                "source_copy",
+                "expected_fingerprint",
+                "probes"
+              ],
+              "title": "GemMotion",
+              "type": "object"
+            },
+            "RecoveryIdentity": {
+              "additionalProperties": false,
+              "properties": {
+                "character": {
+                  "description": "Exact visible character name.",
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "title": "Character",
+                  "type": "string"
+                },
+                "region": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Tight crop showing the current character name, visible with inventory open."
+                }
+              },
+              "required": [
+                "character",
+                "region"
+              ],
+              "title": "RecoveryIdentity",
+              "type": "object"
+            },
             "Rectangle": {
               "additionalProperties": false,
               "properties": {
@@ -12622,6 +13287,36 @@
                 "height"
               ],
               "title": "Rectangle",
+              "type": "object"
+            },
+            "SupportSocket": {
+              "additionalProperties": false,
+              "properties": {
+                "row": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Full native 751×170 skills row in frame coordinates."
+                },
+                "skill": {
+                  "description": "Exact displayed name of the installed main skill.",
+                  "maxLength": 96,
+                  "minLength": 1,
+                  "title": "Skill",
+                  "type": "string"
+                },
+                "socket": {
+                  "description": "One-based support socket from left to right; excludes the main skill.",
+                  "maximum": 5,
+                  "minimum": 1,
+                  "title": "Socket",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "row",
+                "socket",
+                "skill"
+              ],
+              "title": "SupportSocket",
               "type": "object"
             }
           },
@@ -12655,10 +13350,72 @@
               "default": null,
               "description": "Independent empty cell or footprint on an observation. Omit on a continuation."
             },
+            "equipment_cursor_motion": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/EquipmentCursorMotion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Diagnose archived 2×2 equipment art in two fresh PoE2 backpack poses. This does not establish exact identity or authorize input."
+            },
             "frame_id": {
               "description": "Unspent PoE pickup continuation or unused observation. Does not consume it.",
               "title": "Frame Id",
               "type": "string"
+            },
+            "gem_empty_row": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rectangle"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Read-only check of a native-scale PoE2 skills row before pickup."
+            },
+            "gem_motion": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GemMotion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Diagnose a 1×1 PoE2 gem from two fresh observations and archived pre-pickup evidence. Never sends or authorizes input."
+            },
+            "gem_support_socket": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SupportSocket"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Read-only check of one unlocked empty support socket in a named PoE2 skill row."
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Read-only diagnostics for an owned pending inventory transfer, with a fresh observe. A candidate at one probe does not establish holding or authorize input.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -12680,7 +13437,7 @@
                 }
               ],
               "default": null,
-              "description": "Original item footprint on an observation. Omit on a continuation."
+              "description": "Original item footprint on an observation, or the vacated 1×1 source in gem_motion. Omit on a continuation."
             },
             "verify_empty": {
               "anyOf": [
@@ -14611,6 +15368,38 @@
               "minimum": 1,
               "title": "Jpeg Quality",
               "type": "integer"
+            },
+            "modifier_lead_ms": {
+              "default": 100,
+              "description": "Wait after the last modifier-down before mouse-down; ignored without modifiers.",
+              "maximum": 500,
+              "minimum": 0,
+              "title": "Modifier Lead Ms",
+              "type": "integer"
+            },
+            "modifier_tail_ms": {
+              "default": 100,
+              "description": "Wait after mouse-up before releasing modifiers; ignored without modifiers.",
+              "maximum": 500,
+              "minimum": 0,
+              "title": "Modifier Tail Ms",
+              "type": "integer"
+            },
+            "modifiers": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Hold distinct ctrl, shift, alt keys across the drag and its edge waits. Requires SendInput.",
+              "title": "Modifiers"
             },
             "response_mode": {
               "default": "compact",
@@ -22669,7 +23458,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease, omit enqueue and target fields. For a window-bound lease, first send enqueue=true with target_hwnd and target_pid, then send only claim_token=data.queue.token in a separate call when at the head and control is free. Neither step activates a window. Keep tickets and lease tokens private; use data.lease.token as control_lease_token for input or renew_token to extend the lease. For an opted-in pending equipment move, recovery_token rotates the original owner's expired or released lease.",
         "inputSchema": {
           "properties": {
             "cancel_token": {
@@ -22707,6 +23496,11 @@
               "minimum": 1,
               "title": "Queue Ttl Ms",
               "type": "integer"
+            },
+            "recovery_token": {
+              "description": "Private previous lease token for a pending equipment move. After release/expiry this rotates the token without clearing the recovery barrier. Observe again under the new lease.",
+              "title": "Recovery Token",
+              "type": "string"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -22851,6 +23645,20 @@
               "default": null,
               "description": "Legacy descriptive label; it is ignored for authorization. Supply token or use the explicitly permitted force path.",
               "title": "Owner"
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required to acknowledge a restored pending transfer.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -25536,8 +26344,89 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
+          "$defs": {
+            "FocusRequest": {
+              "additionalProperties": false,
+              "properties": {
+                "image_ref": {
+                  "anyOf": [
+                    {
+                      "pattern": "^image:[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Image Ref"
+                },
+                "pid": {
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                },
+                "prior_input": {
+                  "enum": [
+                    "not_sent",
+                    "possibly_sent"
+                  ],
+                  "title": "Prior Input",
+                  "type": "string"
+                },
+                "process": {
+                  "maxLength": 180,
+                  "minLength": 1,
+                  "title": "Process",
+                  "type": "string"
+                },
+                "step": {
+                  "enum": [
+                    "start",
+                    "preview",
+                    "select"
+                  ],
+                  "title": "Step",
+                  "type": "string"
+                },
+                "ticket": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ticket"
+                },
+                "title": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "title": "Title",
+                  "type": "string"
+                },
+                "visual_confirmed": {
+                  "default": false,
+                  "title": "Visual Confirmed",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "step",
+                "pid",
+                "process",
+                "title",
+                "prior_input"
+              ],
+              "title": "FocusRequest",
+              "type": "object"
+            }
+          },
           "properties": {
             "control_lease_token": {
               "anyOf": [
@@ -25556,6 +26445,18 @@
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
               "type": "integer"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Explicit window-bound focus recovery. Start with identity and prior_input; on native refusal request preview, inspect the HWND-bound thumbnail with observe overview, then select once."
             },
             "response_mode": {
               "default": "compact",
@@ -28528,7 +29429,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease omit enqueue and target fields. For a window use enqueue=true, target_hwnd and target_pid; when first and free, send only claim_token=data.queue.token in a separate call. No activation. Keep tokens private. Only the original owner can resume with recovery_token.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -28555,6 +29456,9 @@
               "maximum": 300000,
               "minimum": 1,
               "type": "integer"
+            },
+            "recovery_token": {
+              "type": "string"
             },
             "renew_token": {
               "type": "string"
@@ -28695,6 +29599,13 @@
               "type": "boolean"
             },
             "owner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "recovery_operation_id": {
+              "pattern": "^[0-9a-f]{32}$",
               "type": [
                 "string",
                 "null"
@@ -29535,7 +30446,7 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -29547,6 +30458,12 @@
             },
             "hwnd": {
               "type": "integer"
+            },
+            "recovery": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "response_mode": {
               "default": "compact",
@@ -34515,7 +35432,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease, omit enqueue and target fields. For a window-bound lease, first send enqueue=true with target_hwnd and target_pid, then send only claim_token=data.queue.token in a separate call when at the head and control is free. Neither step activates a window. Keep tickets and lease tokens private; use data.lease.token as control_lease_token for input or renew_token to extend the lease. For an opted-in pending equipment move, recovery_token rotates the original owner's expired or released lease.",
         "inputSchema": {
           "properties": {
             "cancel_token": {
@@ -34553,6 +35470,11 @@
               "minimum": 1,
               "title": "Queue Ttl Ms",
               "type": "integer"
+            },
+            "recovery_token": {
+              "description": "Private previous lease token for a pending equipment move. After release/expiry this rotates the token without clearing the recovery barrier. Observe again under the new lease.",
+              "title": "Recovery Token",
+              "type": "string"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -34697,6 +35619,20 @@
               "default": null,
               "description": "Legacy descriptive label; it is ignored for authorization. Supply token or use the explicitly permitted force path.",
               "title": "Owner"
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required to acknowledge a restored pending transfer.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -37382,8 +38318,89 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
+          "$defs": {
+            "FocusRequest": {
+              "additionalProperties": false,
+              "properties": {
+                "image_ref": {
+                  "anyOf": [
+                    {
+                      "pattern": "^image:[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Image Ref"
+                },
+                "pid": {
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                },
+                "prior_input": {
+                  "enum": [
+                    "not_sent",
+                    "possibly_sent"
+                  ],
+                  "title": "Prior Input",
+                  "type": "string"
+                },
+                "process": {
+                  "maxLength": 180,
+                  "minLength": 1,
+                  "title": "Process",
+                  "type": "string"
+                },
+                "step": {
+                  "enum": [
+                    "start",
+                    "preview",
+                    "select"
+                  ],
+                  "title": "Step",
+                  "type": "string"
+                },
+                "ticket": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ticket"
+                },
+                "title": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "title": "Title",
+                  "type": "string"
+                },
+                "visual_confirmed": {
+                  "default": false,
+                  "title": "Visual Confirmed",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "step",
+                "pid",
+                "process",
+                "title",
+                "prior_input"
+              ],
+              "title": "FocusRequest",
+              "type": "object"
+            }
+          },
           "properties": {
             "control_lease_token": {
               "anyOf": [
@@ -37402,6 +38419,18 @@
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
               "type": "integer"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Explicit window-bound focus recovery. Start with identity and prior_input; on native refusal request preview, inspect the HWND-bound thumbnail with observe overview, then select once."
             },
             "response_mode": {
               "default": "compact",
@@ -40202,7 +41231,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease omit enqueue and target fields. For a window use enqueue=true, target_hwnd and target_pid; when first and free, send only claim_token=data.queue.token in a separate call. No activation. Keep tokens private. Only the original owner can resume with recovery_token.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -40229,6 +41258,9 @@
               "maximum": 300000,
               "minimum": 1,
               "type": "integer"
+            },
+            "recovery_token": {
+              "type": "string"
             },
             "renew_token": {
               "type": "string"
@@ -40369,6 +41401,13 @@
               "type": "boolean"
             },
             "owner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "recovery_operation_id": {
+              "pattern": "^[0-9a-f]{32}$",
               "type": [
                 "string",
                 "null"
@@ -40723,7 +41762,7 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -40735,6 +41774,12 @@
             },
             "hwnd": {
               "type": "integer"
+            },
+            "recovery": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "response_mode": {
               "default": "compact",
@@ -40965,7 +42010,7 @@
         }
       },
       {
-        "description": "Capture foreground window or crop. Up to four single-use IDs per window, 30s by default (max 120s). Use original pixels.",
+        "description": "Capture the foreground window or a crop in original pixels. Frame IDs are single-use; same_as returns no new image. If the target loses focus, expect target_mismatch. No activation.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -41098,7 +42143,7 @@
         }
       },
       {
-        "description": "Click once with optional modifiers. Check input_sent separately from effect_verified. Never replay on timeout.",
+        "description": "Click once in physical pixels of the original observe image. For window-relative effects use effect_space=window. Distinguish input_sent from effect_verified. Never replay on timeout.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -41132,6 +42177,31 @@
               "type": "integer"
             },
             "effect": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
               "type": "object"
             },
             "effect_space": {
@@ -41145,6 +42215,31 @@
               "type": "string"
             },
             "guard": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
               "type": "object"
             },
             "guard_mode": {
@@ -41507,7 +42602,7 @@
         }
       },
       {
-        "description": "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. For an interrupted pickup use cursor_state then recover with continuation_id; never replay pickup.",
+        "description": "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. Use recover with continuation_id, or recover_pending with the original operation ID and a fresh frame for opted-in equipment moves. Never replay pickup.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -41523,8 +42618,33 @@
             "destination": {
               "type": "object"
             },
+            "empty_positions": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "empty_reference": {
               "type": "object"
+            },
+            "equipment_endpoint": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "source",
+                    "destination"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "equipment_motion": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "expected_fingerprint": {
               "type": [
@@ -41538,17 +42658,39 @@
             "guard": {
               "type": "object"
             },
+            "inventory_recovery_identity": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "mode": {
               "enum": [
                 "drag",
                 "pick",
                 "place",
                 "poe2",
-                "recover"
+                "recover",
+                "recover_pending"
               ]
             },
             "options": {
               "type": "object"
+            },
+            "recovery_action": {
+              "default": "destination",
+              "enum": [
+                "destination",
+                "return_source",
+                "confirm_destination"
+              ]
+            },
+            "recovery_operation_id": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "response_mode": {
               "default": "compact",
@@ -41667,13 +42809,31 @@
         }
       },
       {
-        "description": "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.",
+        "description": "Read named window crops or compare against a landmark baseline. Returns changed crops or requests fresh evidence. No input ID.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "compare_to": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "hwnd": {
               "type": [
                 "integer",
+                "null"
+              ]
+            },
+            "landmarks": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
                 "null"
               ]
             },
@@ -43117,6 +44277,10 @@
               "default": false,
               "type": "boolean"
             },
+            "reuse_points": {
+              "default": false,
+              "type": "boolean"
+            },
             "start_index": {
               "default": 0,
               "type": "integer"
@@ -43411,8 +44575,39 @@
                 "null"
               ]
             },
+            "equipment_cursor_motion": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "frame_id": {
               "type": "string"
+            },
+            "gem_empty_row": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "gem_motion": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "gem_support_socket": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "recovery_operation_id": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "response_mode": {
               "default": "compact",
@@ -44435,6 +45630,27 @@
             "id_only": {
               "default": false,
               "type": "boolean"
+            },
+            "modifier_lead_ms": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifier_tail_ms": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
             },
             "options": {
               "type": "object"
@@ -50533,7 +51749,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease, omit enqueue and target fields. For a window-bound lease, first send enqueue=true with target_hwnd and target_pid, then send only claim_token=data.queue.token in a separate call when at the head and control is free. Neither step activates a window. Keep tickets and lease tokens private; use data.lease.token as control_lease_token for input or renew_token to extend the lease. For an opted-in pending equipment move, recovery_token rotates the original owner's expired or released lease.",
         "inputSchema": {
           "properties": {
             "cancel_token": {
@@ -50571,6 +51787,11 @@
               "minimum": 1,
               "title": "Queue Ttl Ms",
               "type": "integer"
+            },
+            "recovery_token": {
+              "description": "Private previous lease token for a pending equipment move. After release/expiry this rotates the token without clearing the recovery barrier. Observe again under the new lease.",
+              "title": "Recovery Token",
+              "type": "string"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -50715,6 +51936,20 @@
               "default": null,
               "description": "Legacy descriptive label; it is ignored for authorization. Supply token or use the explicitly permitted force path.",
               "title": "Owner"
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required to acknowledge a restored pending transfer.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -53400,8 +54635,89 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
+          "$defs": {
+            "FocusRequest": {
+              "additionalProperties": false,
+              "properties": {
+                "image_ref": {
+                  "anyOf": [
+                    {
+                      "pattern": "^image:[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Image Ref"
+                },
+                "pid": {
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                },
+                "prior_input": {
+                  "enum": [
+                    "not_sent",
+                    "possibly_sent"
+                  ],
+                  "title": "Prior Input",
+                  "type": "string"
+                },
+                "process": {
+                  "maxLength": 180,
+                  "minLength": 1,
+                  "title": "Process",
+                  "type": "string"
+                },
+                "step": {
+                  "enum": [
+                    "start",
+                    "preview",
+                    "select"
+                  ],
+                  "title": "Step",
+                  "type": "string"
+                },
+                "ticket": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ticket"
+                },
+                "title": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "title": "Title",
+                  "type": "string"
+                },
+                "visual_confirmed": {
+                  "default": false,
+                  "title": "Visual Confirmed",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "step",
+                "pid",
+                "process",
+                "title",
+                "prior_input"
+              ],
+              "title": "FocusRequest",
+              "type": "object"
+            }
+          },
           "properties": {
             "control_lease_token": {
               "anyOf": [
@@ -53420,6 +54736,18 @@
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
               "type": "integer"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Explicit window-bound focus recovery. Start with identity and prior_input; on native refusal request preview, inspect the HWND-bound thumbnail with observe overview, then select once."
             },
             "response_mode": {
               "default": "compact",
@@ -57778,7 +59106,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease, omit enqueue and target fields. For a window-bound lease, first send enqueue=true with target_hwnd and target_pid, then send only claim_token=data.queue.token in a separate call when at the head and control is free. Neither step activates a window. Keep tickets and lease tokens private; use data.lease.token as control_lease_token for input or renew_token to extend the lease. For an opted-in pending equipment move, recovery_token rotates the original owner's expired or released lease.",
         "inputSchema": {
           "properties": {
             "cancel_token": {
@@ -57816,6 +59144,11 @@
               "minimum": 1,
               "title": "Queue Ttl Ms",
               "type": "integer"
+            },
+            "recovery_token": {
+              "description": "Private previous lease token for a pending equipment move. After release/expiry this rotates the token without clearing the recovery barrier. Observe again under the new lease.",
+              "title": "Recovery Token",
+              "type": "string"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -57960,6 +59293,20 @@
               "default": null,
               "description": "Legacy descriptive label; it is ignored for authorization. Supply token or use the explicitly permitted force path.",
               "title": "Owner"
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required to acknowledge a restored pending transfer.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -60278,8 +61625,89 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
+          "$defs": {
+            "FocusRequest": {
+              "additionalProperties": false,
+              "properties": {
+                "image_ref": {
+                  "anyOf": [
+                    {
+                      "pattern": "^image:[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Image Ref"
+                },
+                "pid": {
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                },
+                "prior_input": {
+                  "enum": [
+                    "not_sent",
+                    "possibly_sent"
+                  ],
+                  "title": "Prior Input",
+                  "type": "string"
+                },
+                "process": {
+                  "maxLength": 180,
+                  "minLength": 1,
+                  "title": "Process",
+                  "type": "string"
+                },
+                "step": {
+                  "enum": [
+                    "start",
+                    "preview",
+                    "select"
+                  ],
+                  "title": "Step",
+                  "type": "string"
+                },
+                "ticket": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ticket"
+                },
+                "title": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "title": "Title",
+                  "type": "string"
+                },
+                "visual_confirmed": {
+                  "default": false,
+                  "title": "Visual Confirmed",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "step",
+                "pid",
+                "process",
+                "title",
+                "prior_input"
+              ],
+              "title": "FocusRequest",
+              "type": "object"
+            }
+          },
           "properties": {
             "control_lease_token": {
               "anyOf": [
@@ -60298,6 +61726,18 @@
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
               "type": "integer"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Explicit window-bound focus recovery. Start with identity and prior_input; on native refusal request preview, inspect the HWND-bound thumbnail with observe overview, then select once."
             },
             "response_mode": {
               "default": "compact",
@@ -64270,7 +65710,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease, omit enqueue and target fields. For a window-bound lease, first send enqueue=true with target_hwnd and target_pid, then send only claim_token=data.queue.token in a separate call when at the head and control is free. Neither step activates a window. Keep tickets and lease tokens private; use data.lease.token as control_lease_token for input or renew_token to extend the lease. For an opted-in pending equipment move, recovery_token rotates the original owner's expired or released lease.",
         "inputSchema": {
           "properties": {
             "cancel_token": {
@@ -64308,6 +65748,11 @@
               "minimum": 1,
               "title": "Queue Ttl Ms",
               "type": "integer"
+            },
+            "recovery_token": {
+              "description": "Private previous lease token for a pending equipment move. After release/expiry this rotates the token without clearing the recovery barrier. Observe again under the new lease.",
+              "title": "Recovery Token",
+              "type": "string"
             },
             "renew_token": {
               "description": "Extend this active lease without replacing it. Never combine with force.",
@@ -64452,6 +65897,20 @@
               "default": null,
               "description": "Legacy descriptive label; it is ignored for authorization. Supply token or use the explicitly permitted force path.",
               "title": "Owner"
+            },
+            "recovery_operation_id": {
+              "anyOf": [
+                {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Required to acknowledge a restored pending transfer.",
+              "title": "Recovery Operation Id"
             },
             "response_mode": {
               "default": "compact",
@@ -67380,8 +68839,89 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
+          "$defs": {
+            "FocusRequest": {
+              "additionalProperties": false,
+              "properties": {
+                "image_ref": {
+                  "anyOf": [
+                    {
+                      "pattern": "^image:[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Image Ref"
+                },
+                "pid": {
+                  "exclusiveMinimum": 0,
+                  "title": "Pid",
+                  "type": "integer"
+                },
+                "prior_input": {
+                  "enum": [
+                    "not_sent",
+                    "possibly_sent"
+                  ],
+                  "title": "Prior Input",
+                  "type": "string"
+                },
+                "process": {
+                  "maxLength": 180,
+                  "minLength": 1,
+                  "title": "Process",
+                  "type": "string"
+                },
+                "step": {
+                  "enum": [
+                    "start",
+                    "preview",
+                    "select"
+                  ],
+                  "title": "Step",
+                  "type": "string"
+                },
+                "ticket": {
+                  "anyOf": [
+                    {
+                      "pattern": "^[0-9a-f]{32}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Ticket"
+                },
+                "title": {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "title": "Title",
+                  "type": "string"
+                },
+                "visual_confirmed": {
+                  "default": false,
+                  "title": "Visual Confirmed",
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "step",
+                "pid",
+                "process",
+                "title",
+                "prior_input"
+              ],
+              "title": "FocusRequest",
+              "type": "object"
+            }
+          },
           "properties": {
             "control_lease_token": {
               "anyOf": [
@@ -67400,6 +68940,18 @@
               "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
               "title": "Hwnd",
               "type": "integer"
+            },
+            "recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FocusRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Explicit window-bound focus recovery. Start with identity and prior_input; on native refusal request preview, inspect the HWND-bound thumbnail with observe overview, then select once."
             },
             "response_mode": {
               "default": "compact",
@@ -70218,7 +71770,7 @@
         }
       },
       {
-        "description": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+        "description": "For an ordinary lease omit enqueue and target fields. For a window use enqueue=true, target_hwnd and target_pid; when first and free, send only claim_token=data.queue.token in a separate call. No activation. Keep tokens private. Only the original owner can resume with recovery_token.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -70245,6 +71797,9 @@
               "maximum": 300000,
               "minimum": 1,
               "type": "integer"
+            },
+            "recovery_token": {
+              "type": "string"
             },
             "renew_token": {
               "type": "string"
@@ -70385,6 +71940,13 @@
               "type": "boolean"
             },
             "owner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "recovery_operation_id": {
+              "pattern": "^[0-9a-f]{32}$",
               "type": [
                 "string",
                 "null"
@@ -71009,7 +72571,7 @@
         }
       },
       {
-        "description": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+        "description": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -71021,6 +72583,12 @@
             },
             "hwnd": {
               "type": "integer"
+            },
+            "recovery": {
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "response_mode": {
               "default": "compact",

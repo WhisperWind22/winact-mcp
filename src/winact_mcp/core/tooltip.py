@@ -219,22 +219,155 @@ def visible_framed_tooltip(image: Any, point: tuple[int, int]) -> Rectangle | No
     return first
 
 
+def _matches_hovered_icon(image: Any, icon: Any, x: int, y: int) -> bool:
+    """Find the same thumbnail at the pointer, allowing inventory icon scaling."""
+    import numpy as np
+
+    size = len(icon)
+    fraction = np.linspace(-.39, .39, 9)
+    offset = np.rint(fraction * size + (size - 1) / 2).astype(int)
+    template = icon[offset[:, None], offset]
+    contrast = np.abs(template - template.mean(axis=(0, 1))).mean()
+    if contrast < 24:
+        return False
+    for scale in (1.5, 1.75, 1.25, 2, 1):
+        offset = np.rint(fraction * size * scale).astype(int)
+        step = max(2, size // 8)
+        radius = int(size * scale / 2 / step)
+        centers = np.arange(-radius, radius + 1) * step
+        xs, ys = x + centers, y + centers
+        xs = xs[(xs >= offset[-1]) & (xs < image.shape[1] - offset[-1])]
+        ys = ys[(ys >= offset[-1]) & (ys < image.shape[0] - offset[-1])]
+        if not xs.size or not ys.size:
+            continue
+        patch = image[ys[:, None, None, None] + offset[None, None, :, None],
+                      xs[None, :, None, None] + offset[None, None, None, :]]
+        error = np.abs(np.subtract(patch, template, dtype=np.int16)).mean(axis=(2, 3, 4))
+        if (error < min(25, .6 * contrast)).any():
+            return True
+    return False
+
+
+def _dark_rim_cards(baseline: Any, image: Any, new: Any, unstable: Any, point: tuple[int, int],
+                    origin: tuple[int, int], max_area: float) -> Iterator[Rectangle]:
+    """Recognize a translucent hover card by its new rim, text, and matching item icon."""
+    import numpy as np
+
+    x0, y0 = origin
+    x, y = point[0] - x0, point[1] - y0
+    value = image.max(axis=2).astype(np.int16)
+    height, width = value.shape
+    # This style starts just to the left of the pointer, above or below it.
+    # Use directional edges in the new image; a vanished popup may merge
+    # with it in the difference mask, especially over the same inventory tab.
+    min_width, min_height = 128, 80
+    seed = x + min_width // 2
+    if seed >= width:
+        return
+    tops = np.flatnonzero(value[:-1, seed] - value[1:, seed] > 6) + 1
+    for raw_top in tops:
+        top = int(raw_top)
+        if not y - _MAX_HEIGHT - _MAX_GAP <= top <= y + _MAX_GAP:
+            continue
+        for a, b in _runs(value[top - 1] - value[top] > 6, min_width):
+            w = b - a
+            if abs(a - x) > 8 or w > _MAX_PLAIN_WIDTH or b + 4 >= width or a < 4:
+                continue
+            if unstable[top - 1:top + 2, a:b].mean() > .01 or new[top:top + 2, a:b].mean() < .5:
+                continue
+            stop = min(height, top + _MAX_HEIGHT + 1, top + int(max_area / w) + 1)
+            if top <= y:
+                stop = min(stop, y + 1)
+            if stop <= top + min_height:
+                continue
+            drops = value[top:stop, a + 4:b - 4]
+            motion = unstable[top:stop, a + 4:b - 4]
+            exits = (((drops[1:] - drops[:-1]) > 6) & ~motion[1:] & ~motion[:-1]).mean(axis=1) > .7
+            for end, _ in _runs(exits, 1):
+                bottom = top + end + 1
+                if bottom - top < min_height or not (bottom <= y or top > y):
+                    continue
+                # Corner antialiasing can shorten the top stroke. Locate
+                # the actual sides and require them to stop at the footer.
+                sides = []
+                for edge, direction in ((a, 1), (b, -1)):
+                    strip = value[top:min(height, bottom + 10), edge - 4:edge + 4]
+                    step = ((strip[:, :-1] - strip[:, 1:]) * direction) > 6
+                    motion = unstable[top:min(height, bottom + 10), edge - 4:edge + 4]
+                    step &= ~motion[:, :-1] & ~motion[:, 1:]
+                    coverage = step[:bottom - top].mean(axis=0)
+                    best = int(coverage.argmax())
+                    if coverage[best] < .6:
+                        # An antialiased rim can split the same directed drop
+                        # over two columns, especially against a dark world.
+                        rgb = image[top:min(height, bottom + 10), edge - 4:edge + 4]
+                        delta = np.subtract(rgb[:, :-2], rgb[:, 2:], dtype=np.int16)
+                        wide = ((delta * direction).max(axis=2) > 6) & ~motion[:, :-2] & ~motion[:, 2:]
+                        support = wide[:bottom - top].mean(axis=0)
+                        pair = int(support.argmax())
+                        if support[pair] < .6 or (bottom + 10 <= height and wide[-10:, pair].mean() > .45):
+                            break
+                        best = pair + int(coverage[pair + 1] > coverage[pair])
+                    if bottom + 10 <= height and step[-10:, best].mean() > .45:
+                        break
+                    sides.append(edge - 3 + best)
+                if len(sides) != 2:
+                    continue
+                left, right = sides
+                box = Rectangle(left=left + x0, top=top + y0, width=right - left, height=bottom - top)
+                if not _near(box, point, _MAX_GAP) or box.width * box.height > max_area:
+                    continue
+                footprint = np.s_[top:bottom, left:right]
+                card = value[footprint]
+                moving = unstable[footprint]
+                if (card <= 80).mean() < .55 or (moving & (card >= 90)).mean() > .001:
+                    continue
+                old = baseline[footprint].max(axis=2)
+                ink = new[footprint] & (card - old > 16)
+                for iy in range(3, 15):
+                    for ix, end_x in _runs(card[iy, :96] > 85, 24):
+                        size = end_x - ix
+                        if not 3 <= ix <= 14 or size > 80 or iy + size >= len(card) - 4:
+                            continue
+                        # Fractional UI scaling can round the two axes differently.
+                        footer = next((row for row in (iy + size - 1, iy + size - 2, iy + size)
+                                       if (card[row, ix:end_x] > 85).mean() >= .75), None)
+                        if footer is None or min((card[iy:footer + 1, ix] > 85).mean(),
+                                                 (card[iy:footer + 1, end_x - 1] > 85).mean()) < .75:
+                            continue
+                        title = np.s_[iy:footer + 1, end_x + 3:-3]
+                        body = np.s_[footer + 1:len(card) - 3, 3:-3]
+                        side = min(footer - iy - 1, size - 2)
+                        icon_area = np.s_[iy + 1:iy + 1 + side, ix + 1:ix + 1 + side]
+                        if (moving[icon_area].mean() <= .01 and _changed_lettering(card[title], ink[title])
+                                and _changed_lettering(card[body], ink[body])
+                                and _matches_hovered_icon(image, image[footprint][icon_area], x, y)
+                                and _matches_hovered_icon(baseline, image[footprint][icon_area], x, y)):
+                            yield box
+                            break
+                    else:
+                        continue
+                    break
+
+
 TooltipStatus = Literal["invalid_samples", "unchanged", "unstable", "geometry_unverified", "ambiguous", "found"]
 
 
-def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int]) -> Rectangle | None:
-    return probe_tooltip(baseline, first, second, point)[0]
+def find_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int],
+                 *, dark_rim: bool = False) -> Rectangle | None:
+    return probe_tooltip(baseline, first, second, point, dark_rim=dark_rim)[0]
 
 
-def probe_tooltip(baseline: Any, first: Any, second: Any,
-                  point: tuple[int, int]) -> tuple[Rectangle | None, TooltipStatus]:
+def probe_tooltip(baseline: Any, first: Any, second: Any, point: tuple[int, int],
+                  *, dark_rim: bool = False) -> tuple[Rectangle | None, TooltipStatus]:
     """Find one new, stable panel around the pointer in observe pixels.
 
     Inputs are aligned HxWx3 uint8 frames. Only 8x6 through 1024x1536 panels
     (up to 1536 wide with a verified decorated header and body)
     within 96 px (160 vertically for decorated cards) and covering at most
-    40% of the observation qualify. This is not OCR: a visually identical
-    new popup cannot be distinguished by role.
+    40% of the observation qualify. The opt-in dark-rim fallback additionally
+    looks for a thumbnail matching the hovered item. This is not OCR: a
+    visually identical new popup cannot be distinguished by role.
     """
     import numpy as np
 
@@ -298,6 +431,17 @@ def probe_tooltip(baseline: Any, first: Any, second: Any,
         if result is not None:
             return None, "ambiguous"
         result = candidate
+    if dark_rim and (result is None or max(result.width, result.height) <= 80):
+        for card in _dark_rim_cards(baseline[area], second[area], new, unstable, point,
+                                    (x0, y0), .4 * width * height):
+            # The plain detector may find only the thumbnail below the cursor.
+            if result is None or (max(result.width, result.height) <= 80
+                                  and 3 <= result.left - card.left <= 14
+                                  and 3 <= result.top - card.top <= 14):
+                result = card
+            elif (abs(card.left - result.left) > 2 or abs(card.top - result.top) > 2
+                  or abs(card.width - result.width) > 2 or abs(card.height - result.height) > 2):
+                return None, "ambiguous"
     return (result, "found") if result is not None else (None, "geometry_unverified")
 
 

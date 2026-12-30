@@ -8,7 +8,11 @@ The optional `wow` extension exposes `wow_drag_drop` and `play_script` only when
 winact-mcp --serve --extension wow
 ```
 
-Installing `.[wow]` does not enable tools by itself.
+This adds WoW tools to `full`. For [compact discovery](../usage.md#compact-profiles)
+use `winact-mcp --serve --tool-profile wow` instead. Use `tool_help` with
+`{"name":"play_script"}` for advanced settings; for example, pass
+`"options":{"tick_ms":50}` alongside `steps`. Installing `.[wow]` does not
+enable tools by itself.
 
 ## Configuration boundary
 
@@ -20,7 +24,7 @@ Use placeholders in committed examples and keep real values in external private 
 
 - Tool annotations are advisory only.
 - Foreground/app guards, force policy, and control leases protect input actions.
-- `key_up` and `stop_all_input` remain cleanup operations and must not be blocked by target mismatch.
+- Use `stop_all_input` for emergency cleanup. The standalone `key_up` tool is available in `full`, not the compact WoW profile.
 - `play_script` enforces macro bounds, per-step validation, timeout handling, and release-on-error cleanup.
 - `wow_drag_drop` must release held mouse/buttons on failure paths.
 - Output files must stay under configured output roots.

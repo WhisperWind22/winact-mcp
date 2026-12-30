@@ -66,6 +66,67 @@ def test_settle_losing_focus_keeps_delivery_separate_from_capture_failure():
     run(desktop, scenario)
 
 
+def test_implicit_id_only_refusal_identifies_whole_capture_and_exact_delta():
+    desktop = GestureDesktop()
+    desktop.pixels[2, 2] = (255, 0, 0)
+
+    async def scenario(_, call):
+        frame, _ = await call("observe", hwnd=10, capture_mode="id_only")
+        desktop.pixels[2, 2] = (0, 1, 0)
+        desktop.pixels[18, 30] = 2
+        result, _ = await call("keypress_checked", **desktop.args(frame["data"], "strict"), key="esc")
+        assert result["error"] == "guard_changed"
+        assert result["data"]["input_sent"] is False and not desktop.events
+        assert desktop.captures == 2  # Observation and one preflight capture, no retry.
+        detail = result["data"]["guard_check"]
+        assert detail["stage"] == "preflight"
+        assert detail["source"] == "whole_capture"
+        assert detail["region"] == rect(0, 0, 40, 24)
+        assert detail["changed_pixels"] == 2 and detail["total_pixels"] == 40 * 24
+        assert detail["changed_ratio"] == 2 / (40 * 24)
+        assert detail["max_channel_delta"] == 255
+        assert "guard_regions" in detail["guidance"] and "observe.region" in detail["guidance"]
+        assert "candidate_guard_region" not in detail
+
+    run(desktop, scenario)
+
+
+def test_explicit_landmark_suggestion_requires_a_fresh_frame_and_stays_exact():
+    desktop = GestureDesktop()
+    landmark = rect(4, 2, 20, 20)
+    desktop.pixels[10, 10] = (30, 40, 50)
+
+    async def scenario(_, call):
+        frame, _ = await call("observe", hwnd=10, capture_mode="id_only", guard_regions=[GUARD, landmark])
+        desktop.pixels[6, 5] = 1
+        original = desktop.args(frame["data"], "strict")
+        refused, _ = await call("keypress_checked", **original, key="esc")
+        assert refused["error"] == "guard_changed" and not desktop.events
+        detail = refused["data"]["guard_check"]
+        assert detail["guard_index"] == 1
+        assert detail["source"] == "explicit_landmark"
+        assert detail["region"] == landmark and detail["max_channel_delta"] == 1
+        candidate = detail["candidate_guard_region"]
+        assert candidate == rect(9, 7, 10, 10)
+
+        replay, _ = await call("keypress_checked", **original, key="esc")
+        assert replay["error"] == "stale_frame" and not desktop.events
+        local, _ = await call("observe", hwnd=10, capture_mode="id_only", guard_regions=[GUARD, candidate])
+        desktop.pixels[6, 5] = 2
+        desktop.pixels[20, 30] = 100
+        result, _ = await call("keypress_checked", **desktop.args(local["data"], "strict"), key="esc", id_only=True)
+        assert result["status"] == "ok", result
+
+        desktop.pixels[10, 10, 2] += 1
+        refused, _ = await call("keypress_checked", **desktop.args(result["data"]), key="esc")
+        assert refused["error"] == "guard_changed"
+        assert refused["data"]["input_sent"] is False
+        assert "candidate_guard_region" not in refused["data"]["guard_check"]
+        assert desktop.events == [("key_down", "esc"), ("key_up", "esc")]
+
+    run(desktop, scenario)
+
+
 def test_id_only_frame_rejects_panel_change_even_with_local_guard_disabled():
     desktop = GestureDesktop()
 
@@ -79,6 +140,24 @@ def test_id_only_frame_rejects_panel_change_even_with_local_guard_disabled():
         desktop.pixels[1, 1] = 0
         replay, _ = await call("keypress_checked", **desktop.args(frame["data"]), key="esc")
         assert replay["error"] == "stale_frame"
+
+    run(desktop, scenario)
+
+
+def test_explicit_landmarks_survive_result_frame_without_enabling_local_guards():
+    desktop = GestureDesktop()
+
+    async def scenario(_, call):
+        frame, _ = await call("observe", hwnd=10, capture_mode="id_only", guard_regions=[GUARD])
+        args = dict(key="esc", duration_ms=0, guard=rect(12, 8), id_only=True)
+        result, _ = await call("keypress_checked", **desktop.args(frame["data"]), **args)
+        desktop.pixels[9, 13] = 202
+        next_result, _ = await call("keypress_checked", **desktop.args(result["data"]), **args)
+        assert next_result["status"] == "ok"
+        desktop.pixels[1, 1] = 202
+        refused, _ = await call("keypress_checked", **desktop.args(next_result["data"]), **args)
+        assert refused["error"] == "guard_changed" and not refused["data"]["input_sent"]
+        assert desktop.events == [("key_down", "esc"), ("key_up", "esc")] * 2
 
     run(desktop, scenario)
 

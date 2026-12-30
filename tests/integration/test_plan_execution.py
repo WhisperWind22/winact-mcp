@@ -3,11 +3,13 @@
 import asyncio
 from collections import Counter
 from hashlib import sha256
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from tests.integration.test_checked_tools import Desktop, ITEM, rect, run
+from winact_mcp.extensions import plan_execution
 
 
 def _text(kind):
@@ -31,7 +33,6 @@ class Tab(Desktop):
         self.hidden = False
         self.held = None
         self.changed = None
-        self.placed = asyncio.Event()
         pitch, left, top = 16, 18, 36
         side = pitch * size
         w, h = side * 2 + 48, side + 70
@@ -109,7 +110,6 @@ class Tab(Desktop):
             if self.changed == "same_art":
                 pos = next(pos for pos, (kind, _) in self.slots.items() if kind == "A")
                 self.slots[pos] = "Z", self.slots[pos][1]
-            self.placed.set()
 
     async def execute(self, call, key, **options):
         result, _ = await call("execute_inventory_plan", frame_id=key, control_lease_token=self.token,
@@ -219,18 +219,35 @@ def test_final_copies_reject_changed_multiplicity_even_when_art_and_fingerprint_
     run(tab, scenario, "poe2")
 
 
-def test_cancellation_then_new_lease_replans_without_replaying_a_verified_move():
+def test_cancellation_then_new_lease_replans_without_replaying_a_verified_move(monkeypatch):
     tab = Tab("CBAA")
 
     async def scenario(observe, call):
+        boundary, resume = asyncio.Event(), asyncio.Event()
+
+        async def pause_at_move_boundary(delay):
+            # Gate only the executor's first yield after placement, outside the
+            # lease lock, so the cancellation RPC can run before the next move.
+            if len(tab.clicks) == 2 and not boundary.is_set():
+                boundary.set()
+                await resume.wait()
+            await asyncio.sleep(delay)
+
+        monkeypatch.setattr(plan_execution, "asyncio",
+                            SimpleNamespace(sleep=pause_at_move_boundary, CancelledError=asyncio.CancelledError))
         key = (await observe())["frame_id"]
         task = asyncio.create_task(tab.execute(call, key, dry_run=False))
-        await asyncio.wait_for(tab.placed.wait(), 2)
-        cancel, _ = await call("operation_cancel", frame_id=key, control_lease_token=tab.token)
-        result = await task
-        assert cancel["data"]["cancel_requested"] and result["error"] == "cancelled", result
+        try:
+            async with asyncio.timeout(5):
+                await boundary.wait()
+                cancel, _ = await call("operation_cancel", frame_id=key, control_lease_token=tab.token)
+        finally:
+            resume.set()
+            result = await task
+        assert cancel["data"]["cancel_requested"] and cancel["data"]["processed"] == 1, cancel
+        assert result["error"] == "cancelled", result
         data = result["data"]
-        assert data["processed"] == 1 and len(tab.clicks) == 2
+        assert data["processed"] == 1 and data["last_confirmed_step"] == "move_verified" and len(tab.clicks) == 2
         old_source = tab.clicks[0]
         tab.token = tab.lease.acquire(owner="next", ttl_ms=30000, force=True)["lease"]["token"]
         journal, _ = await call("inventory_move_journal", control_lease_token=tab.token)

@@ -15,7 +15,7 @@ from winact_mcp.state.control_state import ControlLeaseManager
 DESTINATION = rect(12, 8)
 CLICK = {"type": "click", "x": 6, "y": 8}
 FOLLOW = {"type": "click", "x": 14, "y": 9}
-SECRET = "SYNTHETIC_PRIVATE_VALUE"
+SECRET = "SYNTHETIC_PRIVATE_VALUE"  # pragma: allowlist secret -- Synthetic redaction sentinel.
 
 
 def occupied():

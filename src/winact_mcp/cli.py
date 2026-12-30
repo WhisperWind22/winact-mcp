@@ -124,6 +124,10 @@ def main(argv: list[str] | None = None) -> int:
         from .backends.uia_worker import run_snapshot_child
 
         return run_snapshot_child(arguments[1:])
+    if arguments and arguments[0] == "--task-view-worker":
+        from .backends.task_view import run_task_view_child
+
+        return run_task_view_child(arguments[1:])
     if arguments == ["--semantic-uia-worker"]:
         from .backends.semantic_process import run_semantic_child
 
@@ -228,9 +232,11 @@ def _serve(args: argparse.Namespace) -> int:
 
 def _serve_runtime(args: argparse.Namespace, config: RuntimeConfig, extensions: frozenset[str]) -> int:
     """Run within the CLI ownership scope, including cleanup before it closes."""
-    from .deployment import _close_context, serve_dual
+    import asyncio
+
+    from .deployment import _close_context, serve_dual, serve_single
     from .runtime import build_tool_context
-    from .server import AppConfig, create_app
+    from .server import AppConfig
 
     try:
         context = build_tool_context(config)
@@ -239,8 +245,6 @@ def _serve_runtime(args: argparse.Namespace, config: RuntimeConfig, extensions: 
         return 2
     try:
         if args.serve_dual:
-            import asyncio
-
             try:
                 asyncio.run(serve_dual(
                     context, host=config.bind_host, http_port=config.streamable_http_port,
@@ -253,15 +257,11 @@ def _serve_runtime(args: argparse.Namespace, config: RuntimeConfig, extensions: 
                 return 2
             return 0
 
-        app = create_app(
-            AppConfig(
-                enabled_extensions=extensions, transport=args.transport,
-                tool_profile=args.tool_profile, host=config.bind_host,
-                port=(config.sse_port if args.transport == "sse" else config.streamable_http_port),
-            ),
-            context=context,
-        )
-        app.run(transport=args.transport)
+        asyncio.run(serve_single(context, AppConfig(
+            enabled_extensions=extensions, transport=args.transport,
+            tool_profile=args.tool_profile, host=config.bind_host,
+            port=(config.sse_port if args.transport == "sse" else config.streamable_http_port),
+        )))
     finally:
         _close_context(context)
     return 0

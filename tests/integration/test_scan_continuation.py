@@ -284,6 +284,93 @@ def test_fifty_item_page_keeps_unparsed_preview_out_of_confirmed_refs_and_resume
     run(desktop, scenario, "poe2")
 
 
+def test_reuse_points_rechecks_lease_guard_and_checkpoint_before_copy(monkeypatch):
+    desktop = Desktop()
+    desktop.response = "normal"
+    desktop.tool_profile = "poe2"
+    points = [dict(id=str(x), x=x, y=10) for x in (6, 13, 21, 29)]
+    now = 0
+    monkeypatch.setattr(scan_results, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def scenario(observe, call):
+        nonlocal now
+
+        async def page(**args):
+            reply, _ = await call("inspect_many", frame_id=(await observe())["frame_id"],
+                                  options={"limit": 2}, **args)
+            return reply
+
+        first = (await page(points=points))["data"]
+        assert first["next_index"] == 2 and first["confirmed_refs"] == ["text:6", "text:13"]
+        assert all("text" not in row and row["usable"] for row in first["results"])
+        resume = dict(points=[], reuse_points=True, resume_id=first["resume_id"])
+        for change, error in [
+            ({"resume_id": None}, "invalid_scan_options"),
+            ({"resume_id": "x" * 32}, "scan_context_changed"),
+            ({"points": points}, "invalid_scan_options"),
+            ({"guard_mode": "off"}, "invalid_scan_options"),
+        ]:
+            assert (await page(**(resume | change)))["error"] == error
+        # A client using cached discovery can silently drop the new flag.
+        missing = await page(points=[], resume_id=first["resume_id"], response_mode="minimal")
+        assert missing["error"] == "invalid_scan_points"
+        assert missing["data"]["reason"] == "missing_reuse_points"
+        assert "tools/list" in missing["data"]["guidance"]
+        assert missing["data"]["input_sent"] is False
+        assert first["resume_id"] not in str(missing)
+        desktop.pixels[10, 21] = 255
+        assert (await page(**resume))["error"] == "scan_context_changed"
+        desktop.pixels[10, 21] = 0
+        assert len(desktop.events) == 2
+        last = (await page(**resume))["data"]
+        assert last["confirmed_indices"] == [0, 1, 2, 3]
+        assert [r["text_ref"] for r in last["results"]] == ["text:21", "text:29"]
+        assert last["next_index"] is None and len(desktop.events) == 4
+        desktop.token = desktop.lease.acquire(owner="replacement", ttl_ms=30000, force=True)["lease"]["token"]
+        assert (await page(**resume))["error"] == "scan_context_changed"
+        first = (await page(points=points))["data"]
+        now = 61
+        assert (await page(**(resume | {"resume_id": first["resume_id"]})))["error"] == "scan_context_changed"
+        assert len(desktop.events) == 6
+
+    run(desktop, scenario, "poe2")
+
+
+def test_minimal_mixed_page_keeps_failure_and_retrievable_success_without_replay():
+    desktop = Desktop()
+    desktop.response = "normal"
+    desktop.tool_profile = "poe2"
+    read = desktop.read_updated_text
+
+    def intermittent(*args, **kwargs):
+        if len(desktop.events) == 2:
+            raise RuntimeError("clipboard_busy")
+        return read(*args, **kwargs)
+
+    desktop.read_updated_text = intermittent
+
+    async def scenario(observe, call):
+        frame = (await observe())["frame_id"]
+        result, _ = await call("inspect_many", frame_id=frame, response_mode="minimal",
+                               points=[dict(id=str(x), x=x, y=10) for x in (6, 13)])
+        data = result["data"]
+        ok, failed = data["results"]
+        assert ok["text_ref"] == "text:6" and ok["owner_verified"] and ok["usable"]
+        assert ITEM not in str(data) and "item" not in ok and "text" not in ok
+        assert not failed["usable"] and failed["failure_reason"] == "clipboard_busy"
+        assert data["retry_indices"] == [1] and not data["effect_verified"]
+        assert "confirmed_refs" not in data and "action_receipt" in data
+        details, _ = await call("operation_results", frame_id=frame, control_lease_token=desktop.token)
+        assert details["data"]["confirmed_refs"] == ["text:6"]
+        assert details["data"]["results"][0]["text"] == ITEM
+        retry, _ = await call("inspect_many", frame_id=(await observe())["frame_id"], points=[],
+                              reuse_points=True, retry_only=True, resume_id=data["resume_id"], response_mode="minimal")
+        assert [r["text_ref"] for r in retry["data"]["results"]] == ["text:13"]
+        assert len(desktop.events) == 3
+
+    run(desktop, scenario, "poe2")
+
+
 def test_replacing_lease_does_not_extend_checkpoint_expiry(monkeypatch):
     now = 0
     monkeypatch.setattr(scan_results, "time", SimpleNamespace(monotonic=lambda: now))

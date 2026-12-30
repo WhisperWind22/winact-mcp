@@ -1,9 +1,15 @@
 """Public MCP gestures against a negative-origin desktop, without real input."""
 
+import asyncio
+from contextlib import AsyncExitStack
+from threading import Event
+
 import pytest
 
 from tests.integration.test_checked_tools import Desktop, GUARD, rect, run
+from tests.unit.test_dual_lifecycle_regressions import call as transport_call, clients, start
 from winact_mcp.core.action_engine import ActionDeliveryError
+from winact_mcp.core.operation_cancel import operation_cancelled
 from winact_mcp.state.control_state import ControlLeaseManager
 
 
@@ -228,7 +234,8 @@ def test_drag_tracks_intermediate_points_and_releases_on_target_change(response)
 
     async def scenario(observe, call):
         result, _ = await call("drag_checked", **desktop.args(await observe()), start={"x": 4, "y": 8},
-                               end={"x": 28, "y": 8}, duration_ms=200, button="left")
+                               end={"x": 28, "y": 8}, duration_ms=200, button="left",
+                               modifier_lead_ms=500, modifier_tail_ms=500)
         if response == "normal":
             assert result["status"] == "ok", result
             assert desktop.now == pytest.approx(0.2)
@@ -238,5 +245,200 @@ def test_drag_tracks_intermediate_points_and_releases_on_target_change(response)
             assert result["error"] == "target_mismatch"
             assert desktop.events == [("down", (-36, 8)), ("up", (-36, 8))]
         assert desktop.captures == 1
+
+    run(desktop, scenario)
+
+
+class DragDesktop(GestureDesktop):
+    name = "sendinput"
+
+    def move_to(self, x, y, duration):
+        if self.response == "move_error" and self.events:
+            raise RuntimeError("move failed")
+        super().move_to(x, y, duration)
+        self.events.append(("move", self.cursor))
+
+    def key_down(self, key):
+        super().key_down(key)
+        if self.response == "guard_changed":
+            self.pixels[0, 0] = 99
+
+    def mouse_down(self, *, button):
+        if self.response == "button_not_inserted":
+            raise ActionDeliveryError("INPUT_BLOCKED_OR_UIPI", requested=1, inserted=0, stage="mouse_down")
+        super().mouse_down(button=button)
+
+
+_DRAG = {"start": {"x": 4, "y": 8}, "end": {"x": 28, "y": 8}}
+
+
+@pytest.mark.parametrize("transport,profile", [(0, "full"), (1, "poe2")], ids=["http", "sse"])
+@pytest.mark.parametrize("edge", ["lead", "move", "tail"])
+def test_alt_drag_over_dual_server_and_stopped_from_other_transport(monkeypatch, transport, profile, edge):
+    desktop = DragDesktop()
+    pressed = Event()
+    interrupt = Event()
+
+    def sleep_until_stopped(seconds):
+        if not interrupt.is_set():
+            desktop.sleep(seconds)
+            return
+        cancelled = operation_cancelled.get()
+        assert cancelled is not None
+        pressed.set()
+        assert cancelled.wait(2)
+
+    async def scenario():
+        context = desktop.context()
+        context.backends["sleep"] = sleep_until_stopped
+        extensions = frozenset({"checked"}) if profile == "full" else frozenset()
+        server, servers = start(monkeypatch, context, enabled_extensions=extensions, tool_profile=profile)
+
+        async def exercise():
+            async with AsyncExitStack() as stack:
+                peers = await clients(servers, stack)
+                dragger, other = peers[transport], peers[1 - transport]
+                frame = (await transport_call(dragger, "observe", {"hwnd": 10}))["data"]
+                args = {**desktop.args(frame, "strict"), **_DRAG, "modifiers": ["Alt"]}
+                result = await transport_call(dragger, "drag_checked", {**args, "duration_ms": 0})
+                assert result["status"] == "ok", result
+                assert desktop.now == pytest.approx(0.2)
+                assert desktop.events == [
+                    ("move", (-36, 8)), ("key_down", "alt"), ("down", (-36, 8)),
+                    ("move", (-12, 8)), ("up", (-12, 8)), ("key_up", "alt"),
+                ]
+
+                frame = (await transport_call(dragger, "observe", {"hwnd": 10}))["data"]
+                desktop.events.clear()
+                interrupt.set()
+                pending = asyncio.create_task(transport_call(dragger, "drag_checked", {
+                    **args, "frame_id": frame["frame_id"],
+                    "duration_ms": 5000 if edge == "move" else 0,
+                    "modifier_lead_ms": 500 if edge == "lead" else 0,
+                    "modifier_tail_ms": 500 if edge == "tail" else 0,
+                }))
+                try:
+                    assert await asyncio.to_thread(pressed.wait, 2)
+                    tap = await transport_call(other, "tap", {"key": "alt"})
+                    assert tap["error"] == "desktop_busy"
+                    stop = await transport_call(other, "stop_all_input", {"release_common": False})
+                    assert stop["data"]["status"] == "released"
+                    assert (await pending)["error"] == "cancelled"
+                finally:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+                mouse = {
+                    "lead": [],
+                    "move": [("down", (-36, 8)), ("up", (-36, 8))],
+                    "tail": [("down", (-36, 8)), ("move", (-12, 8)), ("up", (-12, 8))],
+                }[edge]
+                assert desktop.events == [("move", (-36, 8)), ("key_down", "alt"), *mouse, ("key_up", "alt")]
+
+        try:
+            await asyncio.to_thread(lambda: asyncio.run(exercise()))
+        finally:
+            server.cancel()
+            await asyncio.gather(server, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("response,error,mouse_pressed", [
+    ("move_error", "input_backend_error", True),
+    ("focus_loss", "target_mismatch", True),
+    ("expired", "control_lease_expired", True),
+    ("guard_changed", "guard_changed", False),
+    ("button_not_inserted", "input_blocked_or_uipi", False),
+])
+def test_interrupted_alt_drag_releases_only_tracked_inputs(response, error, mouse_pressed):
+    desktop = DragDesktop(response)
+    if response == "expired":
+        desktop.lease.close()
+        desktop.lease = ControlLeaseManager(clock=lambda: desktop.now)
+        desktop.token = desktop.lease.acquire(owner="test", ttl_ms=1000)["lease"]["token"]
+
+    async def scenario(observe, call):
+        result, _ = await call("drag_checked", **desktop.args(await observe(), "strict"), **_DRAG,
+                               modifiers=["alt"], duration_ms=2000, guard=rect(0, 0, 2, 2),
+                               modifier_lead_ms=0)
+        assert result["error"] == error, result
+        assert result["data"]["input_sent"] is True
+        assert result["data"]["action_receipt"]["cleanup"]["remaining_count"] == 0
+        events = [event for event in desktop.events if event[0] != "move"]
+        mouse = [("down", (-36, 8)), ("up", desktop.cursor)] if mouse_pressed else []
+        assert events == [("key_down", "alt"), *mouse, ("key_up", "alt")]
+
+    run(desktop, scenario)
+
+
+@pytest.mark.parametrize("timing,lead,tail", [({}, 0.1, 0.1), (
+    {"modifier_lead_ms": 25, "modifier_tail_ms": 170}, 0.025, 0.170,
+), ({"modifier_lead_ms": 0, "modifier_tail_ms": 0}, 0, 0)])
+def test_modifier_edges_allow_frame_polling_without_changing_move_duration(timing, lead, tail):
+    desktop = DragDesktop()
+    times = {}
+
+    def record(method, event):
+        def tracked(*args, **kwargs):
+            times[event] = desktop.now
+            method(*args, **kwargs)
+        return tracked
+
+    desktop.key_down = record(desktop.key_down, "alt_down")
+    desktop.mouse_down = record(desktop.mouse_down, "button_down")
+    desktop.mouse_up = record(desktop.mouse_up, "button_up")
+    desktop.key_up = record(desktop.key_up, "alt_up")
+
+    async def scenario(observe, call):
+        result, _ = await call("drag_checked", **desktop.args(await observe(), "strict"), **_DRAG,
+                               modifiers=["alt"], duration_ms=400, **timing)
+        assert result["status"] == "ok", result
+        assert times == pytest.approx({
+            "alt_down": 0, "button_down": lead, "button_up": lead + 0.4, "alt_up": lead + 0.4 + tail,
+        })
+
+    run(desktop, scenario)
+
+
+@pytest.mark.parametrize("edge,last_event", [("lead", "key_down"), ("tail", "up")])
+def test_focus_loss_at_edge_does_not_finish_wait_or_repeat_mouse_up(edge, last_event):
+    desktop = DragDesktop()
+    sleep = desktop.sleep
+
+    def interrupt(seconds):
+        sleep(seconds)
+        if desktop.events[-1][0] == last_event:
+            desktop.window["hwnd"] = 11
+
+    desktop.sleep = interrupt
+
+    async def scenario(observe, call):
+        result, _ = await call("drag_checked", **desktop.args(await observe()), **_DRAG,
+                               modifiers=["alt"], duration_ms=0,
+                               modifier_lead_ms=500, modifier_tail_ms=500)
+        assert result["error"] == "target_mismatch", result
+        assert result["data"]["input_sent"] is True
+        assert result["data"]["action_receipt"]["cleanup"]["remaining_count"] == 0
+        assert desktop.now == pytest.approx(0.05 if edge == "lead" else 0.55)
+        mouse = ["down", "move", "up"] if edge == "tail" else []
+        assert [event[0] for event in desktop.events] == ["move", "key_down", *mouse, "key_up"]
+
+    run(desktop, scenario)
+
+
+@pytest.mark.parametrize("backend,modifiers,error", [
+    ("sendinput", ["alt", "ALT"], "duplicate_modifier"),
+    ("sendinput", ["f1"], "unsupported_modifier"),
+    ("pyautogui", ["alt"], "sendinput_required"),
+])
+def test_invalid_alt_drag_refused_before_pointer_or_input(backend, modifiers, error):
+    desktop = DragDesktop()
+    desktop.name = backend
+
+    async def scenario(observe, call):
+        result, _ = await call("drag_checked", **desktop.args(await observe()), **_DRAG, modifiers=modifiers)
+        assert result["error"] == error, result
+        assert result["data"]["input_sent"] is False
+        assert desktop.events == []
 
     run(desktop, scenario)

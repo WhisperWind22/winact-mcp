@@ -50,7 +50,7 @@ def test_doctor_does_not_import_runtime_composition_or_claim_desktop(monkeypatch
 def test_profile_forwarded_and_cli_owns_entire_lifetime(
     monkeypatch, transport, profile, gates
 ):
-    from winact_mcp import cli, deployment, runtime, server
+    from winact_mcp import cli, deployment, runtime
     from winact_mcp.backends import desktop_owner
     from winact_mcp.tools.context import ToolContext
 
@@ -72,12 +72,13 @@ def test_profile_forwarded_and_cli_owns_entire_lifetime(
         events.append("build")
         return ToolContext(backends={"test": Backend()})
 
-    def create(config, *, context):
+    async def serve_single(context, config):
         assert config.transport == transport and config.tool_profile == profile
         assert config.enabled_extensions == gates
-        return Mock(run=lambda transport: events.append("serve"))
+        events.append("serve")
+        deployment._close_context(context)
 
-    async def serve(context, *, tool_profile, enabled_extensions, **kwargs):
+    async def serve_dual(context, *, tool_profile, enabled_extensions, **kwargs):
         assert tool_profile == profile
         assert enabled_extensions == gates
         events.append("serve")
@@ -90,8 +91,8 @@ def test_profile_forwarded_and_cli_owns_entire_lifetime(
     )
     monkeypatch.setattr(desktop_owner, "acquire_desktop_owner", acquire)
     monkeypatch.setattr(runtime, "build_tool_context", build)
-    monkeypatch.setattr(server, "create_app", create)
-    monkeypatch.setattr(deployment, "serve_dual", serve)
+    monkeypatch.setattr(deployment, "serve_single", serve_single)
+    monkeypatch.setattr(deployment, "serve_dual", serve_dual)
     arguments = (
         ["--serve-dual"]
         if transport == "dual"

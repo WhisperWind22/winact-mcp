@@ -10,10 +10,12 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from winact_mcp.state.control_state import ControlLeaseManager
-from winact_mcp.state.frames import FrameRefusal
+from winact_mcp.state.frames import FrameRefusal, Rectangle
 
 if TYPE_CHECKING:
-    from winact_mcp.state.frames import Rectangle
+    from winact_mcp.core.scan import ScanPoint
+    from winact_mcp.backends.capture import CaptureRegion
+    from winact_mcp.state.frames import Frame, FrameWindow
 
 
 @dataclass(slots=True, repr=False)
@@ -96,6 +98,7 @@ class Scan:
     controls: tuple[Rectangle, ...] = ()
     initial_occlusions: tuple[Rectangle, ...] = ()
     inventory_evidence: dict[str, set[str]] = field(default_factory=dict)
+    points: list[ScanPoint] | None = None
 
     def progress(self) -> dict[str, Any]:
         index = self.start_index + len(self.rows)
@@ -132,6 +135,21 @@ class Scan:
         return True
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class _InspectionSample:
+    frame_id: str
+    text: str
+    fingerprint: str
+    point: tuple[int, int]
+    window: FrameWindow
+    region: CaptureRegion
+    foreground: int | None
+    order: int
+    captured_at: float
+    bounds: Rectangle
+    pixels: Any
+
+
 class ScanResults:
     """Access only within lease.operation(); no lock is held between scan points."""
 
@@ -139,6 +157,58 @@ class ScanResults:
         self.lease = lease
         self.current: Scan | None = None
         self._timer: Timer | None = None
+        self._inspection_generation: str | None = None
+        self._inspections: dict[str, _InspectionSample] = {}
+
+    def _active_inspection_generation(self) -> str | None:
+        active = self.lease.active_generation()
+        if self._inspection_generation != active:
+            self._inspections.clear()
+            self._inspection_generation = active
+        return active
+
+    def keep_inspection(self, frame_id: str, generation: str, frame: Frame, row: dict[str, Any]) -> None:
+        """Keep a compact strict sample, not an actionable frame or scan result."""
+        x, y = row.get("x"), row.get("y")
+        text, fingerprint = row.get("text"), row.get("fingerprint")
+        if (self._active_inspection_generation() != generation
+                or frame.foreground_generation is None
+                or row.get("guard_mode") != "strict" or row.get("effect_verified") is not True
+                or row.get("fresh") is not True or not isinstance(text, str) or not isinstance(fingerprint, str)
+                or (row.get("owner_verified") is not True and row.get("confirmation")
+                    not in {"tooltip_confirmed", "repeat_copy_confirmed"})
+                or not isinstance(x, int) or not isinstance(y, int)):
+            return
+        # A 70–71 px native source must be centred on the inspected point.
+        left, top = max(0, x-35), max(0, y-35)
+        bounds = Rectangle(left=left, top=top, width=min(frame.region.width, x+36)-left,
+                           height=min(frame.region.height, y+36)-top)
+        operation_id = row["operation_id"]
+        if len(self._inspections) >= 4:
+            del self._inspections[next(iter(self._inspections))]
+        self._inspections[operation_id] = _InspectionSample(
+            frame_id, text, fingerprint, (x, y), frame.window, frame.region,
+            frame.foreground_generation, frame.observation_order, frame.captured_at,
+            bounds, bounds.crop(frame.pixels).copy(),
+        )
+
+    def inspection_pixels(self, frame_id: str, operation_id: str, generation: str, first: Frame,
+                          source: Rectangle, text: str, fingerprint: str) -> Any:
+        active = self._active_inspection_generation()
+        record = self._inspections.get(operation_id)
+        if (record is None or generation != active or record.frame_id != frame_id
+                or record.text != text or record.fingerprint != fingerprint
+                or record.window != first.window or record.region != first.region
+                or record.foreground != first.foreground_generation or record.order >= first.observation_order
+                or self.lease.frame_error(first.window.hwnd, first.window.pid, record.captured_at)
+                or record.point != source.center
+                or not (70 <= source.width <= 71 and 70 <= source.height <= 71)
+                or source.left < record.bounds.left or source.top < record.bounds.top
+                or source.left+source.width > record.bounds.left+record.bounds.width
+                or source.top+source.height > record.bounds.top+record.bounds.height):
+            raise FrameRefusal("gem_motion_original_unverified")
+        return record.pixels[source.top-record.bounds.top:source.top-record.bounds.top+source.height,
+                             source.left-record.bounds.left:source.left-record.bounds.left+source.width]
 
     def require_idle(self) -> None:
         if self.current and self.current.running:
@@ -156,6 +226,15 @@ class ScanResults:
         if not scan or frame_id not in (scan.frame_id, scan.operation_id) or scan.owner != sha256(token.encode()).digest():
             return None
         return scan if scan.running or time.monotonic() < scan.expires else None
+
+    def saved_points(self, key: str, token: str) -> list[ScanPoint]:
+        """Only the same active lease may omit coordinates. Resume still rechecks layout."""
+        scan = self.current
+        if (scan is None or scan.running or scan.points is None or scan.checkpoint is None
+                or self.find(scan.frame_id, token) is None or len(key) != 32 or not key.isascii()
+                or not secrets.compare_digest(scan.checkpoint.key, key)):
+            raise FrameRefusal("scan_context_changed")
+        return scan.points
 
     def resume(self, key: str, layout: bytes) -> Checkpoint:
         """No access to old receipts, images, previews or credentials."""

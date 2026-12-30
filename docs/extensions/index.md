@@ -1,12 +1,14 @@
 # Optional extensions
 
-All optional extensions are disabled by default. Installing an extra only makes optional dependencies available; it does not enable runtime behavior. Enable extensions explicitly with CLI `--extension` values.
+Installing an extra makes dependencies available but does not enable tools.
+Use `--extension` in `full` mode or select a [compact game profile](../usage.md#compact-profiles)
+to enable just that game's tools and dependencies.
 
 | Extension | Enable name | Compatibility alias | Public names | Default exposure | Status |
 | --- | --- | --- | --- | --- | --- |
-| Checked | `checked` | none | `observe`, `act_checked`, `observe_regions`, `hover_scan`, `pan_checked`, `operation_status`, `operation_history`, `operation_cancel`, `operation_results` | full only | General window actions, no inventory tools. |
-| Grid inventory | `inventory` | none | `move_verified`, `plan_inventory`, `grid_scan` | full only | Includes `checked`; no game-specific text parsing. |
-| Path of Exile 2 | `poe2` | none | `inspect_item`, `inspect_many`, `compare_items`, `compare_loadouts` | full only | Includes `inventory`, not `wow`. |
+| Checked | `checked` | none | `observe`, `act_checked`, `scroll_checked`, `keypress_checked`, `type_text_checked`, `drag_checked`, `action_sequence`, `observe_regions`, `hover_scan`, `pan_checked`, `operation_status`, `operation_history`, `operation_cancel`, `operation_results` | opt-in in `full`; included in `poe2` | General window actions, no inventory tools. |
+| Grid inventory | `inventory` | none | `move_verified`, `plan_inventory`, `grid_scan` | opt-in in `full`; included in `poe2` | Includes `checked`; no game-specific text parsing. |
+| Path of Exile 2 | `poe2` | none | `inspect_item`, `inspect_many`, `compare_items`, `compare_loadouts` | opt-in in `full`; included in `poe2` | Includes `inventory`, not `wow`. See [item inspection](../usage.md#inspect-items-in-compact-poe-2). |
 | WoW | `wow` | `game` maps to `wow` only | `wow_drag_drop`, `play_script` | hidden until `wow` is enabled | Stable names behind the `wow` gate; private profiles and account state are not migrated. |
 | UFO | `ufo` | none | `ufo_run` | hidden until `ufo` is enabled | Stable name behind the `ufo` gate; injected adapter required. |
 | Native sidecar | `native` | none | no standalone tool name | optional backend behavior | Augments `screenshot`, `capture_diagnostics`, and `record_region`; does not add a separate legacy MCP tool name. |

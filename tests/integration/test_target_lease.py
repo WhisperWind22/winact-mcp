@@ -11,6 +11,7 @@ from threading import Event, Thread
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.memory import create_connected_server_and_client_session
 import pytest
 from uvicorn import Config, Server
 
@@ -80,6 +81,27 @@ async def call(peer, name, **args):
     return (await peer.call_tool(name, args)).structuredContent
 
 
+def test_http_and_sse_tool_refusals_share_one_failure_journal(tmp_path):
+    desktop = Windows(tmp_path)
+
+    async def scenario(base):
+        async with AsyncExitStack() as stack:
+            for transport in ("streamable-http", "sse"):
+                peer = await client(stack, base, transport)
+                refused = await call(peer, "act_checked", frame_id="private-frame", guard=GUARD, effect=EFFECT,
+                                     control_lease_token="private-token", x=5, y=5)
+                assert refused["error"] == "control_lease_required"
+                assert (await call(peer, "server_info"))["status"] == "ok"
+
+    with private_transport_logs(), serve(desktop) as base:
+        asyncio.run(scenario(base))
+    records = [json.loads(row) for row in (tmp_path / "winact-mcp.jsonl").read_text().splitlines()]
+    assert [(row["tool"], row["error_code"]) for row in records] == [
+        ("act_checked", "control_lease_required"), ("act_checked", "control_lease_required"),
+    ]
+    assert "private" not in json.dumps(records)
+
+
 async def enqueue(peer, hwnd, **args):
     result = await call(peer, "control_lease_acquire", enqueue=True, target_hwnd=hwnd,
                         target_pid=hwnd + 100, owner=f"agent-{hwnd}", **args)
@@ -111,9 +133,24 @@ def test_fifo_window_handoff_across_http_and_sse(tmp_path, caplog):
             for field in ("enqueue", "target_hwnd", "target_pid", "queue_ttl_ms", "claim_token", "cancel_token"):
                 assert schema["properties"][field]["description"]
             old = (await call(a, "observe", hwnd=10))["data"]["frame_id"]
+            ordinary = (await call(a, "control_lease_acquire", owner="first-client"))["data"]
+            assert ordinary["status"] == "acquired"
+            ordinary_token = ordinary["lease"]["token"]
+            busy = (await call(b, "control_lease_acquire", owner="second-client"))["data"]
+            assert busy["status"] == busy["reason"] == "busy" and busy["queue"]["depth"] == 0
+            assert ordinary_token not in json.dumps(busy)
+            assert all(hint in busy["guidance"] for hint in (
+                "enqueue=true", "target_hwnd", "target_pid", "claim_token", "cancel_token",
+                "expires_at", "control_lease_status",
+            ))
+            # Follow the queue guidance without a status round trip.
             ta = await enqueue(a, 10)
             tb = await enqueue(b, 20)
             tc = await enqueue(c, 30)
+            assert (await call(a, "control_lease_release", token=ordinary_token))["data"]["status"] == "released"
+            queue_busy = (await call(c, "control_lease_acquire"))["data"]
+            assert queue_busy["status"] == "busy" and queue_busy["queue"]["depth"] == 3
+            assert all(secret not in json.dumps(queue_busy) for secret in (ta, tb, tc, ordinary_token))
             refused = await claim(c, tc)
             assert refused["status"] == "busy" and tc not in json.dumps(refused)
             assert (await call(c, "control_lease_acquire", force=True))["data"]["status"] == "busy"
@@ -173,7 +210,7 @@ def test_fifo_window_handoff_across_http_and_sse(tmp_path, caplog):
             assert (await claim(c, tc))["reason"] == "queue_ticket_unavailable"
             assert (await call(b, "control_lease_release", token=second))["data"]["status"] == "released"
             assert (await call(a, "control_lease_status"))["data"]["queue"]["depth"] == 0
-            return ta, tb, tc, first, second
+            return ordinary_token, ta, tb, tc, first, second
 
     with private_transport_logs(), serve(desktop) as base:
         credentials = asyncio.run(scenario(base))
@@ -382,25 +419,90 @@ def test_unresolved_pickup_blocks_other_transport_until_verified_or_acknowledged
     assert token not in (tmp_path / "winact-mcp.jsonl").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("args", [
-    {"enqueue": True, "target_hwnd": 10},
-    {"enqueue": True, "target_hwnd": 65535, "target_pid": 100},
-    {"enqueue": True, "target_hwnd": 10, "target_pid": 100, "queue_ttl_ms": 300_001},
-    {"enqueue": True, "target_hwnd": 10, "target_pid": 100, "queue_ttl_ms": 0},
-    {"claim_token": "null"},
-    {"cancel_token": None},
-    {"claim_token": "ticket", "cancel_token": "ticket"},
-    {"claim_token": "ticket", "renew_token": "lease"},
+@pytest.mark.parametrize(("args", "reason", "instructions"), [
+    ({"target_hwnd": 87654321, "target_pid": 98765432},
+     "target_requires_enqueue", ("enqueue=true", "claim_token", "ordinary unbound lease", "omit")),
+    ({"target_hwnd": 87654321, "force": True},
+     "target_requires_enqueue", ("enqueue=true", "ordinary unbound lease")),
+    ({"cancel_token": "private-ticket-marker", "target_pid": 98765432},
+     "target_requires_enqueue", ("cancel it without target fields",)),
+    ({"queue_ttl_ms": 258731}, "queue_ttl_requires_enqueue", ("queue_ttl_ms", "enqueue=true", "Omit")),
+    ({"claim_token": "private-ticket-marker", "queue_ttl_ms": 258731},
+     "queue_ttl_requires_enqueue", ("Omit", "claim")),
+    ({"enqueue": True, "target_hwnd": 87654321}, "enqueue_requires_target", ("target_hwnd", "target_pid")),
+    ({"enqueue": True, "target_pid": 98765432}, "enqueue_requires_target", ("target_hwnd", "target_pid")),
+    ({"enqueue": True, "target_hwnd": 65535, "target_pid": 98765432},
+     "enqueue_target_is_broadcast", ("specific window handle", "window_list")),
+    ({"enqueue": True, "claim_token": "private-ticket-marker", "target_hwnd": 10, "target_pid": 110},
+     "conflicting_queue_modes", ("one queue operation", "enqueue", "claim_token", "cancel_token")),
+    ({"claim_token": "private-ticket-marker", "cancel_token": "other-ticket-marker"},
+     "conflicting_queue_modes", ("one queue operation", "claim_token", "cancel_token")),
+    ({"enqueue": True, "force": True, "target_hwnd": 10, "target_pid": 110},
+     "queue_mode_conflicts_with_force_or_renewal", ("Omit force",)),
+    ({"claim_token": "private-ticket-marker", "renew_token": "private-lease-marker"},
+     "queue_mode_conflicts_with_force_or_renewal", ("Omit force and renew_token", "separate call")),
+    ({"enqueue": True, "target_hwnd": 10, "target_pid": 110, "queue_ttl_ms": 300_001}, None, ()),
+    ({"enqueue": True, "target_hwnd": 10, "target_pid": 110, "queue_ttl_ms": 0}, None, ()),
+    ({"claim_token": "null"}, None, ()),
+    ({"cancel_token": None}, None, ()),
 ])
-def test_bad_queue_options_cannot_fall_through_to_legacy_acquire(tmp_path, args):
+def test_bad_queue_options_cannot_fall_through_to_legacy_acquire(tmp_path, args, reason, instructions):
     desktop = Windows(tmp_path)
 
-    async def scenario(base):
-        async with AsyncExitStack() as stack:
-            a = await client(stack, base, "http")
-            result = await call(a, "control_lease_acquire", **args)
-            assert result["error"] in {"invalid_queue_options", "validation_failed"}, result
+    async def scenario():
+        async with create_connected_server_and_client_session(desktop.app("checked"), raise_exceptions=True) as a:
+            await a.initialize()
+            reply = await a.call_tool("control_lease_acquire", args)
+            result = reply.structuredContent
+            assert result["status"] == "error"
+            assert result["error"] == ("validation_failed" if reason is None else "invalid_queue_options"), result
+            if reason is not None:
+                assert result["data"]["reason"] == reason
+                assert all(hint in result["data"]["guidance"] for hint in instructions)
+            serialized = reply.model_dump_json()
+            for marker in ("87654321", "98765432", "258731", "65535",
+                           "private-ticket-marker", "other-ticket-marker", "private-lease-marker"):
+                assert marker not in serialized
             status = (await call(a, "control_lease_status"))["data"]
             assert status["queue"]["depth"] == 0 and not status["control_lease"]["active"]
-    with private_transport_logs(), serve(desktop) as base:
-        asyncio.run(scenario(base))
+            assert desktop.events == []
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        desktop.lease.close()
+
+
+def test_rejected_queue_calls_preserve_live_lease_and_ticket(tmp_path):
+    desktop = Windows(tmp_path)
+
+    async def scenario():
+        async with create_connected_server_and_client_session(desktop.app("checked"), raise_exceptions=True) as a:
+            await a.initialize()
+            acquire = "control_lease_acquire"
+            unbound = (await call(a, acquire, owner="unbound"))["data"]["lease"]
+            assert "target_hwnd" not in unbound and "target_pid" not in unbound
+            token = unbound["token"]
+            ticket = await enqueue(a, 20, queue_ttl_ms=1000)
+            before = (await call(a, "control_lease_status"))["data"]
+            refused = await call(a, acquire, cancel_token=ticket, force=True)
+            assert refused["error"] == "invalid_queue_options" and ticket not in json.dumps(refused)
+            refused = await call(a, acquire, renew_token=token, target_hwnd=20, target_pid=120, ttl_ms=1)
+            assert refused["error"] == "invalid_queue_options" and token not in json.dumps(refused)
+            assert (await call(a, "control_lease_status"))["data"] == before
+            released = await call(a, "control_lease_release", token=token)
+            assert released["data"]["status"] == "released"
+
+            refused = await call(a, acquire, claim_token=ticket, target_hwnd=20, target_pid=120)
+            assert refused["error"] == "invalid_queue_options" and ticket not in json.dumps(refused)
+            status = (await call(a, "control_lease_status"))["data"]
+            assert status["queue"]["depth"] == 1 and not status["control_lease"]["active"]
+            bound = await claim(a, ticket)
+            assert bound["status"] == "acquired"
+            assert (bound["lease"]["target_hwnd"], bound["lease"]["target_pid"]) == (20, 120)
+            assert desktop.events == []
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        desktop.lease.close()

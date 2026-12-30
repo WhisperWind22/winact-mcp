@@ -138,6 +138,27 @@ def test_thin_ring_on_saturated_placement_feedback(scale, slot_only):
     assert actual == scale and confidence >= .9 and valid is False
 
 
+def test_held_stack_requires_both_resized_count_and_recentered_art():
+    slot = Rectangle(left=0, top=0, width=70, height=70)
+    stored = np.full((70, 70, 3), (3, 2, 28), dtype=np.uint8)
+    held = np.full_like(stored, (2, 28, 2))
+    art = np.random.default_rng(61).integers(40, 170, (34, 34, 3), dtype=np.uint8)
+    stored[30:64, 30:64] = held[29:63, 29:63] = art
+    for image, size in ((stored, 14), (held, 16)):
+        badge = image[8:8+size, 8:8+size]
+        badge[:, -3:] = 245
+        middle = size // 2
+        badge[:3, :middle] = badge[-3:, :middle] = badge[:, middle-3:middle] = 245
+    scale, confidence, valid = held_evidence(held, slot, stored)
+    assert scale == 1 and confidence >= .90 and valid is True
+    wrong_item = held.copy()
+    wrong_item[29:63, 29:63] = art[::-1]
+    assert not held_evidence(wrong_item, slot, stored)[0]
+    held[8:24, 8:24] = (2, 28, 2)
+    held[8:24, 8:11] = 245
+    assert not held_evidence(held, slot, stored)[0]
+
+
 def test_recentered_tall_sprite_on_green_probe():
     slot = Rectangle(left=0, top=0, width=140, height=210)
     sprite = np.zeros((210, 140, 3), dtype=np.uint8)

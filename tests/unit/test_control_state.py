@@ -1,4 +1,90 @@
+import pytest
+
 from winact_mcp.state.control_state import ControlLeaseManager
+from winact_mcp.state.recovery_journal import RecoveryJournal
+
+
+def test_expired_durable_state_keeps_input_barrier(tmp_path):
+    journal = RecoveryJournal(tmp_path / "pending", lambda p: p, lambda p: p)
+    now = 100.0
+    manager = ControlLeaseManager(clock=lambda: now, journal=journal)
+    token = manager.acquire(owner="original", ttl_ms=1000)["lease"]["token"]
+    manager.stage_recovery(token, "a" * 32, (23, 51))
+    manager.close()
+
+    now += 1801
+    restored = ControlLeaseManager(clock=lambda: now, journal=journal)
+    assert restored.recovery_pending() and restored.target() == (23, 51)
+    assert restored.reacquire_recovery(token, 1000, lambda *_: True, lambda: True)["status"] == "busy"
+    assert not restored.acknowledge_manual_recovery(token)
+    assert not restored.acknowledge_manual_recovery("wrong", operation_id="a" * 32)
+    assert not restored.acknowledge_manual_recovery(token, operation_id="b" * 32)
+    assert not restored.acquire(owner="original", ttl_ms=1000, force=True)["acquired"]
+    # Only an authenticated manual attestation, not expiry, resolves it.
+    assert restored.acknowledge_manual_recovery(token, operation_id="a" * 32)
+    assert not restored.recovery_pending() and journal.load() is None
+    assert not restored.validate(token=token)["ok"]
+
+
+@pytest.mark.parametrize("successor_used", [False, True])
+def test_expired_lost_rotation_accepts_only_unused_predecessor_for_attestation(tmp_path, successor_used):
+    journal = RecoveryJournal(tmp_path / "pending", lambda p: p, lambda p: p)
+    now = 500.0
+    operation = "c" * 32
+    manager = ControlLeaseManager(journal=journal, clock=lambda: now)
+    original = manager.acquire(owner="original", ttl_ms=1000)["lease"]["token"]
+    manager.stage_recovery(original, operation, (23, 51))
+    manager.close()
+
+    rotating = ControlLeaseManager(journal=journal, clock=lambda: now)
+    allowed, idle = lambda *_: True, lambda: True
+    grant = rotating.reacquire_recovery(original, 1000, allowed, idle)
+    current = grant["lease"]["token"]
+    assert current != original
+    assert not rotating.validate(token=original)["ok"]
+    assert rotating.reacquire_recovery(original, 1000, allowed, idle)["lease"]["token"] == current
+    if successor_used:
+        assert rotating.validate(token=current)["ok"]
+        assert rotating.reacquire_recovery(original, 1000, allowed, idle)["status"] == "busy"
+    rotating.close()
+
+    restored = ControlLeaseManager(journal=journal, clock=lambda: now)
+    assert not restored.acknowledge_manual_recovery(original, operation_id=operation)
+    now += 1801
+    assert restored.reacquire_recovery(original, 1000, allowed, idle)["status"] == "busy"
+    assert not restored.validate(token=original)["ok"]
+    assert not restored.acknowledge_manual_recovery("foreign", operation_id=operation)
+    assert not restored.acknowledge_manual_recovery(original, operation_id="d" * 32)
+    assert restored.acknowledge_manual_recovery(original, operation_id=operation) == (not successor_used)
+    assert restored.recovery_pending() == successor_used
+    if successor_used:
+        assert restored.acknowledge_manual_recovery(current, operation_id=operation)
+    assert journal.load() is None and not restored.validate(token=current)["ok"]
+
+
+def test_durable_pre_pickup_record_quarantines_after_restart(tmp_path):
+    journal = RecoveryJournal(tmp_path / "pending", lambda p: p, lambda p: p)
+    manager = ControlLeaseManager(journal=journal)
+    token = manager.acquire(owner="original", ttl_ms=1000)["lease"]["token"]
+    manager.stage_recovery(token, "b" * 32, (23, 51))
+    manager.close()
+
+    restored = ControlLeaseManager(journal=journal)
+    grant = restored.reacquire_recovery(token, 1000, lambda *_: True, lambda: True)
+    assert grant["status"] == "acquired" and restored.restored_recovery()
+    recovered_token = grant["lease"]["token"]
+    entry = journal.load()
+    assert entry is not None and entry.equipment_confirmation is None
+    assert not restored.acknowledge_manual_recovery(recovered_token, operation_id="b" * 32)
+    assert restored.release(token=recovered_token)["released"]
+    assert restored.acknowledge_manual_recovery(recovered_token, operation_id="b" * 32)
+    assert not restored.recovery_pending() and journal.load() is None
+    assert not restored.validate(token=recovered_token)["ok"]
+    restored.close()
+
+    journal.path.write_text("damaged")
+    with pytest.raises(ValueError, match="^recovery_journal_unreadable$"):
+        ControlLeaseManager(journal=journal)
 
 
 def test_lease_lifecycle_expiry_and_public_redaction() -> None:

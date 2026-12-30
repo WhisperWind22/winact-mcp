@@ -18,6 +18,27 @@ from .extensions import BUILTIN_EXTENSIONS, FRAME_TOOL_NAMES
 from .tools.contracts import ToolHandler
 
 
+COMPACT_TOOL_DESCRIPTIONS = {
+    "control_lease_acquire": (
+        "For an ordinary lease omit enqueue and target fields. For a window use enqueue=true, target_hwnd "
+        "and target_pid; when first and free, send only claim_token=data.queue.token in a separate call. "
+        "No activation. Keep tokens private. Only the original owner can resume with recovery_token."
+    ),
+    "observe": (
+        "Capture the foreground window or a crop in original pixels. Frame IDs are single-use; "
+        "same_as returns no new image. If the target loses focus, expect target_mismatch. No activation."
+    ),
+    "act_checked": (
+        "Click once in physical pixels of the original observe image. For window-relative effects use effect_space=window. "
+        "Distinguish input_sent from effect_verified. Never replay on timeout."
+    ),
+    "observe_regions": (
+        "Read named window crops or compare against a landmark baseline. "
+        "Returns changed crops or requests fresh evidence. No input ID."
+    ),
+}
+
+
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "session_metrics": "Read runtime costs by tool or recover checked-action diagnostics by operation_id under the same lease.",
     "server_info": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
@@ -38,7 +59,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "mouse_move_relative": "Move the pointer by a signed pixel offset. Input, lease and target checks apply; no mouse button is pressed.",
     "input_status": "Read tracked held keys/buttons, public control-lease state and whether an input backend is configured. No input is sent and authorization tokens are not returned.",
     "stop_all_input": "Attempt emergency cleanup of tracked held keys and buttons. By default also sends releases for common keys/buttons; inspect remaining input and release errors instead of assuming cleanup succeeded.",
-    "control_lease_acquire": "Keep data.lease.token private. Use it as control_lease_token for input or renew_token to extend the same lease. Check acquired, renewed or busy.",
+    "control_lease_acquire": (
+        "For an ordinary lease, omit enqueue and target fields. For a window-bound lease, first send "
+        "enqueue=true with target_hwnd and target_pid, then send only claim_token=data.queue.token in a separate "
+        "call when at the head and control is free. Neither step activates a window. Keep tickets and lease "
+        "tokens private; use data.lease.token as control_lease_token for input or renew_token to extend the lease. "
+        "For an opted-in pending equipment move, recovery_token rotates the original owner's expired or released lease."
+    ),
     "control_lease_release": "Release a control lease and clean up held input, or explicitly acknowledge an already resolved manual recovery using its original token. Neither proves an empty cursor.",
     "control_lease_status": "Read public lease ownership and expiry without disclosing the token. This neither acquires nor renews control.",
     "screen_info": "Read monitor geometry and desktop topology for interpreting capture and input coordinates. Negative desktop coordinates are possible with multiple monitors.",
@@ -62,7 +89,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "batch": "Execute bounded ordered calls to tools exposed by this server profile. Each step uses tool and args, with optional repeat. Nested batch calls are refused; policy, lease and target refusals always stop execution. Results contain filtered metadata and partial receipts, not full child images or file contents.",
     "window_list": "List windows with handles and metadata, optionally filtered by application name, title or visibility. Use a freshly observed hwnd for subsequent window actions.",
     "launch_app": "Launch an explicitly allowed local executable with validated arguments and working directory. Requires configured launch permission and allowlist/roots; it does not accept arbitrary shell commands.",
-    "window_activate": "Request activation of an observed window handle and report delivery separately from any observed foreground result.",
+    "window_activate": "Request foreground for an observed window. Optional recovery: start, preview the target in a WinAct confirmation window, then explicitly select once. Never replays input; observe again.",
     "window_minimize": "Request minimization of an observed window handle. Inspect the returned observation before assuming the window reached the requested state.",
     "window_restore": "Request restoration of an observed minimized or maximized window. Inspect the returned observation for the actual resulting state.",
     "window_maximize": "Request maximization of an observed window handle. Inspect the returned observation for the actual resulting state.",
@@ -200,7 +227,9 @@ _OVERRIDES: dict[str, dict[str, str]] = {
     **{name: {
         "frame_id": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
         "control_lease_token": "Required active token from control_lease_acquire data.lease.token, even when ordinary input is lease-free. Keep it private.",
-        "guard": "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips.",
+        "guard": ("Stable, distinguishing region in the original observe image; choose a noninteractive area."
+                  if name == "act_checked" else
+                  "Stable frame-relative rectangle. Scans may park the pointer at its center; choose a noninteractive area clear of tooltips."),
         "guard_mode": "strict checks pixels; relaxed warns (hover_scan still checks its guard); off skips pixel guards. Window and lease checks always apply.",
         "ctrl": "Include Ctrl in the native mouse input batch.",
         "shift": "Include Shift in the native mouse input batch.",
@@ -217,7 +246,10 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "steps": "1–30 wheel notches.",
         "interval_ms": "Delay between wheel notches, 0–1000 ms.",
         "direction": "Wheel direction: up, down, left or right.",
-        "modifiers": "Distinct modifiers: ctrl, shift, alt.",
+        "modifiers": ("Hold distinct ctrl, shift, alt keys across the drag and its edge waits. Requires SendInput."
+                      if name == "drag_checked" else "Distinct modifiers: ctrl, shift, alt."),
+        "modifier_lead_ms": "Wait after the last modifier-down before mouse-down; ignored without modifiers.",
+        "modifier_tail_ms": "Wait after mouse-up before releasing modifiers; ignored without modifiers.",
         "key": "Physical scan code: letter, digit, F1–F12, Esc, Enter, Tab, Space, Backspace, Delete, arrows, Home, End, PageUp or PageDown.",
         "method": "unicode sends UTF-16 directly. clipboard overwrites the clipboard and sends Ctrl+V.",
         "clear_first": "Select existing content with Ctrl+A before typing. No Enter is appended.",
@@ -237,9 +269,15 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "empty_reference": "Separate known-empty footprint. In PoE2 one empty cell can verify each tile of a larger destination. Outer rulings are excluded.",
         "compact": "Omit raw text and images. Read confirmed descriptions with operation_results and refs.",
         "timeout_ms": "Observation budget in milliseconds (0–5000). Never retries input.",
-        "points": ("1–576" if name == "inspect_many" else "1–20") + " objects with unique ASCII id and original frame-relative x, y in pixels, in scan order.",
+        "points": ("1–576" if name == "inspect_many" else "1–20") + " objects with unique ASCII id and original frame-relative x, y in pixels, in scan order." + (
+            " Use [] only with reuse_points=true and resume_id." if name == "inspect_many" else ""
+        ),
         "start_index": "Zero-based index in the full list. Use next_index with a fresh matching observation after saving this page.",
         "cursor_probe": "Separate empty footprint for visual cursor checks. Use the same probe for pick and place.",
+        "empty_positions": (
+            "Optional earlier, human-confirmed empty source, destination and probe at the same positions. "
+            "Direct poe2 only; requires the full footprints, same active lease and expected_fingerprint."
+        ),
         "delay_ms": "Initial tooltip settle delay per point, 0–1500 ms. Use a timeout greater than this delay.",
         "columns": "Number of columns on the labelled contact sheet, 1–5.",
         "capture_tooltips": "Also capture stable tooltip images. Text and image status are independent.",
@@ -250,7 +288,9 @@ _OVERRIDES: dict[str, dict[str, str]] = {
     } for name in FRAME_TOOL_NAMES if name != "observe"},
     "observe_regions": {
         "hwnd": "Exact foreground window handle. No activation or input is attempted.",
-        "regions": "One to 16 rectangles with unique id, left, top, width and height in original window-relative pixels.",
+        "regions": "One to 16 named rectangles in window-relative physical pixels. Omit on compare_to to reuse them.",
+        "landmarks": "IDs of stable named crops identifying the panel/tab. Returns a visual baseline and capture_id. Inspect it before comparing. Single foreground window only.",
+        "compare_to": "capture_id from a baseline with landmarks, valid 30 seconds. Reuses its regions on the same foreground HWND, PID and geometry. Exact pixels only; changed landmarks require a fresh visual observation. Never authorizes input.",
     },
     **{name: {
         "frame_id": "Original observe frame ID used to start the scan on this server.",
@@ -261,7 +301,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
     } for name in ("operation_cancel", "operation_results")},
     "cursor_state": {
         "frame_id": "Unspent PoE pickup continuation or unused observation. Does not consume it.",
-        "source": "Original item footprint on an observation. Omit on a continuation.",
+        "source": "Original item footprint on an observation, or the vacated 1×1 source in gem_motion. Omit on a continuation.",
         "empty_reference": "Independent empty cell or footprint on an observation. Omit on a continuation.",
         "calibrate_empty": "Optional human-attested empty cursor and probe before hovering. Returns a one-shot calibration.",
         "verify_empty": "Check the same calibrated position on a fresh frame. Requires human confirmation of pointer-only motion.",

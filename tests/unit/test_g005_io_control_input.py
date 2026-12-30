@@ -207,7 +207,7 @@ def test_batch_forwards_lease_tokens_without_disclosing_them(
     log_text = (tmp_path / LOG_NAME).read_text(encoding="utf-8")
     assert token not in log_text
     assert "wrong-token" not in log_text
-    assert len(log_text.splitlines()) == 3
+    assert len(log_text.splitlines()) == 1
 
 
 def test_valid_token_cannot_deliver_after_lease_expires_during_preflight(

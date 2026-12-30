@@ -53,6 +53,50 @@ def test_discovery_is_local_to_each_app_even_when_profiles_share_a_desktop():
             assert {"act_checked", "tool_help", *_DIRECT_INPUT} <= set(names)
 
 
+@pytest.mark.parametrize("profile", ["full", "poe2"])
+def test_checked_discovery_advertises_rectangle_shapes_and_control_flow(profile):
+    async def scenario():
+        extensions = frozenset({"checked"}) if profile == "full" else frozenset()
+        app = create_app(AppConfig(tool_profile=profile, enabled_extensions=extensions))
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as session:
+            await session.initialize()
+            tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+            click = tools["act_checked"]
+            schema = click.inputSchema
+            assert {"guard", "effect"} <= set(schema["required"])
+            for name in ("guard", "effect"):
+                rectangle = schema["properties"][name]
+                if profile == "full":
+                    assert rectangle["$ref"] == "#/$defs/Rectangle"
+                    rectangle = schema["$defs"]["Rectangle"]
+                else:
+                    assert "$ref" not in rectangle
+                assert rectangle["additionalProperties"] is False
+                assert set(rectangle["required"]) == {"left", "top", "width", "height"}
+                for field in ("left", "top", "width", "height"):
+                    spec = rectangle["properties"][field]
+                    assert spec["type"] == "integer"
+                    assert spec["minimum" if field in ("left", "top") else "exclusiveMinimum"] == 0
+            assert "original observe image" in click.description and "effect_space=window" in click.description
+            lease = tools["control_lease_acquire"].description
+            assert all(part in lease for part in ("ordinary lease", "enqueue=true", "target_hwnd",
+                                                 "target_pid", "claim_token=data.queue.token", "separate"))
+            observe = tools["observe"].description
+            assert all(part in observe for part in ("same_as", "no new image", "target_mismatch", "loses focus"))
+            if profile == "poe2":
+                for name in ("act_checked", "control_lease_acquire", "observe"):
+                    reply = await session.call_tool("tool_help", {"name": name})
+                    assert not reply.isError
+                    help_data = reply.structuredContent["data"]
+                    assert help_data["description"] == tools[name].description
+                    if name == "act_checked":
+                        help_schema = help_data["inputSchema"]
+                        assert help_schema["properties"]["guard"]["$ref"] == "#/$defs/Rectangle"
+                        assert "effect_space" in help_schema["properties"]["effect"]["description"]
+
+    asyncio.run(scenario())
+
+
 def test_discovery_uses_registered_handlers_not_all_selected_specs():
     context = _context()
     app = create_app(AppConfig(tool_profile="desktop"), context=context,

@@ -44,6 +44,131 @@ def test_move_guard_audit_preserves_only_allowlisted_evidence(tmp_path, stage, r
     assert "private" not in json.dumps(record)
 
 
+@pytest.mark.parametrize(("tool", "status", "error", "data", "expected"), [
+    ("move_verified", "error", "equipment_motion_unverified",
+     {"transfer_stage": "held_motion", "last_confirmed_step": "pickup_sent", "input_sent": True,
+      "effect_verified": False, "continuation_id": "private-continuation", "visual_settle_reads": 5},
+     {"error_code": "equipment_motion_unverified", "transfer_stage": "held_motion", "delivery_state": "partial",
+      "recovery_state": "continuation_available", "visual_settle_reads": 5}),
+    ("move_verified", "error", "guard_changed",
+     {"guard_check": {"source": "equipment_rim", "stage": "during_input", "region": "private-pixels"},
+      "input_sent": True, "effect_verified": False, "visual_settle_reads": 3,
+      "visual_warnings": ["private-warning", "visual_settled"]},
+     {"error_code": "guard_changed", "guard_reason": "equipment_rim", "target_stage": "during_input",
+      "delivery_state": "sent_unverified", "visual_settle_reads": 3, "visual_settled": True}),
+    ("cursor_state", "ok", None,
+     {"holding_item": None, "input_sent": False, "uncertainty_reason": "probe_empty_reference_mismatch"},
+     {"error_code": "probe_empty_reference_mismatch", "cursor_state": "unknown", "action_stage": "verification",
+      "delivery_state": "not_sent"}),
+    ("cursor_state", "error", "gem_motion_second_pose_changed", {"visual_settle_reads": 4},
+     {"error_code": "gem_motion_second_pose_changed", "action_stage": "verification", "visual_settle_reads": 4}),
+    ("cursor_state", "ok", None, {"holding_item": None, "uncertainty_reason": "gem_motion_art_unverified"},
+     {"error_code": "gem_motion_art_unverified", "cursor_state": "unknown"}),
+    ("cursor_state", "ok", None, {"holding_item": None, "uncertainty_reason": "private_code",
+                                 "evidence_stage": "private_stage", "visual_settle_reads": True},
+     {"error_code": "unclassified_error", "cursor_state": "unknown"}),
+    ("act_checked", "ok", None, {"input_sent": True, "effect_verified": False},
+     {"error_code": "sent_unverified", "delivery_state": "sent_unverified", "effect_verified": False}),
+    ("act_checked", "ok", None, {"input_sent": None, "effect_verified": False, "recovery_pending": True},
+     {"error_code": "delivery_unknown", "delivery_state": "unknown", "recovery_state": "pending"}),
+])
+def test_visual_and_delivery_failures_are_normalized_without_private_evidence(
+    tmp_path, monkeypatch, tool, status, error, data, expected,
+):
+    from winact_mcp.diagnostics import events
+
+    digest = "b" * 64
+    monkeypatch.setattr(events, "build_identity", lambda: {"source_sha256": digest})
+    payload = ToolResultEnvelope(tool=tool, status=status, error=error, text="private-text",
+                                 data={**data, "frame": "private-image", "text": "private-text"})
+    assert ActionEventLog(tmp_path).wrap(tool, lambda: payload)() is payload
+    record, = _records(tmp_path)
+    assert record["status"] == status
+    assert record["version"] == events.__version__
+    assert record["build_source_sha256"] == digest
+    assert expected.items() <= record.items()
+    assert "private" not in json.dumps(record)
+
+
+@pytest.mark.parametrize(("sent", "status", "error", "delivery", "action_stage"), [
+    (True, "COMPLETED", "inventory_input_continuity_unavailable", "sent_unverified", "verification"),
+    (True, "INPUT_PARTIAL", "input_partial", "partial", "input"),
+    (None, "INPUT_BACKEND_ERROR", "input_backend_error", "unknown", "input"),
+    (False, "VERIFICATION_FAILED", "inventory_input_continuity_unavailable", "not_sent", "verification"),
+])
+def test_recover_lambda_logging_uses_placement_not_pickup_receipt(
+    tmp_path, sent, status, error, delivery, action_stage,
+):
+    data = {
+        "transfer_stage": "placement", "input_sent": sent, "placement_input_sent": sent,
+        "effect_verified": False, "recovery_operation_id": "private-operation",
+        "action_receipt": {"status": "COMPLETED", "delivery": {"requested": 2, "inserted": 2}},
+        "place_receipt": {"status": status},
+        "last_confirmed_step": "placement_sent" if sent is True else "picked",
+    }
+    if sent is not False:
+        data["delivery_witness_error"] = "inventory_input_continuity_unavailable"
+    result = ToolResultEnvelope(tool="move_verified", status="error", error=error, text="", data=data)
+    ActionEventLog(tmp_path).wrap("move_verified", lambda: result)()
+    record, = _records(tmp_path)
+    assert record["action_status"] == status and record["delivery_state"] == delivery
+    assert record["action_stage"] == action_stage and record["error_code"] == error
+    assert "delivery_inserted" not in record and "private-operation" not in json.dumps(record)
+    if sent is not False:
+        assert record["reason_code"] == "inventory_input_continuity_unavailable"
+
+
+@pytest.mark.parametrize(("tool", "settle"), [
+    ("cursor_state", {"visual_settled": True}),
+    ("move_verified", {"visual_warnings": ["visual_settled"]}),
+])
+def test_visual_settle_success_has_one_final_event_and_no_ordinary_success(tmp_path, tool, settle):
+    log = ActionEventLog(tmp_path)
+    success = {"holding_item": True, "input_sent": True, "effect_verified": True}
+    log.wrap(tool, lambda: ToolResultEnvelope(tool=tool, status="ok", text="", data=success))()
+    log.wrap(tool, lambda: ToolResultEnvelope(tool=tool, status="ok", text="", data={
+        **success, **settle, "visual_settle_reads": 3,
+    }))()
+    event, = _records(tmp_path)
+    assert event["status"] == "ok"
+    assert event["visual_settled"] is True
+    assert event["visual_settle_reads"] == 3
+    assert "error_code" not in event
+
+
+def test_equipment_dry_run_preflight_does_not_report_cursor_uncertainty(tmp_path):
+    result = ToolResultEnvelope(tool="move_verified", status="ok", text="", data={
+        "dry_run": True, "preflight_verified": True, "input_sent": False, "effect_verified": False,
+        "cursor_state": "unknown", "transfer_stage": "preflight",
+    })
+    assert ActionEventLog(tmp_path).wrap("move_verified", lambda: result)() is result
+    assert not (tmp_path / "winact-mcp.jsonl").exists()
+
+
+def test_inventory_reconciliation_unknown_is_logged_without_input(tmp_path):
+    result = ToolResultEnvelope(tool="inventory_diff", status="ok", text="", data={
+        "task_result": "unknown", "reason": "inventory_evidence_not_linked", "input_sent": False,
+    })
+    assert ActionEventLog(tmp_path).wrap("inventory_diff", lambda: result)() is result
+    record, = _records(tmp_path)
+    assert record["status"] == "ok"
+    assert record["error_code"] == "verification_inconclusive"
+    assert record["reason_code"] == "inventory_evidence_not_linked"
+    assert record["action_stage"] == "verification"
+    assert record["delivery_state"] == "not_sent"
+
+
+@pytest.mark.parametrize("code", ["equipment_copy_timeout_too_short", "equipment_confirmation_needs_two_empty_probes"])
+def test_equipment_precondition_failure_keeps_its_code(tmp_path, code):
+    result = ToolResultEnvelope(tool="move_verified", status="error", error=code, text="",
+                                data={"input_sent": False, "transfer_stage": "preflight"})
+    ActionEventLog(tmp_path).wrap("move_verified", lambda: result)()
+    record, = _records(tmp_path)
+    assert record["error_code"] == code
+    assert record["transfer_stage"] == "preflight"
+    assert record["delivery_state"] == "not_sent"
+
+
 def test_checked_guard_refusal_is_diagnosable_without_item_or_clipboard_text(tmp_path):
     result = ToolResultEnvelope(
         tool="inspect_many", status="error", error="guard_changed", text="private",
@@ -353,9 +478,8 @@ def test_pyautogui_return_without_native_receipt_does_not_claim_input_acceptance
         "input": backend, "input_registry": registry,
         "target_guard": guard, "action_engine": engine,
     })
-    result = ActionEventLog(tmp_path).wrap(
-        "type_text", lambda: input_tools.type_text(context, "ab", verify=False, post_settle_ms=0)
-    )()
+    result = input_tools.type_text(context, "ab", verify=False, post_settle_ms=0)
+    ActionEventLog(tmp_path).record("type_text", result.status, 1, result=result)
 
     # The real handler synthesizes these accounting counts after write() returns
     # None. Neither the adapter nor the engine supplies native acceptance proof.
@@ -401,7 +525,7 @@ def test_managed_audit_exports_drop_untrusted_fields_and_keep_legacy_time_unknow
         "operation_status": "private-status", "error_code": "private-error",
         "timestamp_utc": "private-time", "input_accepted": True,
         "target_mismatch_reasons": ["expected_window_not_found", "private-title"],
-    }) + "\nprivate malformed log line\n")
+    }) + "\nprivate malformed log line\n" + json.dumps({**legacy, "tool": "private_identifier"}) + "\n")
     context = ToolContext(backends={"event_log": ActionEventLog(tmp_path)}, config={"diagnostics_output_dir": str(tmp_path)})
 
     tail = diagnostics.diagnostics_log_tail(context)

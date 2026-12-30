@@ -46,15 +46,18 @@ if TYPE_CHECKING:
 _COMMON_RELEASE_KEYS = ("shift", "ctrl", "control", "alt", "win", "cmd", "left", "right", "up", "down", "w", "a", "s", "d", "space")
 _COMMON_RELEASE_BUTTONS = ("left", "right", "middle")
 _pickup_operation: ContextVar[str | None] = ContextVar("pickup_operation", default=None)
+_confirmation_only: ContextVar[bool] = ContextVar("confirmation_only", default=False)
 
 
 @contextmanager
-def pickup_operation(operation_id: str) -> Iterator[None]:
-    """Limit recovery input to the verified inventory transfer implementation."""
+def pickup_operation(operation_id: str, *, confirmation_only: bool = False) -> Iterator[None]:
+    """Limit recovery input to the verified transfer implementation."""
     reset = _pickup_operation.set(operation_id)
+    read_only = _confirmation_only.set(confirmation_only)
     try:
         yield
     finally:
+        _confirmation_only.reset(read_only)
         _pickup_operation.reset(reset)
 
 
@@ -344,8 +347,13 @@ def preflight(
     if not context.check_policy(tool, arguments):
         return policy_refusal(tool, "policy_denied")
     manager = lease(context)
+    confirmation = _confirmation_only.get()
+    if confirmation and not (tool == "mouse_move_relative"
+                             or tool == "hotkey" and arguments.get("keys") == ["ctrl", "c"]):
+        return input_error(tool, "recovery_confirmation_input_refused")
     if (tool != "key_up" and manager.recovery_pending()
-            and not manager.recovery_matches(control_lease_token, _pickup_operation.get())):
+            and (not manager.recovery_matches(control_lease_token, _pickup_operation.get())
+                 or manager.restored_recovery() and not confirmation)):
         return input_error(tool, "manual_recovery_required")
     if manager.target() is not None and frame is None and tool != "key_up":
         return policy_refusal(tool, "target_lease_requires_checked_input",

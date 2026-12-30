@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from functools import wraps
 from inspect import isawaitable, iscoroutinefunction
 import logging
-from threading import Event
 from typing import Any, cast, TYPE_CHECKING
 import uuid
 
@@ -23,7 +22,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import __version__
 from .config.settings import host_is_allowed, is_loopback_host, origin_is_allowed
-from .core.operation_cancel import operation_cancelled
+from .core.operation_cancel import OperationCancellation, operation_cancelled
 from .diagnostics.events import ActionEventLog
 from .extensions import COMPACT_PROFILES, EXTENSION_COMPATIBILITY_METADATA, NATIVE_BEHAVIOR_NAMES, validate_extension_mode
 from .registry import ToolSpec, normalize_extension_names, select_tool_specs
@@ -118,9 +117,10 @@ class ActionDisconnectCoordinator:
 class _DesktopCall:
     name: str
     done: asyncio.Event = field(default_factory=asyncio.Event)
-    cancelled: Event = field(default_factory=Event)
+    cancelled: OperationCancellation = field(default_factory=OperationCancellation)
     generation: str | None = None
     task: asyncio.Task[Any] | None = None
+    live_results_read: bool = False
 
 
 _LOG = logging.getLogger(__name__)
@@ -133,6 +133,8 @@ class DesktopDispatch:
         "control_lease_status", "input_status",
         "operation_cancel", "operation_status", "operation_results", "operation_history",
     })
+    _MAX_RESULTS_WAITERS = 8
+    _RESULTS_WAIT_SECONDS = 0.25
 
     def __init__(self, context: ToolContext | None = None) -> None:
         from .core.input_service import lease
@@ -141,6 +143,8 @@ class DesktopDispatch:
         self._context = context
         self._lease = lease(context) if context is not None else None
         self._active: dict[bool, _DesktopCall] = {}
+        self._results_waiters = 0
+        self._results_admission_changed = asyncio.Event()
         self._recovery: asyncio.Task[Any] | None = None
         self._closing = False
         self._running: set[asyncio.Task[Any]] = set()  # desktop loop only
@@ -157,8 +161,35 @@ class DesktopDispatch:
     def stop_admission(self) -> None:
         """Network loop: stop accepting work before stopping either listener."""
         self._closing = True
+        self._wake_results_waiters()
         for call in self._active.values():
             self._interrupt(call, cancel_task=True)
+
+    def _wake_results_waiters(self) -> None:
+        # Network-loop edge notification, separate from the desktop drain signal.
+        self._results_admission_changed.set()
+        self._results_admission_changed.clear()
+
+    def _live_results_blocking(self) -> bool:
+        blocker = self._active.get(True)
+        # A tap and an active control call are already mutually exclusive.
+        return self._recovery is None and blocker is not None and blocker.live_results_read
+
+    async def _wait_for_results_slot(self) -> bool:
+        if self._results_waiters >= self._MAX_RESULTS_WAITERS:
+            return False
+        self._results_waiters += 1
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._RESULTS_WAIT_SECONDS
+        try:
+            async with asyncio.timeout_at(deadline):
+                while not self._closing and self._live_results_blocking():
+                    await self._results_admission_changed.wait()
+                return loop.time() < deadline
+        except TimeoutError:
+            return False
+        finally:
+            self._results_waiters -= 1
 
     async def drain(self) -> None:
         """Desktop loop, after network stopped submitting work."""
@@ -227,9 +258,9 @@ class DesktopDispatch:
         active = tuple(self._active.values())
         primary = self._active.get(False)
         if primary is not None and (not release or generation is not None and generation == primary.generation):
-            # Tap/batch report via their cooperative checkpoints. An async
-            # scan can also be interrupted at its next await.
-            self._interrupt(primary, cancel_task=primary.name not in {"tap", "batch"})
+            # These tools report via cooperative checkpoints; an async scan
+            # can instead be interrupted at its next await.
+            self._interrupt(primary, cancel_task=primary.name not in {"tap", "batch", "window_activate"})
 
         def finalize() -> Any:
             if (generation is not None and self._lease is not None
@@ -254,6 +285,7 @@ class DesktopDispatch:
 
         recovery = self._recovery = asyncio.create_task(recover())
         recovery.add_done_callback(clear_recovery)
+        self._wake_results_waiters()
         try:
             async with asyncio.timeout(0.5):
                 return await asyncio.shield(recovery)
@@ -277,19 +309,37 @@ class DesktopDispatch:
                 return input_error(name, "desktop_stopping")
             if name in {"control_lease_release", "stop_all_input"} and (self._active or self._recovery is not None):
                 return await self._request_recovery(name, handler, kwargs)
-            claim = queue_control and kwargs.get("claim_token") is not None
+            claim = queue_control and any(kwargs.get(key) is not None for key in ("claim_token", "recovery_token"))
             if queue_control and not claim and (kwargs.get("enqueue") or kwargs.get("cancel_token") is not None):
                 # These validated branches only touch the independent FIFO lock;
                 # a claim may release expired held input and belongs on desktop.
                 return handler(**kwargs)
             control = name in self._CONTROL or (queue_control and kwargs.get("renew_token") is not None)
+            # Only live frame reads can wait. The archive fallback can purge files.
+            live_results_read = (name == "operation_results" and kwargs.get("frame_id") is not None
+                                 and kwargs.get("operation_id") is None and not kwargs.get("export_json"))
+            if live_results_read and self._live_results_blocking():
+                ready = await self._wait_for_results_slot()
+                if self._closing:
+                    return input_error(name, "desktop_stopping")
+                if not ready:
+                    return input_error(name, "desktop_busy")
             primary = self._active.get(False)
             if (self._recovery is not None or control in self._active or (not control and self._active)
                     or primary is not None and primary.name == "tap"):
                 if name == "control_lease_acquire":
-                    return input_result(name, {"status": "busy", "reason": "busy"})
+                    busy = {"status": "busy", "reason": "busy"}
+                    if (queue_control and not claim and not kwargs.get("force")
+                            and kwargs.get("renew_token") is None and not kwargs.get("enqueue")
+                            and kwargs.get("cancel_token") is None and kwargs.get("target_hwnd") is None
+                            and kwargs.get("target_pid") is None and kwargs.get("queue_ttl_ms", 30_000) == 30_000):
+                        from .tools.input import control_lease_busy_guidance
+
+                        busy["guidance"] = control_lease_busy_guidance()
+                    return input_result(name, busy)
                 return input_error(name, "desktop_busy")
-            call = self._active[control] = _DesktopCall(name)
+            generation = self._lease.operation_generation() if self._lease is not None else None
+            call = self._active[control] = _DesktopCall(name, generation=generation, live_results_read=live_results_read)
             try:
                 result = await self._on_desktop(handler, call, **kwargs)
                 if result is None and call.cancelled.is_set():
@@ -298,6 +348,8 @@ class DesktopDispatch:
             finally:
                 del self._active[control]
                 call.done.set()
+                if call.live_results_read:
+                    self._wake_results_waiters()
 
         return dispatch
 
@@ -519,7 +571,7 @@ def _batch_acquire(handler: ToolHandler) -> ToolHandler:
     def direct_queue_only(**kwargs: Any) -> Any:
         # Nested results redact credentials; never create an unclaimable ticket
         # or an unrecoverable queued acquisition in that transport.
-        if kwargs.get("enqueue") or kwargs.get("claim_token") is not None or kwargs.get("cancel_token") is not None:
+        if kwargs.get("enqueue") or any(kwargs.get(key) is not None for key in ("claim_token", "cancel_token", "recovery_token")):
             return policy_refusal("control_lease_acquire", "queue_requires_direct_call")
         return handler(**kwargs)
 

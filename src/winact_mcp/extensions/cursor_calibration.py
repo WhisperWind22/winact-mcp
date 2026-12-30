@@ -156,11 +156,16 @@ class CursorCalibrations:
             raise FrameRefusal("stale_frame")
         data: dict[str, Any] = dict(holding_item=None, confidence=0.0, input_sent=False,
                                     cursor_position=list(probe.center), placement_valid=None,
-                                    item_width=None, item_height=None)
+                                    item_width=None, item_height=None, transfer_authorized=False)
         if not same_pixels(guard.crop(original.pixels), guard.crop(frame.pixels)):
-            return {**data, "uncertainty_reason": "cursor_calibration_panel_changed"}
-        if not (same_pixels(panel.crop(original.pixels), panel.crop(frame.pixels))
-                and same_pixels(panel.crop(frame.pixels), live)):
-            return {**data, "uncertainty_reason": "cursor_calibration_pixels_changed"}
-        return {**data, "holding_item": False, "confidence": 1.0,
-                "evidence": "operator_confirmed_same_position", "transfer_authorized": False}
+            return {**data, "uncertainty_reason": "cursor_calibration_panel_changed", "evidence_stage": "panel_guard",
+                    "next_step": "Check the active panel and record a new calibration; this attempt was spent."}
+        observed = panel.crop(frame.pixels)
+        if not same_pixels(panel.crop(original.pixels), observed):
+            stage = "baseline_to_observation"
+        elif not same_pixels(observed, live):
+            stage = "observation_to_live"
+        else:
+            return {**data, "holding_item": False, "confidence": 1.0, "evidence": "operator_confirmed_same_position"}
+        return {**data, "uncertainty_reason": "cursor_calibration_pixels_changed", "evidence_stage": stage,
+                "next_step": "Inspect the cursor and clear overlays before recording a new empty calibration."}

@@ -327,6 +327,22 @@ def _portable_sendinput_backend(
     return backend
 
 
+def test_separate_alt_edges_use_left_alt_scan_code() -> None:
+    backend = _portable_sendinput_backend(sent=1)
+    backend.key_down("alt")
+    backend.mouse_down(button="left")
+    backend.mouse_up(button="left")
+    backend.key_up("alt")
+    down, press, release, up = (calls[1][0] for calls in backend._user32.calls)
+    from winact_mcp.backends.foreground_events import INPUT_STAMP
+
+    assert down == (1, {"ki": (0, 0x38, 0x08, 0, INPUT_STAMP)})
+    assert press[0] == release[0] == 0
+    assert (press[1]["mi"][3], release[1]["mi"][3]) == (2, 4)
+    assert press[1]["mi"][5] == release[1]["mi"][5] == INPUT_STAMP
+    assert up == (1, {"ki": (0, 0x38, 0x0A, 0, INPUT_STAMP)})
+
+
 @pytest.mark.parametrize(("button", "flags"), [("left", (2, 4)), ("right", (8, 16)), ("middle", (32, 64))])
 def test_modified_click_is_one_balanced_batch(button: str, flags: tuple[int, int]) -> None:
     backend = _portable_sendinput_backend(sent=8)

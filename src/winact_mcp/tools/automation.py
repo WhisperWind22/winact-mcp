@@ -679,7 +679,7 @@ def batch(
                 if raw_args is not None and not isinstance(raw_args, dict):
                     raise ValueError("invalid_step_arguments")
                 args = dict(raw_args or {})
-                if tool == "move_verified" and args.get("mode") in ("poe2", "recover"):
+                if tool == "move_verified" and args.get("mode") in ("poe2", "recover", "recover_pending"):
                     raise ValueError("poe2_move_requires_direct_call")
                 if tool in FRAME_TOOL_NAMES and args.get("return_frame", False) is not False:
                     raise ValueError("return_frame_requires_direct_call")

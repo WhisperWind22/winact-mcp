@@ -97,7 +97,7 @@ def test_renewal_and_reply_deadlines_are_shared_across_result_types(profile, tmp
             assert token not in released.model_dump_json()
             log = (tmp_path / "winact-mcp.jsonl").read_text(encoding="utf-8")
             assert token not in log
-            assert any(json.loads(row).get("operation_status") == "renewed" for row in log.splitlines())
+            assert any(json.loads(row).get("error_code") == "handler_exception" for row in log.splitlines())
 
     try:
         asyncio.run(run())

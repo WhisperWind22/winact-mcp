@@ -131,8 +131,8 @@ def test_dual_cli_cannot_network_as_system(monkeypatch):
 @pytest.mark.parametrize("failure", [None, "create", "run"])
 def test_single_cli_releases_input_and_closes_context_on_every_exit(fake_desktop_owner, monkeypatch, failure):
     from types import SimpleNamespace
-    from unittest.mock import Mock
-    from winact_mcp import cli, runtime, server
+    from unittest.mock import AsyncMock, Mock
+    from winact_mcp import cli, deployment, runtime
     from winact_mcp.state.input_state import HeldInputRegistry
     from winact_mcp.tools.context import ToolContext
 
@@ -141,22 +141,21 @@ def test_single_cli_releases_input_and_closes_context_on_every_exit(fake_desktop
     backend = Mock()
     backend.name = "sendinput"
     context = ToolContext(backends={"input_registry": registry, "input": backend})
-    app = Mock()
-    create = Mock(return_value=app)
-    if failure == "create":
-        create.side_effect = RuntimeError("startup failed")
-    elif failure == "run":
-        app.run.side_effect = KeyboardInterrupt()
+    error = {"create": RuntimeError("startup failed"), "run": KeyboardInterrupt()}.get(failure)
+    serve = AsyncMock(side_effect=error)
     monkeypatch.setattr(cli.sys, "platform", "darwin")
     monkeypatch.setattr(runtime, "windows_runtime_status", lambda: SimpleNamespace(available=True))
     monkeypatch.setattr(runtime, "build_tool_context", Mock(return_value=context))
-    monkeypatch.setattr(server, "create_app", create)
+    monkeypatch.setattr(deployment, "serve_single", serve)
 
-    if failure:
-        with pytest.raises(RuntimeError if failure == "create" else KeyboardInterrupt):
+    if error is not None:
+        with pytest.raises(type(error)) as raised:
             cli.main(["--serve"])
+        assert raised.value is error
     else:
         assert cli.main(["--serve"]) == 0
+    serve.assert_awaited_once()
+    assert serve.await_args.args[0] is context
     backend.key_up.assert_called_once_with("shift")
     backend.close.assert_called_once_with()
     assert registry.snapshot()["counts"]["keys"] == 0
@@ -166,8 +165,8 @@ def test_single_cli_releases_input_and_closes_context_on_every_exit(fake_desktop
 @pytest.mark.parametrize("explicit", [False, True])
 def test_single_cli_uses_resolved_bind_configuration(fake_desktop_owner, monkeypatch, tmp_path, transport, explicit):
     from types import SimpleNamespace
-    from unittest.mock import Mock
-    from winact_mcp import cli, runtime, server
+    from unittest.mock import AsyncMock, Mock
+    from winact_mcp import cli, deployment, runtime
     from winact_mcp.tools.context import ToolContext
 
     config = tmp_path / "config.toml"
@@ -176,16 +175,20 @@ def test_single_cli_uses_resolved_bind_configuration(fake_desktop_owner, monkeyp
     monkeypatch.setenv("WINACT_MCP_PORT", "9877")
     monkeypatch.setattr(cli.sys, "platform", "darwin")
     monkeypatch.setattr(runtime, "windows_runtime_status", lambda: SimpleNamespace(available=True))
-    build = Mock(return_value=ToolContext())
-    create = Mock(return_value=Mock())
+    context = ToolContext()
+    build = Mock(return_value=context)
+    serve = AsyncMock()
     monkeypatch.setattr(runtime, "build_tool_context", build)
-    monkeypatch.setattr(server, "create_app", create)
+    monkeypatch.setattr(deployment, "serve_single", serve)
     arguments = ["--serve", "--transport", transport, "--config", str(config)]
     if explicit:
         arguments += ["--host", "127.0.0.1", "--port", "9880"]
     assert cli.main(arguments) == 0
+    build.assert_called_once()
+    serve.assert_awaited_once()
     cfg = build.call_args.args[0]
-    app_cfg = create.call_args.args[0]
+    served_context, app_cfg = serve.await_args.args
+    assert served_context is context and app_cfg.transport == transport
     assert cfg.bind_host == app_cfg.host == ("127.0.0.1" if explicit else "::1")
     assert app_cfg.port == (9880 if explicit else (9877 if transport == "streamable-http" else 9875))
 
@@ -217,8 +220,8 @@ def test_dual_cli_honors_configured_sse_port(fake_desktop_owner, monkeypatch, tm
 @pytest.mark.parametrize("transport", ["streamable-http", "sse"])
 def test_single_cli_preserves_default_port(fake_desktop_owner, monkeypatch, tmp_path, transport):
     from types import SimpleNamespace
-    from unittest.mock import Mock
-    from winact_mcp import cli, runtime, server
+    from unittest.mock import AsyncMock, Mock
+    from winact_mcp import cli, deployment, runtime
     from winact_mcp.tools.context import ToolContext
 
     monkeypatch.chdir(tmp_path)
@@ -226,8 +229,12 @@ def test_single_cli_preserves_default_port(fake_desktop_owner, monkeypatch, tmp_
     monkeypatch.delenv("WINACT_MCP_PORT", raising=False)
     monkeypatch.setattr(cli.sys, "platform", "darwin")
     monkeypatch.setattr(runtime, "windows_runtime_status", lambda: SimpleNamespace(available=True))
-    monkeypatch.setattr(runtime, "build_tool_context", Mock(return_value=ToolContext()))
-    create = Mock(return_value=Mock())
-    monkeypatch.setattr(server, "create_app", create)
+    context = ToolContext()
+    monkeypatch.setattr(runtime, "build_tool_context", Mock(return_value=context))
+    serve = AsyncMock()
+    monkeypatch.setattr(deployment, "serve_single", serve)
     assert cli.main(["--serve", "--transport", transport]) == 0
-    assert create.call_args.args[0].port == 8767
+    serve.assert_awaited_once()
+    served_context, app_cfg = serve.await_args.args
+    assert served_context is context
+    assert (app_cfg.transport, app_cfg.port) == (transport, 8767)

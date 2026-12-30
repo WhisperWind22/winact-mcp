@@ -11,7 +11,14 @@ before relying on a workflow.
 | --- | --- |
 | Connection refused | Keep the server process running; check port `8767` and `/mcp`. SSE uses `/sse`; dual mode defaults to SSE port `8766`. |
 | Client wants an executable plus arguments | Use the installed executable with `--serve --transport stdio --tool-profile desktop`; see the example configuration. |
-| Another desktop controller is active | Stop the existing full/desktop CLI server, or use `--tool-profile observe` for observation. Per-action leases remain separate. |
+| Another desktop controller is active | Connect to the existing controller or stop it before launching `full`, `desktop`, `wow` or `poe2`. `observe` and `diagnostics` do not reserve control. |
+| Tool list still shows the previous profile | Reconnect and refresh `tools/list`. Check `tool_profile` with `winact-mcp --check-connection --json` on the HTTP host. |
+| Compact call appears empty | Read `structuredContent.data` even when `content` is empty. For a text-only client use `full` with the required extensions. |
+| `unknown_argument_or_misplaced_option` or `invalid_options` | Call `tool_help` for the listed tool. Move only the documented advanced fields under `options`. In `full` keep them flat. |
+| `validation_failed` | Check the field in `data` when available against `tool_help`. For `action_sequence`, step indices start at zero. |
+| `invalid_queue_options` | To bind control to a window, send `enqueue: true` with both `target_hwnd` and `target_pid`. Then send only `claim_token` with the returned queue ticket. A ticket is not a lease. See [the two-client example](usage.md#share-control-between-two-clients). |
+| `desktop_busy` reading `operation_results` | Read the missing pages one at a time with the original identifiers and authorization. Do not repeat the scan or any input. |
+| `scan_not_available` | Check the original frame ID, active lease and transport. A later inspection or scan can replace the result. Do not repeat input just to recover a reply. |
 | `unsupported_selector` | `click` does not implement non-empty `element_name`/`control_type`; use fresh coordinates and an explicit target window. |
 | No capture/UIA/input backend | Install `.[windows]` using the same Python as the server, then inspect `server_info`. Desktop operation requires Windows and an interactive session. |
 | `semantic_requires_stdio_observe` | Use `--serve --transport stdio --tool-profile observe --extension semantic`. HTTP, SSE and full/desktop profiles cannot expose these experimental read tools. |
@@ -21,7 +28,8 @@ before relying on a workflow.
 | `control_lease_required` | Acquire control, pass the returned token as `control_lease_token`, and check expiry. `force=true` does not bypass this check; persistent holds still require a lease in stateless HTTP. |
 | `TARGET_MISMATCH` | Refresh the window handle, foreground window and coordinates. A popup or tooltip may change the actual hit target. |
 | `launch_allowlist_required` | Configure an exact executable path in `[launch_app].allowed_targets`; launching is denied by default. |
-| A click happened but verification failed | Input delivery and result verification are separate. Observe the UI before retrying. |
+| A click happened but verification failed | Check `input_sent`, `effect_verified` and, if requested, `task_result` separately. Look up the receipt and observe the current state; do not replay a sent or uncertain click. |
+| Overview or original image has no `frame_id` | These images are read-only. Take a fresh ordinary `observe` of the foreground window before checked input. |
 | `UNVERIFIED` | The server lacks enough evidence to confirm the operation. Do not reinterpret it as either a successful application task or proof that no input was sent. |
 | File/output refused | Configure the relevant file/output root; use regular files and physical directories. Symlinks, junctions, UNC paths and oversized reads remain restricted. |
 | OCR unavailable | Install the OCR extra and Tesseract. The base Windows extra alone does not provide OCR. |
@@ -40,6 +48,14 @@ the schema for compatibility. Use explicit coordinates, an observed `hwnd`,
 `expected_app`/`expected_window` checks where appropriate, and a separate
 `window_activate` call. There is no general UIA `InvokePattern`/`ValuePattern`
 action interface for ordinary form controls.
+
+`window_activate` may return `foreground_request_refused` if Windows rejects
+the foreground request. The accompanying `target_state`, when available, is
+an observation, not proof that the activation succeeded. WinAct never retries
+with simulated keys, a mouse click, or a foreground-lock bypass. Use explicit
+[Task View recovery](usage.md#recover-window-focus) on a supported desktop, or
+have the operator activate the intended window. Check `active_window` and take
+a fresh `observe` before sending input.
 
 Other legacy parameters can also be compatibility-only: consult the handler and
 advertised behavior before treating a selector or profile as an authorization

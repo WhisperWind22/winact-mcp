@@ -11,9 +11,11 @@ from typing import Annotated, Any, cast
 
 from pydantic import Field
 
+from winact_mcp.backends.win32 import ForegroundRequestRefused
 from winact_mcp.config.settings import is_path_allowed, normalize_policy_mode
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import ActionPlan, InputSecurityError
+from winact_mcp.core.operation_cancel import check_cancelled
 from winact_mcp.policy import (
     policy_refusal,
     public_envelope,
@@ -26,6 +28,7 @@ from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FrameRefusal
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler, bind_tool_handler
+from winact_mcp.tools.focus import FocusRequest, recovery_state
 
 
 def _json(data: dict[str, Any] | list[Any]) -> str:
@@ -501,22 +504,35 @@ def _window_action(
     delivery: dict[str, Any] = {}
     first_after = True
     request_status = "not_attempted"
+    foreground_refused = False
+    activation_prevented: str | None = None
     wait_for_process: Callable[[int], str] | None = None
 
     def _before() -> dict[str, Any]:
         return _window_observation(context, hwnd) or {"verification": "unavailable"}
 
     def _deliver(_resolved: Any, _registry: Any) -> None:
-        nonlocal request_status, wait_for_process
+        nonlocal request_status, foreground_refused, activation_prevented, wait_for_process
         backend = _backend(context)
         if close_resources is not None:
             watch = getattr(backend, "watch_window_process", None)
             if callable(watch):
                 wait_for_process = close_resources.enter_context(watch(hwnd))
             request_status = "failed"
-        if authorize_delivery is not None:
-            authorize_delivery(backend)
-        result = backend.window_op(int(hwnd), op=op, force=force)
+        try:
+            if authorize_delivery is not None:
+                authorize_delivery(backend)
+            if op == "foreground":
+                check_cancelled()
+        except FrameRefusal as exc:
+            if op == "foreground":
+                activation_prevented = str(exc)
+            raise
+        try:
+            result = backend.window_op(int(hwnd), op=op, force=force)
+        except ForegroundRequestRefused:
+            foreground_refused = True
+            raise
         if close_resources is not None:
             request_status = "delivered"
         if isinstance(result, Mapping):
@@ -546,6 +562,14 @@ def _window_action(
         first_after = False
         return observed or {"verification": "unavailable"}
 
+    def _foreground_refusal(receipt: dict[str, Any]) -> ToolResultEnvelope:
+        return public_envelope(tool, {
+            "status": "error", "error": "foreground_request_refused",
+            "action_status": "FOREGROUND_REQUEST_REFUSED",
+            "target_state": _window_observation(context, hwnd),
+            **receipt,
+        }, envelope_status="unavailable", error="foreground_request_refused")
+
     if engine is None:
         try:
             _deliver(None, None)
@@ -557,6 +581,8 @@ def _window_action(
             return sanitized_error(tool, str(exc))
         except InputSecurityError as exc:
             return sanitized_error(tool, exc.status)
+        except ForegroundRequestRefused:
+            return _foreground_refusal({})
         except Exception as exc:
             error = _error(tool, exc)
             if close_resources is None:
@@ -589,6 +615,10 @@ def _window_action(
         )
         if close_resources is not None:
             receipt.update(_close_details(result.evidence))
+        if foreground_refused:
+            return _foreground_refusal(receipt)
+        if activation_prevented is not None:
+            return sanitized_error(tool, activation_prevented)
         if status not in _SUCCESSFUL_ENGINE_STATUSES:
             return _engine_failure(tool, status, receipt)
         data = {
@@ -608,7 +638,24 @@ def window_activate(
     control_lease_token: Annotated[str | None, Field(
         description="Required for an assigned window. Only activates that HWND/PID; observe again before input.",
     )] = None,
+    recovery: Annotated[FocusRequest | None, Field(
+        description="Explicit window-bound focus recovery. Start with identity and prior_input; on native refusal request preview, inspect the HWND-bound thumbnail with observe overview, then select once.",
+    )] = None,
 ) -> ToolResultEnvelope:
+    manager = inputs.lease(context)
+    with manager.operation():
+        if recovery is not None:
+            backend = _backend(context)
+            return recovery_state(context).run(
+                hwnd, control_lease_token, recovery,
+                lambda gate: _activate(context, hwnd, control_lease_token, focus_gate=gate),
+                active=backend.active_window, windows=backend.list_windows,
+            )
+        return _activate(context, hwnd, control_lease_token)
+
+
+def _activate(context: ToolContext, hwnd: int, control_lease_token: str | None,
+              *, focus_gate: Callable[[], None] | None = None) -> ToolResultEnvelope:
     tool = "window_activate"
     manager = inputs.lease(context)
     with manager.operation():
@@ -638,6 +685,8 @@ def window_activate(
                 raise FrameRefusal("target_mismatch")
             inputs.check_input_security(context)
             manager.check_expiry()
+            if focus_gate is not None:
+                focus_gate()
             manager.invalidate_frames()
 
         return _window_action(context, tool, hwnd, "foreground", authorize_delivery=authorize)

@@ -61,7 +61,7 @@ def test_additive_schema_changes_preserve_committed_validation_and_outputs(adver
     """Legacy arguments are unchanged; new coordination arguments are optional."""
     added = {
         "control_lease_acquire": {"enqueue", "target_hwnd", "target_pid", "queue_ttl_ms",
-                                  "claim_token", "cancel_token"},
+                                  "claim_token", "cancel_token", "recovery_token"},
         "window_activate": {"control_lease_token"},
         "control_lease_release": {"acknowledge_manual_recovery"},
     }

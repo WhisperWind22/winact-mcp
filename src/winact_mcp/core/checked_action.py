@@ -13,7 +13,8 @@ from winact_mcp.core.action_engine import (
     ActionDeliveryError, ActionPlan, ActionTargetMismatchError, CaptureObservation, bounded_action_receipt,
 )
 from winact_mcp.core.display_topology import CoordinateRequest, DisplayTopologyUnavailable
-from winact_mcp.core.frame_target import ForegroundChanged, FrameTarget, TargetChanged, same_pixels
+from winact_mcp.core.frame_target import ForegroundChanged, FrameTarget, GuardChanged, TargetChanged, same_pixels
+from winact_mcp.core.operation_cancel import check_cancelled
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
@@ -40,6 +41,8 @@ class CheckedAction:
     def record_target_change(self, exc: FrameRefusal, stage: TargetStage) -> None:
         if isinstance(exc, ForegroundChanged):
             self.data["frame_invalid_reason"] = "foreground_changed"
+        elif isinstance(exc, GuardChanged):
+            self.data.setdefault("guard_check", {"stage": stage, **exc.detail})
         elif isinstance(exc, TargetChanged):
             self.data.setdefault("target_transition", {"stage": stage, **exc.detail})
             if exc.detail["focus_lost"] or exc.detail["process_changed"]:
@@ -253,7 +256,8 @@ class CheckedAction:
                 before_copy: Callable[[], None] | None = None, hover: bool = False,
                 ctrl: bool = False, button: Literal["left", "right", "middle"] = "left",
                 shift: bool = False, alt: bool = False, duration_ms: int = 0,
-                before_press: Callable[[], None] | None = None) -> None:
+                before_press: Callable[[], None] | None = None,
+                witnessed_hover: bool = False, before_delivery: Callable[[], None] | None = None) -> None:
         if not 0 <= duration_ms <= 5000:
             raise FrameRefusal("invalid_duration")
         context, frame = self.context, self.frame
@@ -293,6 +297,9 @@ class CheckedAction:
         if isinstance(prepared, ToolResultEnvelope):
             raise FrameRefusal(prepared.error or "input_unavailable")
         name, backend = prepared
+        witnessed_move = getattr(backend, "move_to_witnessed", None) if witnessed_hover else None
+        if witnessed_hover and (not hover or not callable(witnessed_move)):
+            raise FrameRefusal("inventory_input_continuity_unavailable")
         chord: Callable[[], None] | None = None
         if duration_ms and name == "pyautogui":
             raise FrameRefusal("sendinput_required")
@@ -325,6 +332,9 @@ class CheckedAction:
                 before_press()
                 # Capture can take long enough to lose focus or the lease.
                 validate(start, ())
+            if before_delivery is not None:
+                before_delivery()
+            check_cancelled()
 
         def timed_click(held: OwnerScopedHeldInputRegistry) -> dict[str, Any]:
             counts = {"requested": 0, "inserted": 0}
@@ -344,6 +354,7 @@ class CheckedAction:
                 self.data["input_sent"] = True
 
             for index, key in enumerate(modifiers):
+                check_cancelled()
                 held.key_down(key, name)
                 send(partial(backend.key_down, key), partial(held.key_up, key, name))
                 validate(start, regions if index == len(modifiers) - 1 else ())
@@ -380,7 +391,10 @@ class CheckedAction:
                 self.data["last_confirmed_step"] = "preflight" if not frame.pending else "picked"
                 if hover:
                     self.data["input_sent"] = None
-                    backend.move_to(*start, 0.0)
+                    if witnessed_move is None:
+                        backend.move_to(*start, 0.0)
+                    else:
+                        witnessed_move(*start)
                     self.data.update(input_sent=True, last_confirmed_step="hovered")
                     return None
                 if before_copy:

@@ -2,12 +2,59 @@
 
 ## WinAct — unreleased
 
+- Guild Wars 2 hover scans can recover translucent item cards by matching
+  their thumbnail before and after hovering. PoE 2 accepts complete
+  Reliquary Key descriptions even when they contain no numeric properties.
+
+- A failed pixel guard reports where the image changed. Inspect any suggested
+  landmark before using it on a fresh frame; strict checks remain exact.
+- Empty continuation requests missing `reuse_points` now explain how to
+  refresh stale client schemas without sending input.
+
+- Explicit `observe` landmarks remain mandatory even when action-local
+  pixel guards are off. Automatic `id_only` guards still respect `off`.
+
+- Equipment trials recheck return space, the untouched slot and cursor
+  between moves, and report stat changes by weapon set. Grid updates reject
+  stale foreground evidence and keep distinct item footprints separate.
+- Strict PoE 2 scans can resume under the same lease without sending the
+  point list again. Paged replies use references for verified descriptions;
+  `minimal` avoids cumulative lists and per-tool session totals.
+- A contradictory PoE 2 tooltip identifies the conflicting field without
+  revealing rejected text. A clipped requirement heading alone is not a title.
+- Hover contact sheets retain labelled gaps. Busy clients receive queue
+  guidance instead of needing a separate status call to discover how to wait.
+
+- Invalid tool arguments and control queue requests now include guidance
+  without echoing submitted values. Concurrent `operation_results` reads
+  by `frame_id` can wait briefly for another live page instead of failing
+  immediately. History and export requests still fail fast when busy.
+
 - Added per-call reply modes, session costs, cached help, delta captures,
   local region reading, conditional actions and scan history. Use
   `response_mode: "full"` for inline diagnostics and item descriptions.
+- `observe` in overview mode no longer returns an action `frame_id`.
+  Retrieve the original PNG by `image_ref`, or take a fresh ordinary
+  observation for input. Checked calls can return named before/after crops.
+- Checked sequences report task outcomes separately from delivery and pixel
+  effects. An explicit expected transition can check the new target without
+  repeating input or continuing on the old frame.
 - Added incremental inventory comparison and opt-in PoE 2 character,
   skills, passive and equipment inspections. Review live layouts and
   explicit trial permissions before authorizing any equipment change.
+  Switching weapon sets now requires visual evidence from both controls.
+  Transfer reconciliation and listing checks report evidence without
+  authorizing input.
+
+- Added compact `poe2`, `wow` and `diagnostics` profiles. `desktop` now uses
+  the same structured-only replies and nested advanced `options`. Refresh
+  `tools/list` after switching profiles. Use `tool_help` for settings or
+  `full` for the previous flat arguments and text compatibility.
+- PoE 2 inspections return full text for corroborated NULL-owner items.
+  Check `usable` separately from `owner_verified`. Strict PID policy remains
+  available. Scans support extra guards, checkpoints and selective retries.
+- Preview single-tab sorting with missing required levels first. Direct
+  `move_verified` mode `poe2` checks descriptions, both slots and the cursor.
 
 - Install from source and use `winact-mcp` for the CLI and `winact_mcp` for
   Python imports. Update client commands and use the `WINACT_MCP_` prefix

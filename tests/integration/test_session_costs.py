@@ -78,6 +78,9 @@ def test_metrics_count_actual_images_and_ambiguous_delivery_without_input_replay
             assert observed['repeated_observations'] == 1
             assert tools['act_checked']['unverified'] == tools['act_checked']['errors'] == 1
             assert d.token not in report.model_dump_json() and len(d.events) == 1
+            summary = (await client.call_tool('session_metrics', {'response_mode': 'minimal'})).structuredContent['data']
+            assert 'tools' not in summary and summary['totals']['unverified'] == 1
+            assert summary['totals']['images'] == report.structuredContent['data']['totals']['images']
 
     try:
         asyncio.run(scenario())

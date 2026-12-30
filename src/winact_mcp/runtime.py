@@ -564,20 +564,44 @@ def build_tool_context(
     from winact_mcp.registry import public_tool_names
 
     platform_name = cfg.platform_name
+    recovery_journal = None
+    if os.name == "nt":
+        from winact_mcp.state.recovery_journal import WindowsRecoveryJournal
+
+        recovery_journal = WindowsRecoveryJournal()
+    try:
+        manager = ControlLeaseManager(journal=recovery_journal)
+    except Exception:
+        if recovery_journal is not None:
+            recovery_journal.close()
+        raise
     backends: dict[str, Any] = {
         "input_registry": HeldInputRegistry(),
-        "control_lease": ControlLeaseManager(),
+        "control_lease": manager,
         "input_preflight": assert_input_allowed,
         "desktop_security": snapshot,
     }
+    if recovery_journal is not None:
+        from winact_mcp.backends.semantic_uia import _WindowsIdentity
+
+        backends["recovery_window_identity"] = _WindowsIdentity()
     backend_statuses: dict[str, Any] = {}
 
     configure_dpi_awareness(platform_name=platform_name)
 
+    from .diagnostics.events import ActionEventLog
+
+    event_log = ActionEventLog(cfg.diagnostics_dir)
+    backends["event_log"] = event_log
     if is_windows(platform_name):
         from winact_mcp.backends.foreground_events import ForegroundEvents
+        from winact_mcp.diagnostics.foreground import ForegroundJournal
 
-        backends["foreground_events"] = ForegroundEvents()
+        journal = ForegroundJournal(event_log.record_foreground) if cfg.diagnostics_dir else None
+        foreground_events = ForegroundEvents(journal)
+        backends["foreground_events"] = foreground_events
+        if journal is not None:
+            foreground_events.generation()
 
     native_config = NativeExtensionConfig.from_mapping(cfg.native).sidecar
     capture_factory = CaptureBackendFactory()
@@ -800,9 +824,6 @@ def build_tool_context(
         verify_fn=_action_engine_verify_fn,
         sleep_fn=input_sleep,
     )
-    from .diagnostics.events import ActionEventLog
-
-    backends["event_log"] = ActionEventLog(cfg.diagnostics_dir)
     return context
 
 

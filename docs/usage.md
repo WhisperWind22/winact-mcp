@@ -53,7 +53,8 @@ before and after a workflow to isolate its cost. Estimates use UTF-8 bytes
 divided by four, excluding Base64 image data, not provider billing.
 `session_metrics(operation_id, control_lease_token)` retrieves omitted
 action diagnostics under the original active lease for up to five minutes
-(last 64). For scan rows use `operation_results`.
+(last 64). For totals without a breakdown by tool, request
+`session_metrics(response_mode="minimal")`. For scan rows use `operation_results`.
 
 `server_info` includes the profile, schema version and digest under
 `data.manifest`. Send `known_schemas: {}` once for descriptions, then the
@@ -67,21 +68,92 @@ For repeatable offline comparisons run
 with development dependencies. Compare the same script against another
 checkout by pointing both path entries at that checkout. Synthetic glyph
 templates measure region transport and data handling, not Windows OCR
-accuracy. Run native acceptance separately with permission.
+accuracy. `individual`, `paged` and `paged_crop` compare identical points,
+including duplicate items and a missing copy. Compare `copies`, `confirmed`,
+`no_update`, `capture_pixels` and per-tool microseconds separately from MCP
+call counts. Only crop when the complete panel evidence, guards and targets
+fit inside the region. Run native acceptance separately with permission.
+
+### Recover window focus
+
+Use `window_activate` with `recovery` only on an explicit operator request.
+Discover the intended window with `window_list`, verify HWND, PID, executable
+basename and exact title, and acquire a [window-bound lease](#share-control-between-two-clients).
+Do not run this automatically after target loss. If delivery of the interrupted
+action is uncertain (including `post_input` target mismatch), use
+`prior_input:"possibly_sent"`; the response flags `verify_prior_result:true`.
+Check what actually happened before deciding on another action. WinAct never
+repeats the original input.
+
+```json
+{"hwnd":1001,"control_lease_token":"<lease>","recovery":{"step":"start","pid":2001,"process":"PathOfExileSteam.exe","title":"Path of Exile 2","prior_input":"possibly_sent"}}
+```
+
+`already_active` sends nothing. Otherwise WinAct tries the ordinary Windows
+activation once. `activated` requires observed foreground; a native refusal
+returns `preview_required` with a ticket valid for 45 seconds under the same lease.
+
+Call again with the same identity and `prior_input`, `step:"preview"` and the returned `ticket`. WinAct creates its own confirmation window. If the
+Windows taskbar exposes its uniquely named button, WinAct invokes that button.
+Otherwise it opens Windows Task View and selects the uniquely named window.
+Neither route injects shortcuts or clicks the target application. An uncertain
+selection is not retried through the other route.
+On `verify_preview`, call `observe` with `hwnd` set to the returned `preview_hwnd`,
+the exact returned `region`, and `capture_mode:"overview"`. Inspect the DWM
+thumbnail, which is bound to the requested application HWND, not a desktop crop
+of Task View. Confirm only if it is the intended window. Then select once:
+
+```json
+{"hwnd":1001,"control_lease_token":"<lease>","recovery":{"step":"select","pid":2001,"process":"PathOfExileSteam.exe","title":"Path of Exile 2","prior_input":"possibly_sent","ticket":"<ticket>","image_ref":"<image_ref from Task View observe>","visual_confirmed":true}}
+```
+
+Selection requires 15 seconds without physical input, no held input or pending
+pickup recovery, an unobscured confirmation window, and a live lease, ticket
+and preview. Its exact thumbnail always sends a new image even when it matches
+another overview. Cancellation, stop, and accepted release are checked through
+the last pre-delivery checkpoint; a native call past that checkpoint may still
+complete. There is no retry or reversal after uncertain delivery.
+This fallback requires DWM thumbnails and the supported Explorer Task View.
+If Task View does not open (for example, a hidden overlay has foreground),
+check `active_window` first. If the intended window is already active, take a
+fresh `observe`; otherwise use Windows to select the verified window without
+repeating the original input. Do not retry `focus_selection_uncertain`, `selection_uncertain` or
+`focus_lost_again`; check `active_window`. After `restored`, `activated` or
+`already_active`, take a fresh ordinary `observe` of the target. No previous
+action frame is valid for the recovered target.
 
 ### Capture and visual conditions
 
 Use `observe(capture_mode="id_only")` for an untransmitted, guarded frame.
 For `delta`, provide the baseline frame ID, padding and region limit in
-`options`. Ignore regions affect comparison, not input guards. `overview`
-is for inspection only: use the original pixel coordinates, not preview
-coordinates. Request the original PNG with `options.original_ref` and the
-same `hwnd`. Historical images never refresh authorization.
+`options`. Ignore regions affect comparison, not input guards.
+`observe(capture_mode="overview")` returns an `image_ref` but no `frame_id`.
+To retrieve the native PNG, call `observe` with the same `hwnd` and
+`options.original_ref` set to that `image_ref` (`original_ref` at the top
+level in `full`). This lookup does not capture again or refresh
+authorization. For input, take a fresh ordinary `observe` of the intended
+foreground window and use that call's `frame_id` and native coordinates.
 
 On a checked action request `return_frame: true`, optional window-relative
 `return_regions` with unique IDs, and `settle_ms`. Set `id_only: true` when
 pixels are unnecessary. Use the new `frame_id` once; check `input_sent`,
-`effect_verified` and `result_frame_status` separately.
+`effect_verified` and `result_frame_status` separately. For `act_checked`,
+`keypress_checked` or `action_sequence`, add top-level `compare_regions: true`
+with `return_regions` to request a side-by-side before/after PNG. For example,
+include these fields in the checked call:
+
+```json
+{
+  "compare_regions": true,
+  "return_regions": [{"id": "counter", "left": 24, "top": 8, "width": 40, "height": 16}]
+}
+```
+
+Choose named regions inside the original observation for a pair. Match
+`evidence_pair.operation_id` to the action receipt, and use each phase's
+`sheet` rectangle to locate pixels in the PNG. `evidence_pair.status` is
+`unavailable` if the images cannot be compared. The sheet is not an input
+frame and does not verify the task; any fresh result `frame_id` is separate.
 
 `read_regions` requires a foreground `hwnd`, lease token and `regions`.
 Supply a named region such as `poe2.inventory.gold`, or a rectangle with an
@@ -90,14 +162,17 @@ are not zero. OCR confidence measures repeatability, not a probability.
 `wait_for_state` checks text, number, visual samples or stability without input.
 For `action_sequence`, use `check_state` to verify the panel first, then
 `when` for the expected starting state and `verify_state` for the desired
-result. `skip_if_satisfied: true` prevents toggling an already correct
-control. Use at least two distinct positive samples per visual state.
+result. Both require `guard_mode: "strict"`. With both predicates,
+`skip_if_satisfied: true` prevents toggling an already correct control.
+Use at least two distinct positive samples per visual state.
 Keep purchases, currency spending and irreversible confirmations separate.
 
 ### Scan recovery and character analysis
 
-`hover_scan` supports selective `retry_only` with a fresh observation and
-the returned `resume_id`. Inspect individual references before retrying.
+`hover_scan` and `inspect_many` support top-level `retry_only: true` with a
+fresh `observe`, the returned `resume_id`, and the same points, layout and
+guards. `retry_only` only visits pending retry indices; inspect the previous
+results first. Do not use it to replay an uncertain mutation.
 `auto_lease: true` allows an active scan to extend and then release its
 lease; fetch any required live-only details before relinquishing control
 by using manual lease management instead.
@@ -185,14 +260,57 @@ does not prevent attaching copies from the snapshot's original frame.
   summary does not preserve the text or confer access. A visually unchanged
   footprint is not a substitute for a fresh copy when contents matter.
 
+To reconcile a transfer, capture the two panels on the same fresh frame
+before the action, then on another fresh frame afterward. Set top-level
+`bind_transfer: true` and pass `control_lease_token` for each panel capture.
+Use a distinct stable `tab_guard` for each panel; pass both guards when
+inspecting copies for reconciliation. Link each after snapshot with its
+panel's `previous_id` and attach the relevant inspection results as above.
+In a separate `inventory_diff` call, send the same lease token and top-level
+`transfer` with `source_before`, `source_after`, `destination_before`,
+`destination_after` (the four snapshot IDs), and `source_id` (the source
+footprint ID). Add `destination_id` if you know the destination footprint.
+Do not include capture or attachment fields in that call. Read `task_result`
+and cursor evidence. It sends no input and cannot authorize a retry or move.
+
+To check a listing, use `compare_items` with a top-level `listing_check`
+instead of the offline `before` and `after` item copies. Neither phase sends
+input:
+
+- `phase: "before"` takes `control_lease_token`, `hwnd`, `source`
+  (`operation_id` and `text_ref` from the latest usable strict inspection),
+  `expected` (`amount` as a string and `currency`: `exalted`, `divine` or
+  `chaos`), `dialog` (`heading` with `region` and `text`, plus `item`,
+  `amount` and `currency` rectangles), and `shop` (`frame_id` from a fresh
+  whole-window observation before the dialog, `heading` with `region` and
+  `text`, `destination` and `empty_reference`). Use window-relative rectangles.
+  The check needs distinguishable dialog boundaries and readable price and
+  currency labels. Check the observed fields and `differences`;
+  `price_matched` and a `check_id` still do not establish item identity or
+  authorize confirmation.
+- `phase: "after"` takes `control_lease_token`, `check_id` and, to verify
+  the new lot, `lot` with its fresh strict inspection `operation_id` and
+  `text_ref`. Check `listing_verified` and `price_note`. The shop outside
+  the destination must still match the saved observation. If the confirmation
+  reply was lost, inspect the shop and check the existing lot instead of
+  confirming again. A verified listing is not a sale.
+
 The PoE 2 extension also provides `poe2_character_snapshot`,
 `poe2_skills_snapshot`, `poe2_passive_snapshot` and `poe2_try_equipment`.
 Supply layouts calibrated to a fresh frame and a stable guard. Inspect
-the full layout schema before use. Weapon-set checks can switch sets;
-skill pages may scroll and passive inspection may hover. A planned node
+the full layout schema before use. To request `check_weapon_sets`, supply both
+`layout.weapon_set_controls.i` and `.ii`. Each has a `region` and `samples`
+with `on` and `off` example rectangles outside both controls. A text
+`active_weapon_set` value is only reported, not proof of activation.
+Omit `check_weapon_sets` for a character read without switching sets.
+Skill pages may scroll and passive inspection may hover. A planned node
 is not evidence of allocation. Equipment trials require explicit
 `confirm_try_on`; a successful trial can leave the new item equipped.
-Never attempt a second move when cursor or item evidence is uncertain.
+Reserve an empty return slot for the original item. If the untouched slot,
+item identity or cursor cannot be verified, the trial stops rather than
+attempting an inverse move. Inspect the last verified step and the current
+slots before deciding what to do. Compare signed stat changes for each weapon
+set separately; an improvement in one set can hide a loss in the other.
 
 ### Profile selection
 
@@ -212,21 +330,68 @@ block. Image blocks are still returned for observations and requested or
 necessary evidence. A non-error protocol response need not mean an action
 succeeded. Check delivery, verification, owner and cleanup before proceeding.
 
-Call `tool_help` with `{"name":"inspect_many"}` for that tool's full schema,
-defaults and option example. Normally send just `frame_id`, `points`, `guard`
-and `control_lease_token`. To also request images, add
-`"options":{"capture_tooltips":true,"columns":2}`. Optional settings listed
-inside `options` are not accepted at the top level. Never put targets, guards
-or lease tokens in `options`. The same rule applies inside desktop batch steps.
-For persistent inspection defaults see [configuration](configuration.md).
+After changing profiles, reconnect and refresh `tools/list`. Use the advertised
+arguments for routine calls. When you need extra settings, call `tool_help`
+with `{"name":"inspect_many"}` (or another listed name). Read
+`data.inputSchema.properties.options.properties` for types and defaults.
+The tool only describes the current profile; it does not execute the named tool.
 
-In compact PoE 2, `inspect_many` returns summaries. Use `operation_results`
-with the original `frame_id` and same active `control_lease_token` for full
-parsed rows and the action receipt. Follow `next_offset` for pages of five.
-`inspect_item` keeps properties in its initial result; the same lookup returns
-its detailed receipt. Only the last inspection or scan is retained for up to
-60 seconds on that server. No lookup resends Ctrl+C. An unverified item
-never gains a raw text reference.
+Pass advanced fields inside `options`, including in desktop batch steps.
+Keep targets, guards and lease tokens at the top level. In `full`, pass the
+same advanced fields directly, **not** inside `options`. See
+[configuration](configuration.md#toml-sections-read-by-runtimeconfig) for persistent defaults.
+
+### Inspect items in compact PoE 2
+
+If the server is already running, connect to it instead of launching another
+controller. For a new client-managed process, use these arguments:
+
+```text
+--serve --transport stdio --tool-profile poe2 --config C:\winact-placeholder\config.local.toml
+```
+
+Inspection moves the pointer and overwrites the clipboard with Ctrl+C
+up to twice per point. Use an authorized, unlocked desktop with input enabled. For visual
+inspection without copying, use `hover_scan` instead.
+
+1. Check `active_window` and confirm the intended game and inventory are visible.
+   Acquire `control_lease_acquire` with `{"owner":"inventory-reader","ttl_ms":60000}`.
+   Continue only if `data.status` is `acquired`. Keep `data.lease.token` private.
+2. Call `observe` with the current `hwnd`. Save `data.frame_id`. Choose points
+   in the **original image**, not a resized preview. Pick a small `guard` on a
+   stationary panel heading that tooltips will not cover.
+3. Call `inspect_many` once with the arguments below. Replace both placeholders
+   and all coordinates with current values. For one detailed item, use
+   `inspect_item` with `x` and `y` instead of `points`.
+
+```json
+{
+  "frame_id": "<observed-frame-id>",
+  "control_lease_token": "<active-lease-token>",
+  "guard": {"left": 40, "top": 20, "width": 24, "height": 12},
+  "points": [{"id": "a", "x": 120, "y": 180}, {"id": "b", "x": 220, "y": 180}]
+}
+```
+
+| Need | What to read or request |
+| --- | --- |
+| Quick comparison | Read `structuredContent.data.results` by point `id`. Check `usable`, `confirmation` and `text_ref`. Use `response_mode: "full"` for inline item text and fingerprints. |
+| Properties or receipt | Call `operation_results` with the original `frame_id` and `control_lease_token`. Follow `next_offset` using `offset` for pages of five. `inspect_item` already includes properties. |
+| Images with text | Include `"options":{"capture_tooltips":true,"columns":2}` in the initial scan. Check `image_status` separately. Pass a returned `image_ref` as `ref` to `operation_results` for one crop. |
+| Strict text source | Include `"options":{"allow_ownerless":false}` to require PID verification instead of accepting corroborated NULL-owner text. |
+
+Fetch details **before** another inspection or scan replaces the result, on
+the same transport and active lease, within 60 seconds of completion. The
+lookup does not send Ctrl+C again. After an interruption, check `next_index`
+and [recovery instructions](#checked-operations); never replay a consumed frame.
+Check `structuredContent.lease_remaining_ms` before starting another step.
+Call `control_lease_acquire` with `renew_token` and `ttl_ms` before expiry;
+on `renewed` keep using the original token. Renewal cannot revive an expired
+lease. If it expires, acquire a new lease and observe the target again
+before acting. Never use `force` to renew.
+Release control in a `finally` block with `control_lease_release` using
+`{"token":"<active-lease-token>"}`, including on errors. Check
+`data.status`: `not_released` is not success.
 
 ## Semantic UIA observation
 
@@ -284,13 +449,79 @@ registration. It does not capture a desktop. Use `--port` for another local
 port. Check `initialize` for the negotiated protocol and server wrapper;
 use `server_info.data.server_version` and `build_identity` for WinAct.
 After restarting the client, check that it lists the tools and, only on an
-authorized desktop, try `server_info`, `active_window`, then `screenshot`
-with an explicit region. A successful probe alone does not verify capture.
+authorized desktop, try `server_info` and the advertised observation tools.
+For example, use `active_window` then `observe` in `poe2`, or `screenshot`
+with an explicit region in `desktop`. A successful probe alone does not verify capture.
+
+## Share control between two clients
+
+Connect both clients to the same running server, using a profile that exposes
+checked operations, such as `poe2` or `full` with the `checked` extension.
+Clients can plan independently, but only one client may send physical input
+at a time. Use `window_list` to get each target's current `hwnd` and
+`process_id`. The numbers below are examples; replace them with observed values.
+
+| Client | Direct MCP tool | Arguments |
+| --- | --- | --- |
+| A | `control_lease_acquire` | `{"owner":"client-a","enqueue":true,"target_hwnd":10001,"target_pid":20001,"queue_ttl_ms":30000,"ttl_ms":30000}` |
+| B | `control_lease_acquire` | `{"owner":"client-b","enqueue":true,"target_hwnd":10002,"target_pid":20002,"queue_ttl_ms":30000,"ttl_ms":30000}` |
+| A | `control_lease_acquire` | `{"claim_token":"<a-queue-ticket>"}` |
+| A | `window_activate` | `{"hwnd":10001,"control_lease_token":"<a-lease-token>"}` |
+| A | `observe` | `{"hwnd":10001}` |
+| A | `control_lease_release` | `{"token":"<a-lease-token>"}` |
+| B | `control_lease_acquire` | `{"claim_token":"<b-queue-ticket>"}` |
+| B | `window_activate` | `{"hwnd":10002,"control_lease_token":"<b-lease-token>"}` |
+| B | `observe` | `{"hwnd":10002}` |
+| B | `control_lease_release` | `{"token":"<b-lease-token>"}` |
+| B, instead of claiming | `control_lease_acquire` | `{"cancel_token":"<b-queue-ticket>"}` |
+
+If an ordinary acquisition returns `busy`, read `data.guidance` and, when
+available, `data.queue.depth`. The depth is a snapshot, not a reservation.
+Do not force a takeover or enqueue the same request twice.
+
+Enqueue returns `data.status: "queued"` and a private `data.queue.token`, even
+when control is free. The queue is first in, first out: only its head can
+claim a free lease. If a claim returns `busy`, poll with the same ticket
+after a short delay. Do not enqueue another request just because control
+is busy. Cancel when no longer needed; cancellation does not release an
+already acquired lease. `queue_ttl_ms` sets the waiting lifetime (default
+30,000 ms, allowed range 1–300,000 ms); polling does not extend it. If the
+ticket expires, enqueue again only if the task is still needed.
+
+Only `data.status: "acquired"` gives the client a `data.lease.token`.
+`ttl_ms` is the separate input lease lifetime (default 30,000 ms, capped at
+300,000 ms). If needed, renew before expiry with `renew_token` set to the
+same lease token. A claim never activates a window. If the assigned window
+is not foreground, activate it explicitly with the lease token and confirm
+the foreground identity before observing. Use the fresh `observe` frame for
+one checked action before releasing the lease. Reobserve after a handoff,
+a switch, or a stale frame. If a reply or an effect is uncertain, observe
+the current state and inspect the action receipt; do not replay the input.
+Release in a `finally` block.
+
+An unresolved server pickup blocks handoff even after release or expiry. If
+a valid `move_verified` continuation is available, use it only for the
+verified placement, never to pick up again. If that cannot safely complete,
+resolve the item or cursor state manually before calling
+`control_lease_release` with
+`{"token":"<original-lease-token>","acknowledge_manual_recovery":true}`.
+`manual_recovery_acknowledged` is only your acknowledgment, not proof that
+the cursor is empty or that a lease was released. Do not combine it with
+`force`. If you lose the original token, there is no remote bypass; manually
+resolve the desktop state before restarting the server to reset the barrier.
+
+Keep queue tickets and lease tokens only in client memory. Do not print,
+persist, share, or pass them to batch, shell arguments, or logs. The queue
+belongs to one server process; it does not persist across restarts, and
+does not prevent manual focus changes.
 
 ## Checked operations
 
-Start the `full` server with `--extension checked` and region capture (`mss`).
-This adds general observation, checked input and recovery tools. Select additional capabilities
+Use `full` with `--extension checked` and region capture (`mss`), or the
+`poe2` profile, which already includes checked operations. In this section
+timing, layout and clipboard settings are shown by name. In compact mode put
+them inside `options`, for example `{"options":{"delay_ms":350,"timeout_ms":1500}}`.
+Select additional capabilities
 independently for [inventory and games](#gaming-inventory-tools).
 Keep input disabled for observation.
 For actions enable input, acquire a control lease and supply `control_lease_token`
@@ -307,11 +538,15 @@ desktop. Do not automate a third-party application unless its rules permit it.
    Use `image_format="jpeg"` and `jpeg_quality` (1–100, default 85) to reduce
    transfer size, or `compact=true` for metadata only. These settings go in
    `options` in the PoE 2 profile. Guards always use original pixels.
+   `overview`, `original_ref` and `observe_regions` do not provide an input ID.
 2. Work in original image pixels, origin `(0,0)`. Rectangles are
    `{left, top, width, height}`. For a resized preview, map x to
    `floor((x + 0.5) * original_width / displayed_width)` and likewise for y.
-   Do not add the returned screen origin for checked calls. Choose a `guard`
-   covering the active tab or another stable, distinguishing panel marker.
+   Do not add the returned screen origin for checked calls. When present,
+   `action_point` and `effect_coordinates` distinguish frame-relative,
+   window-relative and signed screen pixels. `source_expires_in_ms` reports
+   the old frame's remaining lifetime, not permission to reuse it. Choose a
+   `guard` covering the active tab or another stable, distinguishing marker.
 3. Choose **one** operation. Pass `frame_id`, `guard` and the lease token.
    Obtain another observation before another action. Never repeat input after
    an uncertain receipt. Check `input_sent` (`null` means uncertain) and
@@ -328,6 +563,12 @@ backend (SendInput); `atomic_click_unavailable` means no click was sent.
 Choose `effect` in the source area and verify the destination separately.
 A visual change alone does not identify the transferred item. Never repeat a
 sent or uncertain click on timeout.
+This documents ordinary stash tabs, not a shop or listing panel. Before
+treating a quick transfer as complete, verify both panels and the cursor:
+the full source footprint cleared, exactly one new destination footprint
+has the same fresh item description and there were no unexplained changes.
+`inventory_diff` reconciliation can refuse incomplete or ambiguous evidence;
+it sends no input and cannot authorize a retry.
 
 `act_checked` supports `button` (`left`, `right`, `middle`) and `shift`,
 `ctrl`, `alt` flags. Modified clicks are a single native batch. The following
@@ -345,53 +586,194 @@ A delivered gesture alone does not prove a change in the application.
   overwrites the clipboard and pastes without checking its owner; set `force`
   only if authorized by clipboard policy. Neither method submits the field.
 - `drag_checked`: `start` and `end` are `{x,y}` objects, with optional `button`
-  and `duration_ms` (default 400). Use `move_verified` for inventory items.
+  and `duration_ms` (default 400). Use `modifiers: ["alt"]` for Alt-drag, or
+  supply distinct `ctrl`, `shift`, `alt` keys. With SendInput, the same call
+  holds modifiers for `modifier_lead_ms` before mouse-down and
+  `modifier_tail_ms` after mouse-up (each 0–500, default 100). These waits let
+  applications that poll input observe a stable chord at both edges.
+  `duration_ms` controls pointer motion only. Without modifiers both waits are
+  ignored; do not send a separate key press.
+  Use `move_verified` when you need to verify an inventory transfer.
 - `action_sequence`: supply `actions` with 1–12 typed steps, for example
   `[{"type":"keypress","key":"g"},{"type":"wait","ms":250}]`. Types:
-  `click`, `wait`, `scroll`, `keypress`, `type_text`, `drag`. Use original
-  coordinates throughout. Delays and holds total at most 15 seconds.
-  `stop_on_error=false` permits continuing past an unmet `effect` only when
-  `require_effect` is false. Never continue after target loss. No combat.
+  `click`, `wait`, `scroll`, `keypress`, `type_text`, `drag`, `check_state`.
+  Use original coordinates throughout. Delays and holds total at most 15
+  seconds. `stop_on_error=false` permits continuing after an observed
+  mismatch only for a pixel-only effect when `require_effect` is false.
+  Unconfirmed task state, uncertain delivery or target loss stops the sequence.
+  No combat.
 
 `duration_ms` controls each keypress (default 60) and click (default 0,
 atomic; positive holds use separate down/up events), from 0 to 5000.
 For `act_checked` and each sequence input step, `effect_space="window"`
 measures the result rectangle from the same window's top left, even outside
 the observed crop. Input coordinates remain crop-relative. The default is
-`"frame"`. Use `timeout_ms` (0–5000) on individual steps to override the
-call's timeout. A step waits for its own change before proceeding.
+`"frame"`. If the effect is outside its selected coordinate space, correct
+the rejected step before sending any input. Use `timeout_ms` (0–5000) on
+individual steps to override the call's timeout.
 
-Use `require_effect=true` to reject a sequence with missing checks before
-sending input, and to stop on the first timeout even with `stop_on_error=false`.
+Use `require_effect=true` to require a pixel effect or explicit state or
+transition check on each input step before any input is sent.
 For example, after observing a small crop, a step can be
 `{"type":"keypress","key":"i","duration_ms":90,"effect_space":"window","effect":{"left":1800,"top":70,"width":120,"height":30},"timeout_ms":1800}`.
-Choose coordinates for the actual layout. A `COMPLETED` delivery receipt
-alone never confirms the GUI outcome; check each step's `confirmation` and
-`effect_verified`. An animated region can change for unrelated reasons.
+Choose coordinates for the actual layout. `input_sent` describes delivery.
+`effect_verified` describes only the requested pixel change or color check;
+animation can change pixels without completing the task. Use `verify_state`
+to test the actual postcondition. Read each step's `task_result`: `verified`,
+`mismatch`, `unknown` or `not_checked`. A pixel-only step does not verify
+the task. A dependent step must not rely on `effect_verified` alone.
+
+If an action is expected to change the foreground window or title, opt in
+with `verify_transition`: pass it at the top level of `act_checked` or
+`keypress_checked`, or in the relevant `action_sequence` step instead of
+`verify_state`. Use `strict` or `relaxed` guards. Replace the example handle,
+PID and pixel samples with independent evidence of the expected destination:
+
+```json
+{
+  "verify_transition": {
+    "hwnd": 12345,
+    "pid": 23456,
+    "condition": {
+      "kind": "panel",
+      "region": {"left": 10, "top": 20, "width": 40, "height": 24},
+      "samples": [{"x": 2, "y": 4, "rgb": [80, 100, 120]}, {"x": 30, "y": 12, "rgb": [24, 26, 28]}]
+    }
+  }
+}
+```
+
+The region is relative to the destination window; samples are relative to
+that region. WinAct checks the expected destination without sending input
+again. A title change alone is not proof. A verified destination
+`task_result` does not erase the original refusal, verify the pixel effect
+or let the sequence continue. Obtain a fresh ordinary `observe` before
+acting on the new target.
 
 Checked gestures, `inspect_item`, `inspect_many` and `hover_scan` accept
 top-level `guard_mode`. Always use a fresh frame.
 
-- `strict` (default): require the original guard and target pixels, plus
-  the original effect region before clicking. Use for irreversible actions.
+- `strict` (default): require the original guard and target pixels. A
+  frame-relative `act_checked` effect is also checked against the original
+  pixels before the click; a window-relative effect is sampled immediately
+  before input. Use strict guards for irreversible actions.
 - `relaxed`: report changed pixels in `warnings` instead of stopping.
   `hover_scan` still requires an unchanged explicit guard.
-- `off`: skip guard and target pixel checks. A different control in the same
-  window could receive the input. Use only when that risk is acceptable.
+- `off`: skip action-local pixel checks and the automatic whole-frame
+  `id_only` guard. A different control in the same window could receive
+  the input. Use only when that risk is acceptable.
+
+Explicit `guard_regions` supplied to `observe` remain mandatory at frame
+consumption even with `off`. They also apply to the next returned action
+frame. Choose small, stable landmarks that identify the intended panel.
+On an animated screen, set `options.guard_regions` in the compact profile
+instead of relying on the automatic whole-frame check. After `guard_changed`,
+inspect the failed region on a fresh frame. A suggested subregion is only
+a candidate: verify it still identifies the intended control before using it.
 
 Neither weaker mode relocates coordinates. Both check the
 foreground window, process, geometry, hit, cursor, bounds and lease. Clicks
 still verify `effect` against the last pre-click capture. A changed image
 does not prove which panel opened. Verified inventory moves remain strict.
 
-For a **read-only comparison**, call `observe_regions` with the exact foreground
-`hwnd` and a list such as `regions: [{"id":"left","left":10,"top":40,"width":80,"height":60},{"id":"right","left":310,"top":40,"width":80,"height":60}]`.
-Use 1–16 unique IDs and window-relative physical pixels. The server captures
-the bounding rectangle once but returns only the named crops, stacked vertically
-with black padding. Each `sheet` rectangle addresses the returned PNG; `origin`
-is its signed screen position. The shared `capture_id` cannot be used for input
-and does not replace an existing `observe` frame. Overlapping windows can appear
-inside requested crops.
+For a **read-only comparison within one foreground window**, call `observe_regions`
+with its exact `hwnd` and a list such as `regions: [{"id":"left","left":10,"top":40,"width":80,"height":60},{"id":"right","left":310,"top":40,"width":80,"height":60}]`.
+Use 1–16 unique IDs and window-relative physical pixels. This mode captures the
+bounding rectangle once and returns only the named crops. Overlapping windows
+can appear in this legacy form.
+
+To **repeat a checked visual observation without resending identical pixels**,
+add top-level `landmarks` on the first call. Choose stable named crops that
+identify the selected panel and tab, away from animations, tooltips and hover.
+For a shop, name the heading/tab and divide the grid into row bands so a small
+change need not send the whole grid. Example offsets are illustrative: replace
+them and the handle with measurements from the intended foreground window.
+
+```json
+{"hwnd":1001,"landmarks":["tab"],"regions":[
+  {"id":"tab","left":460,"top":140,"width":150,"height":24},
+  {"id":"lots_top","left":460,"top":180,"width":480,"height":120},
+  {"id":"lots_bottom","left":460,"top":300,"width":480,"height":120}
+]}
+```
+
+Inspect the baseline PNG, then call `observe_regions` again using the returned
+`capture_id` as `compare_to`. Omit `regions` to reuse the exact rectangles.
+
+```json
+{"hwnd":1001,"compare_to":"11111111111111111111111111111111"}
+```
+
+- `comparison:"unchanged"` means a fresh capture exactly matched every named crop.
+  No image is sent. This does not prove item identity, quantity or anything
+  outside the crops.
+- `comparison:"changed"` returns only changed crops in one PNG. `changed`
+  lists their IDs; `regions` maps pixels in the sheet back to the window.
+  Each repeat compares to the original baseline, not the previous reply.
+- `comparison:"unknown"` with `visual_required:true` means take and inspect a
+  fresh visual observation; do not infer presence or absence. A changed
+  landmark or a failed capture (including loss of foreground, occlusion, or
+  changed window or display geometry) invalidates the baseline permanently.
+  Recovering the original focus or geometry does not restore the reference.
+
+Baseline references last 30 seconds from capture (up to four in memory); repeat
+calls never extend that deadline. WinAct clears pixel fingerprints and window
+metadata on expiry, even without client traffic, and on server shutdown. It
+does not retain screenshots for comparison. Neither the comparison nor its
+baseline issues a `frame_id`. After navigating, changing the UI or encountering
+ambiguity, visually verify the intended surface with a fresh ordinary `observe`
+before any input. Use `inventory_diff(summary=true)` on a suitable fresh frame
+for inventory evidence. For paged `inspect_many`, `options.compact:true` with
+`response_mode:"minimal"` omits confirmed item previews while retaining copy
+evidence, failures, and `text_ref`. Read needed full rows/text through
+`operation_results` under the same lease; never replace a visual or Ctrl+C
+check with an unchanged comparison.
+
+For **several windows without switching focus**, send `targets` instead of
+top-level `hwnd` and `regions`. Replace the example handles and PIDs with the
+exact `hwnd` and `process_id` from `window_list`; measure the crops for those windows.
+
+```json
+{
+  "targets": [
+    {
+      "hwnd": 1001,
+      "pid": 2001,
+      "regions": [{"id": "status", "left": 48, "top": 48, "width": 80, "height": 24}]
+    },
+    {
+      "hwnd": 1002,
+      "pid": 2002,
+      "regions": [{"id": "counter", "left": 48, "top": 48, "width": 80, "height": 24}]
+    }
+  ]
+}
+```
+
+Use 2–4 distinct top-level HWNDs and at most 16 crops in total, with IDs unique
+within each window. Offsets are nonnegative physical pixels from the window
+rectangle; each crop must fit inside the visible window area and one monitor.
+The vertical sheet is limited to 2,000,000 pixels and 16,384 pixels on either side.
+The source surface for each target must also fit within 8,294,400 pixels and
+16,384 pixels on either side, even if the requested crop is small.
+
+Windows are captured one after another, not simultaneously. Each target's crops
+come from one fresh Windows Graphics Capture frame bound to its HWND, with no
+fallback to a desktop screenshot. Inspect each target's `status` and each crop's
+`started_unix_ms` and `finished_unix_ms`. A target refused for a PID mismatch,
+hidden or minimized window, detected overlap, or capture failure has
+`status: "unavailable"`, a `reason`, and an empty `regions` list. For example,
+`reason: "occluded"` means no pixels from that target were returned. Other
+targets can still succeed; if all are unavailable, there is no PNG. The
+[window capture helper](extensions/native.md#multi-window-observe_regions) must be
+available; otherwise the target can report `window_sidecar_unavailable`.
+
+In either mode, the PNG stacks successful crops vertically with black padding.
+Each `sheet` rectangle locates the crop in the PNG; `origin` is its signed
+virtual-screen position. Neither mode activates a window or sends input. The
+`capture_id` cannot authorize input, and there is no input-authorizing frame ID
+or lease token. Use a fresh ordinary `observe` and the required lease for
+checked input.
 
 **Lost reply:** save the `frame_id` before calling `act_checked`, `inspect_item`
 or `move_verified`. Query `operation_status` with that ID and the same active
@@ -436,6 +818,25 @@ Save each page (including any
 `operation_results` details), obtain a fresh `observe`, verify the same tab,
 origin, layout and point coordinates, then send the **same list** with the
 returned `resume_id` and the same guards. Stop when `next_index` is null.
+
+To save request tokens under the **same active lease** and `strict` guards,
+send `points: []` and `reuse_points: true` with that `resume_id` instead of
+resending the list. This also works with `retry_only`. WinAct checks the
+fresh frame, guards and all saved point patches again. Never use an empty
+list to start a scan. After a lease change, supply the full list.
+If `invalid_scan_points` includes `reason: "missing_reuse_points"` despite
+sending the flag, refresh `tools/list` by reconnecting the client. Check
+`tool_help("inspect_many")` and observe again before continuing. The server
+never infers consent to reuse coordinates from an empty list alone.
+
+On successful multi-item pages, the default reply can return `text_ref`
+instead of inline descriptions even when more pages follow. To keep even
+single or mixed pages small, set `response_mode: "minimal"` and collect
+each page's usable `text_ref` values by `index`. Failure evidence stays in
+the reply. For the cumulative `confirmed_indices` and `confirmed_refs`,
+call `operation_results` with the live frame and lease, without `refs`.
+Use `response_mode: "full"` on the scan for inline descriptions.
+
 With `strict`, a checkpoint survives lease replacement on this server for 60 seconds
 unless replaced. Acquire a new lease and observe again; the window, guards,
 owner policy and requested cell patches must match. Treat `resume_id` as
@@ -446,11 +847,13 @@ and images. Request up to twenty full copies together with `operation_results`
 using the current page's frame ID, active token and `refs` array.
 
 `processed`, `confirmed`, `unconfirmed` and `failed` count this page.
-`retry_indices` lists pending absolute indices across pages. To revisit just
-these points use `retry_only=true` with `resume_id`. `start_index` alone
-starts a separate scan without validating an earlier layout. After a hard
-stop check the receipt before continuing: the unfinished point may already
-have received Ctrl+C. Never replay a lost call blindly.
+`read_summary` reports series-wide `requested`, `visited`, `usable`,
+`unparsed`, `not_visited` and failure reasons. Use `retry_only=true` with
+`resume_id` to revisit `retry_indices`, the pending absolute indices across
+pages. Unsupported or malformed copies are not queued for retry.
+`start_index` alone starts a separate scan without validating an earlier
+layout. After a hard stop, check the receipt before continuing: the unfinished
+point may already have received Ctrl+C. Never replay a lost call blindly.
 
 With `relaxed` or `off`, resume only under the original lease: pixels no longer
 prove identity across leases. `require_tooltip_match=false` (`options` in the
@@ -484,7 +887,8 @@ a lookup error by changing server settings. Check `text_status` (single) or `sta
   `owner_verified` reports PID evidence only.
 - `unconfirmed`: one fresh copy for preview only. No raw text or reference.
 - Different copies, contradictory tooltip values or position changes reject
-  the item. Missing or unreadable OCR does not veto two matching copies.
+  the item. On `tooltip_mismatch`, `tooltip_conflict` identifies the conflicting
+  field without returning rejected text. Missing or unreadable OCR does not veto two matching copies.
   `no_update` never reuses earlier clipboard contents.
 
 OCR runs locally with Windows PowerShell and the matching OCR language pack.
@@ -508,7 +912,8 @@ and observe again.
 Save the initial `frame_id`. Call `operation_cancel` with that ID and the same
 active lease to stop before the next point. Check `results` and zero-based
 `next_index` after interruption. Obtain a fresh frame before a new scan. For
-the latest scan only, `operation_results` accepts the same ID and token plus
+the latest scan (or single inspection in compact PoE 2), `operation_results`
+accepts the same ID and token plus
 an optional `offset` (five rows per page) or `ref` from `text_ref` or
 `image_ref`. Results expire 60 seconds after completion or when replaced;
 image crops share a 16 MiB limit. These four tools are direct calls, not
@@ -546,6 +951,46 @@ Never repeat a move automatically. In PoE 2, `empty_reference` can be a
 single empty cell; each tile must match. A red placement highlight vetoes
 the placement click, even when the held sprite matches.
 
+For a **new direct PoE 2 transfer** on nonuniform slot backgrounds, opt in
+with `empty_positions`. It is not a cursor calibration or an authorization
+to retry a prior move. Leave this field out to use the existing empty-cell
+reference path.
+
+1. While the exact source slot is still empty, take an ordinary `observe`
+   under the intended active lease. The operator must see the complete empty
+   source, destination and probe without overlays. Keep the same window,
+   tab, geometry and capture rectangle. Put the pointer away from the
+   footprints and their surroundings. All three footprints must be the
+   same size; their centred double-size areas must fit and be disjoint.
+   Use a distinctive `guard` that identifies the active panel/tab and a
+   separate `empty_reference`, both outside the probe clearance.
+2. After the source becomes occupied during ordinary work, independently
+   confirm the exact item with a checked copy. Take a new `observe` under
+   the same lease with a human-confirmed empty cursor centred on the
+   still-empty probe. Do not move an item merely to manufacture an older
+   empty frame. If the source was already occupied and no valid earlier
+   empty frame exists, this path is unavailable.
+3. Pass both frames to `move_verified(mode="poe2")`: the new `frame_id`,
+   `expected_fingerprint` from the checked copy, and
+   `empty_positions: {frame_id, operator_confirmed_empty: true,
+   operator_confirmed_cursor_empty: true}` using the earlier frame inside
+   `empty_positions`. The confirmations must come from a human, not
+   from `cursor_state`, changing hover tint, a scan flag or an empty-looking
+   icon. The earlier frame is consumed once accepted; neither frame may
+   be expired or from another lease.
+4. WinAct compares exact position-bound backing pixels, including the
+   probe clearance and margins around both footprints. A copy binds the
+   whole source, not just its centre; a visually similar replacement is
+   refused. The margins and current pixels are rechecked immediately before
+   each press. Before placement WinAct still requires a cleared source, an
+   empty destination and the same held sprite. After placement it requires
+   an exact foreground match against the two backings, fresh identical copied
+   descriptions and an empty source and probe. A tooltip, hover tint or
+   large held sprite that obscures a checked margin can stop this path.
+   No tolerance is raised. Stop on any refusal; do not repeat a pickup.
+   A valid `continuation_id` retains its original backing for placement
+   only. Do not pass `empty_positions` on recovery.
+
 If a PoE 2 move reports `guard_changed`, read `transfer_stage`,
 `suspected_reason` and `input_sent` separately. A refusal during source
 description or recheck can occur after the pointer moved or the clipboard
@@ -553,8 +998,319 @@ changed, even when no pickup click was sent. Verify the slots on a new
 observation if there is no continuation; do not retry the old frame or
 switch to `drag` as a fallback. Choose a stationary guard on the intended
 panel that does not overlap any footprint, tooltip or hover highlight.
+`destination_occupied` with `destination_state:"unknown"` means preflight
+could not prove emptiness, not that it identified an item. With
+`destination_evidence:"empty_reference_mismatch"`, every cell of the
+destination must match a separate known-empty cell from the same observation
+and grid. Use exact cell boundaries, including both cells for a 2×1 item, and
+choose a reference clear of hover, tint, tooltips and the carried icon. A
+visually empty cell can still differ in texture or grid alignment. With
+`positioned_background_mismatch`, the exact registered destination backing
+differs; a new single-cell reference cannot repair it. Start with a fresh
+observation only after resolving any possibly held item.
 
-If a PoE pickup stops with `continuation_id`, **do not observe again first**.
+For an equipment-to-backpack transfer (or the reverse), declare
+`equipment_endpoint:"source"` (or `"destination"`) in `move_verified` with
+`mode:"poe2"`. A backpack cell cannot prove an equipment silhouette is
+empty. Without `empty_positions`, the tool refuses before hover, copy or click.
+A `size_mismatch` also refuses before input and reports all three sizes. Use
+whole item footprints at their native pixel size: do not crop, resize or
+align an unequal slot by clipping the item. Not every equipment layout has
+equal footprints and a separate double-size clearance for the cursor probe.
+
+A first removal without a same-position empty observation is not supported
+by `empty_positions`. After an operator has removed the item, capture the exact
+empty equipment slot, empty backpack footprint intended as the future
+source, and empty probe and clearance together in an ordinary `observe`
+under the target lease. Keep the same panel, window, lease and geometry. The
+empty equipment slot must be the actual one, not the adjacent slot or a
+reference resized from the backpack. A later capture of the occupied backpack
+source must still pass the position-bound proof above, including the exact
+fingerprint, both footprints and their margins before pressing. The earlier
+observation expires normally; do not move the item merely to manufacture
+a valid baseline. If those conditions are not available, finish and verify manually;
+`cursor_state`, placement tint and a matching sprite are not permission to
+retry or press.
+
+### Equipment motion proof
+
+`move_verified(mode:"poe2")` accepts the separate `equipment_motion` options
+with an `equipment_endpoint` and a previously verified `expected_fingerprint`.
+Do not combine this with `empty_positions` or `cursor_probe`. Pass `source`
+and `destination` as the complete slot footprints. Within `equipment_motion`,
+specify `source_art` and `destination_art` for the complete item artwork; the
+equipment slot, artwork and backpack footprint can have different pixel sizes.
+Specify the 13 `columns` and six `rows` pixel edges of the visible backpack,
+and two separately verified `probes` centred at distinct pointer positions.
+Both probes must be clear, and at least one must be disjoint from the
+destination. They may overlap each other if the sprite can be distinguished at
+both positions. Optional `probe_art` defines the two native sprite crops
+inside the probes with one shared pointer offset. No threshold is relaxed to
+interpret placement colour as an item.
+
+Use `empty_reference` and any `extra_empty_references` as separate grid cells.
+WinAct recognizes known empty artwork independently in each reference and each
+cell in the destination and probes; identical occupied cells cannot establish
+emptiness. The artwork signatures cover the interior to the shared grid ruling
+and recognize the supported native 70–71 pixel grid. At a different scale or
+skin the tool refuses before pickup. It checks the exact live backgrounds
+again before pressing. No operator confirmation flag is used.
+
+Start with the default `equipment_motion.dry_run:true`. It does not move
+the pointer, copy, or click. A successful dry run reports verified geometry,
+backings and screen points; it does not yet verify the cursor, description or
+future motion. Use a new observation and set `dry_run:false` plus
+`verify_source_read:true` to check the source and return to a probe without
+clicking. This moves the pointer and uses Ctrl+C; `input_sent` remains false
+for inventory clicks. WinAct verifies the known hover tint and the complete
+description, then requires the exact original footprint after leaving hover.
+Use another fresh observation and omit `verify_source_read` to execute.
+WinAct checks both probes before pickup and reads the original
+description. It then requires independent fresh frames of the matching artwork
+following the pointer, with the original artwork gone and the panel and slot
+rim unchanged. `original_left_source:true` does **not** mean `source_cleared`
+or certify an empty slot. An ambiguous phase fails closed, never replays a
+click, and does not authorize the next move.
+
+After verified placement, WinAct reads the full description again and checks
+the empty cursor away from the destination. A completed removal can return
+a lease-bound, short-lived `vacated_frame_id` for the exact same equipment
+slot, only if it recognizes the exact empty silhouette. The evidence expires
+after at most 30 seconds. Passing `vacated_frame_id` adds an exact match with
+that earlier frame; omitting it still requires positive recognition of the
+current empty silhouette in two fresh observations. The supported layout
+recognizes both weapon set I silhouettes, the belt and a calibrated left ring
+slot. In either direction the full right-ring companion must be visible and
+unchanged through the last checks before pickup; an incompletely rendered
+panel can otherwise show the same empty silhouette while a ring remains
+equipped. Do not start a swap that needs an unproved destination
+or return. Both weapon-set
+selectors must visibly show I active and II inactive throughout every
+`equipment_motion` operation, even for armour and dry runs. The default
+`visual_policy:"strict"` preserves the exact guards. Opt in to
+`visual_policy:"tolerant"` for animated equipment layouts. Bounded green
+feedback may change the colour of the selectors, rim and already-proved-empty
+equipment destination, but must preserve their layout and meaningful edges.
+A tooltip may temporarily cover other slots. When reading a recognized helm,
+belt or ring in tolerant mode, a darkened weapon selector can be obscured by
+the tooltip. Both selectors must still match in the clean view before and
+after the read. For pickup from one of these nonweapon slots, the same
+verified hover must return pixel-for-pixel across the item, the covered
+selectors and their surroundings, and the other watched regions. WinAct
+checks them again immediately before the click. Weapon slots do not get
+this exception. The expected full clipboard fingerprint is still required.
+A copy without a verified owner must be repeated while the same item and
+controls stay locked. If the source centre hits a rune or socket tooltip,
+set `source_point:[x,y]` on the visible item art away from that control.
+The same point is used for every source copy and for any authorized pickup.
+Other slots are checked in the exact restored view,
+not beneath the tooltip. For moves out of equipment, `return_preflight`
+reports whether the exact slot has an empty reference, and how many planned
+probes will still be free after storing the item. Missing references and
+overlapping storage are blockers for the reverse plan, not proof of an
+empty slot or an authorization to move. After storing, obtain a fresh
+vacancy and recheck the new item's requirements and probe geometry.
+A settled equipment slot can differ outside the
+drawn item; the final copy and independent empty-cursor check still apply.
+
+In tolerant mode `recognition_preflight` reports a synthetic render check
+against each proved-empty probe, using clean and estimated highlighted
+backings. If the check fails, dry-run reports the affected probes; execution
+refuses with `equipment_recognition_forecast_unverified` before pickup.
+The separate `destination_passed` field estimates recognizability inside
+the destination artwork rectangle; it is advisory. Neither prediction
+proves movement, placement, or cursor state, or replaces the live checks.
+
+After a confirmed pickup, a transient rim redraw does not block pointer-only
+movement to the two probes. WinAct still checks the window, weapon selectors,
+independent sprite movement, and the destination artwork and rim before the
+placement click. A still-covered or unrecognizable destination is refused.
+WinAct can wait for a bounded number of fresh samples while the pointer stays
+put. On refusal, `placement_reason` distinguishes art recognition, the
+destination boundary, changed background and rejected placement tint.
+`placement_input_sent` distinguishes a placement attempt from the already
+sent pickup. WinAct never retries a click on visual uncertainty.
+
+For a new native 1×1 backpack move, optionally pass
+`inventory_recovery_identity: {"character": "...", "region": {...}}` and
+`expected_fingerprint` with the ordinary `mode:"poe2"` arguments. Keep
+Character and Inventory visible together at native 2560×1440. Use the
+2554×1130 observation crop at window offset `(0,75)` and provide a tight
+name rectangle in the Character header, below the title and above the portrait.
+WinAct verifies both panels' landmarks, reads that label, and binds the
+full source copy to the guarded slot before pickup. Recovery requires
+WinAct's Windows SendInput/input witness and continuous foreground on
+the same client. Do not touch the mouse or keyboard or switch windows
+while a move is pending; missing or changed evidence blocks clicking.
+If interrupted, save
+`recovery_operation_id` and keep the lease token private. If the frame or
+lease expires, reacquire with `recovery_token` as below, observe again,
+and call `mode:"recover_pending"` with the original five rectangles
+(including `cursor_probe`) and the operation ID. Omit the identity field,
+fingerprint and equipment options on recovery. A possible previous
+placement allows verification only, never another click. Optionally call
+`cursor_state` with the new `frame_id`, current lease, and
+`recovery_operation_id` (omit other cursor options): a single probe can
+report a matching art candidate, never `holding_item=true` or permission to
+click. Without the opt-in, ordinary inventory recovery remains
+limited to its original short-lived continuation. This cannot retrofit an
+already pending move or recover after a server restart.
+
+### Recover an equipment move after a frame or lease expires
+
+Before pickup, opt in with `equipment_motion.recovery_identity` containing the
+exact character name and the frame-relative rectangle of its visible UI label.
+Keep that label visible along with the inventory; it must be readable and
+outside the source, destination and probes. A title such as “Inventory” is not
+a character label. Older servers retain evidence only in memory. Do not
+restart an older server to hand off a pending transfer.
+
+1. Save `recovery_operation_id` and keep the lease token private. The operation
+   ID alone cannot authorize recovery. If the lease expired or was released,
+   call `control_lease_acquire` directly with `recovery_token` equal to the
+   **last** lease token. The reply includes the current lease and pending
+   `recovery_operation_id`. If the reply is lost, retry the same credential:
+   it returns the same live lease without extending it, or rotates again if
+   that lease expired. That previous token cannot send input. Both credentials
+   stop authorizing recovery when the move resolves.
+2. Observe the same HWND and original crop at native scale under that lease.
+   Call `move_verified` with `mode:"recover_pending"`, the fresh `frame_id`,
+   `recovery_operation_id`, the current token, and the original `source`,
+   `destination`, `empty_reference`, and `guard`. Omit `equipment_motion` and
+   fingerprint overrides. The server rechecks the original window identity,
+   visible character, weapon set, and item evidence. It never picks up again.
+3. If placement might already have been delivered, recovery only verifies the
+   outcome, with a full copy and an empty cursor on two independent probes; it
+   cannot click again. If the destination visibly refuses the item or WinAct
+   refused its placement preview before any placement input,
+   `recovery_action:"return_source"` can return the item once. It requires
+   fresh proof that the item follows the cursor and that the original slot is
+   empty. After a refused preview without red feedback, the input monitor
+   must also corroborate the interval from parking to delivery. This does not
+   identify a lookalike switched before that interval. If either outcome
+   cannot be proved, the transaction remains pending.
+
+**Verify destination without delivery:** for an opted-in equipment move with
+possible placement, use `recovery_action:"confirm_destination"` with the same
+original recovery arguments. This path moves the pointer and can send Ctrl+C,
+but never sends a click. It independently checks positive source vacancy,
+two separate clean parking positions, stable slots and guards, absence of a
+copy at the source, and the full original fingerprint at the destination;
+it checks the parked view again after reading. If any check is inconclusive,
+leave the barrier in place. It is not a manual acknowledgment and is not
+available for a return to source.
+
+New opted-in Windows equipment moves write a pending barrier before pressing
+pickup and arm confirmation before pressing placement. After a compatible
+server replacement or restart under the same Windows user, recover using the
+original operation ID, last lease credential, original layout and
+`confirm_destination`. WinAct verifies the same live HWND/PID and process
+creation time, capture geometry and character. Restored records never confer
+placement, rollback or ordinary input rights. A record without armed
+placement, expired evidence (30 minutes from arming pickup), or a mismatched
+target cannot clear the barrier. The journal is sealed to the Windows user;
+no raw lease token is stored. It is separate from installed files and backups.
+The base Windows installation uses system DPAPI without Python Windows extras.
+Persistent moves require two separate empty probes outside the destination and
+its halo before pickup, and a positive vacancy reference for an equipment
+source. An unavailable reference does not prove an occupied slot can later
+be recognized as empty. If automated confirmation cannot complete after a
+restart, the original owner must first actually resolve the desktop state
+manually. Release any recovery lease, then call `control_lease_release` with
+`acknowledge_manual_recovery:true`, the last private `token`, and the exact
+`recovery_operation_id`. This works even if confirmation evidence expired or
+cannot match the original window. If the reply rotating the token was lost and
+the record expired, the immediately preceding credential can attest the
+manual outcome with the same operation ID, but only if the replacement was
+never used and no active or uncleared lease remains. It cannot send input.
+The acknowledgment sends no input, grants no lease and does
+not verify a slot or cursor; never use it merely to get past a refusal.
+An unreadable journal prevents startup rather than silently removing the
+barrier. Do not delete it, downgrade to an unaware build, or change Windows
+accounts to recover. Normal deployment preflight still requires no pending
+transfer; persistence protects against a compatible process replacement,
+not permission to switch binaries mid-operation. Inventory moves and records
+from builds without the journal are not migrated.
+
+The same delivery rule applies to inventory and equipment: WinAct records
+whether placement was sent, not sent, or uncertain before checking the
+result. Sent or uncertain delivery makes recovery confirmation-only. Artwork
+matching and placement tint do not prove an empty slot, exact item identity,
+or a successful click. Each path keeps its own slot and full-copy checks.
+A local replay can check recognition against recorded frames and exercise
+recovery against a test backend; it does not verify live input, focus,
+clipboard ownership, or the current position of any item.
+Tolerant transfers can resample both probes once without clicking and measure
+a local sprite offset (at most 12 native pixels, less for small artwork).
+Both probes must agree; ambiguous or larger offsets fail closed. Prefer
+separate proven-empty footprints if space allows. A pending move keeps its
+original probes; recovery cannot replace them. For overlapping probes, after
+both sprites match, tolerant mode allows faint redraw on the single row
+immediately below the moving probe, with exact background everywhere else.
+A similarly bounded right-side green grid line can be explained by the same
+proof. The redraw must span most of its line, must not intersect the matched
+sprite, and must clear before placement and when confirming the empty cursor.
+Before pickup, including dry-run, WinAct rejects a guard or empty reference
+intersecting any full footprint plus a one-pixel halo. If it reports
+`alternative_empty_references`, recheck the chosen cell in a fresh frame and
+during source inspection: the geometric check does not prove tooltip clearance.
+Tolerant item reads may report `item_tooltip_covers_empty_reference` for a
+dark overlay across nearly the entire reference and its surroundings. WinAct
+locks that hovered view during Ctrl+C and requires the exact clean reference
+after parking, not the tooltip pixels. Before pickup the same hover must
+recur exactly; after pickup every reference must clear before WinAct accepts
+motion evidence or sends the placement click. Explicit guards stay strict.
+For a recognized non-weapon equipment slot, item reading can also recognize
+one framed tooltip header covering both weapon-set selectors. The two
+selectors must restore exactly on parking; a real set change or a change at
+the repeated pickup hover still refuses the operation.
+`motion_check` identifies a failed predicate
+and, for background failures, the changed rectangle in frame coordinates
+and the number of changed pixels. On a failed motion proof, `refusals`
+counts the rejected probe pairs by predicate.
+The placement point is still the verified slot centre, not the measured sprite.
+Only after the landed sprite and the parked background are verified, tolerant
+confirmation can try two inset points for Ctrl+C if the default hover redraws
+the art (for example, around a rune). This never clicks, requires exact
+restoration between hovers, and does not retry after a failed clipboard read.
+`placement_evidence` reports which visual checks preceded a copy refusal;
+`unchanged_departed_backing` is not a new empty-slot classification, and
+clean probe samples alone do not finalize `cursor_state`.
+An unknown layout, missing selector, or shifted grid origin
+fails before pickup. Guard failures identify the differing region and pixel
+counts without sending an image.
+For an equipment destination, use `timeout_ms` of at least 750. WinAct checks
+the absence of a destination copy between two successful, matching copies of
+the known source. A delayed copy from the destination, a clipboard error,
+or any loss of visual or target evidence stops before pickup. Absence of
+Ctrl+C text alone never certifies an empty slot.
+
+Tolerant equipment moves with `recovery_identity` also report `return_reserve`
+before pickup, including in dry-run. An available reserve is a pair of known-empty
+backpack footprints separated from the original probe, source, destination and
+guard regions with clearance for grid feedback. This is a forecast, not evidence
+of a held item. No reserve is required for the normal transfer.
+For an explicit `recovery_action:"return_source"` with a stored reserve, WinAct
+uses those server-selected regions, not a new layout or the original empty
+reference. It rechecks the shared guards and character, requires uninterrupted
+input evidence from the source copy and pickup, and proves fresh motion and
+source vacancy before any return. A failed witness or possible delivery cannot
+authorize a second click. The result still needs an empty cursor and the complete
+original item copy at the source. An old operation without a reserve cannot gain one.
+
+If a refusal yields `continuation_id`, use the same untouched rectangles and
+lease in `mode:"recover"`; omit `equipment_motion`, `equipment_endpoint`,
+`empty_positions` and `cursor_probe`. Recovery obtains fresh proof from the
+stored positions and never picks up again. No recovery click is offered once
+placement may already have been delivered; inspect the screen and receipt.
+If a saved landmark fails before recovery starts, restore the original view
+and reuse the same continuation while it is still valid. The refusal does
+not renew the original deadline. A successfully consumed continuation cannot
+be used again.
+
+For the ordinary `mode:"recover"` path, if a PoE pickup stops with
+`continuation_id`, **do not observe again first**. The separate
+`mode:"recover_pending"` path above always requires a new `observe`.
 Call `cursor_state` with that ID as `frame_id` and the same active lease token.
 This takes a fresh capture without moving or clicking. Unknown evidence is
 null, not false. Dimensions require a measurable original grid. On an
@@ -567,11 +1323,115 @@ For `holding_item: null`, read `uncertainty_reason`. For example,
 in either view; `probe_changed_since_observation` means it matched in the
 initial observation but not now. Neither identifies a highlight or proves an
 item is held. `empty_reference_changed` means the reference itself is no
-longer stable. Do not move an item while the cursor state is unknown.
+longer stable. A manual pickup does not create a continuation. If an item may
+be held, inspect the cursor and both slots without sending input, then have the
+operator resolve the item manually. Do not repeat the pickup, calibrate a held
+cursor as empty, or use a visible sprite as permission to send placement.
 If the item is held and the intended destination is still safe, pass the
 continuation as `frame_id` with `mode="recover"`, unchanged rectangles and the same token
-within 30 seconds. This only attempts placement after rechecking the sprite
-and original controls. A new observation invalidates the continuation.
+within 30 seconds. Omit `equipment_endpoint` and `empty_positions`; recovery
+uses the stored background proof. Supplying either is rejected before the
+continuation is spent. A valid recovery only attempts placement after
+rechecking the sprite and original controls. Do not obtain a new observation
+before using the continuation.
+
+**Gem after an unverified drag.** Leave the Skills and inventory panels
+open. With a window-bound lease, take two same-size fresh `observe` frames
+with the pointer over two different, visually known-empty backpack cells.
+Keep both frame IDs; use a separate observation if a pointer-only check
+needs a fresh frame. Call `cursor_state` with the later `frame_id`, original
+1×1 `source`, and `gem_motion` containing `first_frame_id`, both `probes`,
+the recognized native-size `empty_row`, the exact original `source_copy`
+and `expected_fingerprint`. For archive-only diagnostics supply
+`source_art_rgb` (base64 of the original cell's central 48×48 RGB pixels).
+`icon_centers` are optional frame-local
+search hints, not substitutes for measured pointer motion. The original
+copy and art can come from an archive after restart; their provenance is
+caller-supplied, not authenticated by the server. Both observation IDs must
+be newly captured under the current lease. For a same-lease source inspected
+before pickup, also supply the original `source_observation_id` and
+`source_inspection_id` from strict `inspect_item` at the exact centre of the
+70–71 px native source cell. Omit `source_art_rgb`:
+WinAct takes the central 48×48 pixels itself from the specified strict
+single-item sample (up to four recent samples). A 70- or 71-pixel rounding
+difference is allowed for the sample only when it leaves that exact centre
+and the same 48×48 artwork unchanged. Source and probe emptiness are checked
+separately on their complete native cells, not on the art crop. The sample
+is separate from the input frame and applies only within the original
+lease, target, capture region and foreground context.
+It can survive frame expiry and scan turnover; it cannot authorize input or
+extend the lifetime of any observation. If a caller also supplies artwork, it
+must exactly match those pixels.
+An ownerless inspection
+needs the server's `tooltip_confirmed` or `repeat_copy_confirmed` result;
+a single ownerless copy is not enough. Only bound evidence can return
+`source_identity_verified: true`. The archived copy fingerprint alone is
+reported as `archived_copy_fingerprint`, not as the held sprite's identity.
+With `gem_motion.settle=true`, WinAct may resample at the same second
+pointer position up to three times to confirm a delayed icon. This sends
+no input and still requires the exact empty source and vacated probe.
+WinAct verifies the empty row from its panel anchors, header and socket
+contents, allowing local glow and a small vertical alignment error.
+Before pickup, call `cursor_state` with `gem_empty_row` instead of
+`gem_motion` and `source`. Supply the 751×170 row rectangle in current
+frame coordinates and a fresh targeted observation. WinAct checks the row
+again live; it returns `target_empty: true` or `null`, and never authorizes
+input. Scroll or move the panel first only if permitted, then observe again.
+
+For one support socket in a populated row, use `cursor_state` with
+`gem_support_socket: {row, socket, skill}` instead. Give the full native
+751×170 row, the one-based support socket number (not counting the main
+skill), and the exact displayed name of the installed skill. WinAct checks
+an unchanged row, the skill name and positive unlocked-empty artwork of
+that one socket; occupied siblings are allowed. Native artwork observed in
+positions 1–4 is calibrated; position 5 is unverified. Locked, occupied or unknown
+artwork and unreadable names do not count as empty. Before pickup, repeat
+this read-only check for each visible candidate using its own socket number
+and a fresh observation after any scroll or layout change. Only
+`target_empty: true` is a positive result; keep the socket number and skill
+with the result. For a held cut support
+gem, use `gem_motion.support_socket` in place of `gem_motion.empty_row`.
+The two-pose and source checks still apply. For supports, `holding_item` and
+`target_empty` are separate results. A known compatibility glow can count
+as empty only after proving motion, and only with matching row and skill.
+The opening and rim must match a known empty style; only a calibrated
+antialiased boundary sample admits a one-code-step RGB change. A changed
+neighbour must still match the same positive empty style; an occupied,
+closed or unknown neighbour is not allowed to change.
+When a target cannot be verified, `target_reason` distinguishes an
+unrecognized initial row, an incomplete row, an unverified initial socket
+and a changed row on the fresh capture. OCR failures distinguish an
+unavailable, unconfirmed or mismatched reading from a row change after OCR.
+This does not check gem/skill
+compatibility, place a gem, confirm an earlier placement or authorize a click.
+Do not repeat a gesture whose delivery or result is uncertain.
+A successful
+confirmation of an already completed
+equipment move reports `already_completed: true` and sends no placement click.
+
+A stationary sprite, mismatched cursor offsets, a nonempty source, or an
+unverified background leaves holding unknown. A recognized held gem does
+not prove the destination is empty. For a skill gem, without the requested
+known empty row `holding_item` stays null even if `sprite_following` is true.
+Unrecognized layouts fail closed. Even with
+both proofs, `transfer_authorized` is always false: do not use this
+diagnostic as permission to click, place, or replay pickup.
+
+For already-held 2×1 or 2×2 equipment with no pending transfer,
+`cursor_state` accepts `equipment_cursor_motion` plus `source`. Take two
+fresh `observe` frames under the same window-bound lease with Character
+and Inventory visible, at the centers of two separate native backpack
+footprints of the same size. The original footprint must be an empty
+backpack area or a supported empty equipment slot (Belt or Helm).
+Pass the first ID, the two probe rectangles in order, the native grid
+edges, `identity` (visible character name and label rectangle), and
+`source_art_rgb` (base64 of the complete archived source crop, in RGB
+without image headers). The second probe is the proposed storage footprint;
+its background is checked while uncovered in the first pose and its current
+highlight is reported separately as `placement_preview`. This is not a
+vacancy claim under obscured pixels. Even on success, archived art does not
+verify the exact item and `transfer_authorized` is false. No old recovery
+record is created or revived.
 
 For a **separate read-only cursor check**, an operator can calibrate the same
 position without using a sample from a different cell. Never use this with a

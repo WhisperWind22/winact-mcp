@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack, contextmanager, nullcontext
+from concurrent.futures import Future
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from dataclasses import replace
 import logging
 import signal
 import socket
 import threading
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 import uvicorn
 
@@ -106,6 +108,59 @@ async def _serve_listeners(
                 task.exception()
 
 
+async def _drain_context(context: ToolContext, desktop: DesktopDispatch) -> None:
+    cleanup = asyncio.create_task(desktop.drain())
+    cancelled = False
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            cancelled = True
+    cleanup.result()
+    _close_context(context)
+    if cancelled:
+        raise asyncio.CancelledError
+
+
+async def serve_single(context: ToolContext, config: AppConfig) -> None:
+    """Keep desktop resources on the caller thread for every CLI transport."""
+    if config.transport != "stdio":
+        await _serve_http(context, (config,))
+        return
+
+    desktop = DesktopDispatch(context)
+    stop_network: Future[Callable[[], None]] = Future()
+
+    def run_network() -> None:
+        async def serve() -> None:
+            loop = asyncio.get_running_loop()
+            task = asyncio.current_task()
+            assert task is not None
+            def stop() -> None:
+                loop.call_soon_threadsafe(task.cancel)
+
+            stop_network.set_result(stop)
+            try:
+                app = create_app(config, context=context, desktop=desktop)
+                await app.run_stdio_async()
+            finally:
+                desktop.stop_admission()
+        asyncio.run(serve())
+
+    try:
+        network = asyncio.create_task(asyncio.to_thread(run_network))
+        try:
+            await asyncio.shield(network)
+        except asyncio.CancelledError:
+            with suppress(RuntimeError):
+                stop = await asyncio.wrap_future(stop_network)
+                stop()
+            await asyncio.gather(network, return_exceptions=True)
+            raise
+    finally:
+        await _drain_context(context, desktop)
+
+
 async def serve_dual(
     context: ToolContext,
     *,
@@ -122,16 +177,25 @@ async def serve_dual(
     The production CLI acquires desktop ownership before composing this context.
     Direct callers supplying their own context own that admission decision.
     """
+    await _serve_http(context, tuple(
+        AppConfig(host=host, port=port, transport=transport, enabled_extensions=enabled_extensions, tool_profile=tool_profile)
+        for transport, port in (("streamable-http", http_port), ("sse", sse_port))
+    ))
+
+
+async def _serve_http(context: ToolContext, configs: tuple[AppConfig, ...]) -> None:
     servers: list[uvicorn.Server] = []
     desktop = DesktopDispatch(context)
     try:
-        if not is_loopback_host(host):
+        if any(not is_loopback_host(config.host) for config in configs):
             raise ValueError("remote_http_mode_unsupported_without_auth_tls")
-        if http_port == sse_port and http_port != 0:
+        fixed = [config.port for config in configs if config.port]
+        if len(set(fixed)) != len(fixed):
             raise ValueError("dual_transport_ports_must_differ")
         with ExitStack() as stack:
             listeners = []
-            for transport, port in (("streamable-http", http_port), ("sse", sse_port)):
+            for config in configs:
+                host, port, transport = config.host, config.port, config.transport
                 family = socket.AF_INET6 if ":" in host else socket.AF_INET
                 listener = stack.enter_context(socket.socket(family, socket.SOCK_STREAM))
                 # Windows exclusive binding prevents another process sharing the
@@ -142,13 +206,7 @@ async def serve_dual(
                 listener.listen(128)
                 listener.setblocking(False)
                 app = create_app(
-                    AppConfig(
-                        host=host,
-                        port=listener.getsockname()[1],
-                        transport=transport,
-                        enabled_extensions=enabled_extensions,
-                        tool_profile=tool_profile,
-                    ),
+                    replace(config, port=listener.getsockname()[1]),
                     context=context,
                     desktop=desktop,
                 )
@@ -183,14 +241,4 @@ async def serve_dual(
     finally:
         # A native call cannot be interrupted safely. Network admission is
         # closed, but its desktop thread must return before disposing resources.
-        cleanup = asyncio.create_task(desktop.drain())
-        cancelled = False
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                cancelled = True
-        cleanup.result()
-        _close_context(context)
-        if cancelled:
-            raise asyncio.CancelledError
+        await _drain_context(context, desktop)

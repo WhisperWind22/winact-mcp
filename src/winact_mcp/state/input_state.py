@@ -288,22 +288,7 @@ def _release_snapshot_unblocked(
 ) -> dict[str, Any]:
     released: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
-    for entry in snapshot["keys"]:
-        try:
-            backend = backend_resolver(entry["backend"])
-            released.append(
-                release_key_unblocked(
-                    backend,
-                    registry,
-                    entry["key"],
-                    entry["backend"],
-                    owner=entry.get("owner"),
-                )
-            )
-        except Exception as exc:  # backend failure must not stop later releases
-            errors.append(
-                {"kind": "key", "name": entry["key"], "error": type(exc).__name__}
-            )
+    # End any mouse gesture before lifting its keyboard modifiers.
     for entry in snapshot["buttons"]:
         try:
             backend = backend_resolver(entry["backend"])
@@ -319,6 +304,22 @@ def _release_snapshot_unblocked(
         except Exception as exc:
             errors.append(
                 {"kind": "button", "name": entry["button"], "error": type(exc).__name__}
+            )
+    for entry in snapshot["keys"]:
+        try:
+            backend = backend_resolver(entry["backend"])
+            released.append(
+                release_key_unblocked(
+                    backend,
+                    registry,
+                    entry["key"],
+                    entry["backend"],
+                    owner=entry.get("owner"),
+                )
+            )
+        except Exception as exc:
+            errors.append(
+                {"kind": "key", "name": entry["key"], "error": type(exc).__name__}
             )
     return {
         "status": "ok" if not errors else "partial",

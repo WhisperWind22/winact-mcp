@@ -147,14 +147,14 @@ def test_default_runtime_capabilities_are_exact_and_not_executed(
 
 
 def test_matrix_profiles_reconcile_to_the_frozen_public_registry() -> None:
-    """Optional behavior changes envelopes only; it never registers tools."""
+    """Optional capabilities expose only their declared additions to the base surface."""
 
-    configs = {
-        "default": AppConfig(),
-        "wow": AppConfig(enabled_extensions=frozenset({"wow"})),
-        "ufo": AppConfig(enabled_extensions=frozenset({"ufo"})),
-        "native": AppConfig(enabled_extensions=frozenset({"native"})),
-        "all": AppConfig(enabled_extensions=frozenset({"wow", "ufo", "native"})),
+    extensions = {
+        "default": (frozenset(), set()),
+        "wow": (frozenset({"wow"}), {"play_script", "wow_drag_drop"}),
+        "ufo": (frozenset({"ufo"}), {"ufo_run"}),
+        "native": (frozenset({"native"}), set()),
+        "all": (frozenset({"wow", "ufo", "native"}), {"play_script", "wow_drag_drop", "ufo_run"}),
     }
 
     async def listed(config: AppConfig) -> tuple[str, ...]:
@@ -166,12 +166,10 @@ def test_matrix_profiles_reconcile_to_the_frozen_public_registry() -> None:
             response = await session.list_tools()
         return tuple(tool.name for tool in response.tools)
 
-    for mode, config in configs.items():
-        expected = tuple(
-            spec.name for spec in exposed_specs(enabled_extensions=config.enabled_extensions)
-        )
-        actual = asyncio.run(listed(config))
-        assert actual == expected, mode
-        assert len(actual) <= 54, mode
-
-    assert asyncio.run(listed(configs["native"])) == asyncio.run(listed(configs["default"]))
+    base = asyncio.run(listed(AppConfig()))
+    assert len(base) == 52
+    for mode, (enabled, additions) in extensions.items():
+        actual = base if mode == "default" else asyncio.run(listed(AppConfig(enabled_extensions=enabled)))
+        assert actual == tuple(spec.name for spec in exposed_specs(enabled_extensions=enabled)), mode
+        assert set(actual) == set(base) | additions, mode
+        assert len(actual) == len(base) + len(additions), mode

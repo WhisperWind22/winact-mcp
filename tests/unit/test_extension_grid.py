@@ -1,9 +1,13 @@
+from dataclasses import replace
+import time
+
 import pytest
 
+from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.extensions.grid import Cell, Footprint, Grid, Request, SortItem, plan_inventory
 from winact_mcp.extensions.grid_calibration import calibrate
-from winact_mcp.extensions.grid_vision import scan_grid
-from winact_mcp.state.frames import FrameRefusal, Rectangle
+from winact_mcp.extensions.grid_vision import GridChanges, scan_grid
+from winact_mcp.state.frames import Frame, FrameRefusal, FrameWindow, Rectangle
 
 
 def test_equally_supported_grids_do_not_select_a_tab_by_accident():
@@ -33,6 +37,23 @@ def test_scan_distinguishes_adjacent_rings_and_single_large_item(size):
     assert [(p["x"], p["y"]) for p in result["points"]] == [(4, 4), (12, 4), (24, 8)]
     assert result["unknown_cells"] == [{"column": 1, "row": 3}]
     assert len(result["empty_cells"]) == size * size - 7
+
+    screen = CaptureRegion(-80, 0, box.width, box.height)
+    frame = Frame(FrameWindow(1, 2, "PathOfExile.exe", "PoE", screen, 1), screen, pixels,
+                  (-79, 1), time.monotonic() + 10, foreground_generation=1)
+    changes = GridChanges()
+    changes.compare(frame, box, size, None, result, None)
+    assert [(p["x"], p["y"]) for p in result["changed_points"]] == [(4, 4), (12, 4), (24, 8), (4, 20)]
+
+    updated_pixels = pixels.copy()
+    updated_pixels[10, 26] = 70  # bottom-right tile of the same 2×2 item
+    updated = scan_grid(updated_pixels, box, size, empty, (180, 210, 150))
+    same_layout = replace(frame, pixels=updated_pixels)
+    changes.compare(same_layout, box, size, None, updated, result["snapshot_id"])
+    assert updated["changed_cells"] == [{"column": 4, "row": 2}]
+    assert updated["changed_points"] == [{"id": "c3r1", "x": 24, "y": 8}]
+    with pytest.raises(FrameRefusal, match="grid_snapshot_mismatch"):
+        changes.compare(replace(same_layout, foreground_generation=2), box, size, None, updated, result["snapshot_id"])
 
 
 GRID = Grid(size=12, left=7, top=11, width=125, height=127)

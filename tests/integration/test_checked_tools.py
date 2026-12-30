@@ -53,7 +53,7 @@ class Desktop:
         self.policy = RuntimePolicy(input_enabled=True)
         self.config = {}
 
-    def app(self, extension, *, port=8767):
+    def context(self):
         topology = DisplayTopologyService(enumerate_fn=lambda: {
             "virtual": rect(-40, 0, self.pixels.shape[1], self.pixels.shape[0]),
             "monitors": [{"bounds": (-40, 0, self.pixels.shape[1] - 40, self.pixels.shape[0]),
@@ -64,14 +64,16 @@ class Desktop:
         engine = VerifiedActionEngine(topology=topology, resolver=CoordinateResolver(), target_guard=guard,
                                       registry=registry, lease=self.lease, verify_fn=_action_engine_verify_fn,
                                       clock=lambda: self.now, sleep_fn=self.sleep)
-        context = ToolContext(policy=self.policy, config=self.config, backends={
+        return ToolContext(policy=self.policy, config=self.config, backends={
             "capture": self, "windows": self, "active_window": self.active_window, "hit_test": self.hit_test,
             "input": self, "input_registry": registry, "control_lease": self.lease, "clipboard": self,
             "display_topology": topology, "action_engine": engine, "sleep": self.sleep,
             **getattr(self, "extra_backends", {}),
         })
+
+    def app(self, extension, *, port=8767):
         return create_app(AppConfig(port=port, enabled_extensions=frozenset({extension}),
-                                    tool_profile=self.tool_profile), context=context)
+                                    tool_profile=self.tool_profile), context=self.context())
 
     def active_window(self):
         return self.window
@@ -1086,38 +1088,137 @@ def test_missing_clipboard_owner_returns_visual_evidence_without_replaying_copy(
     run(desktop, scenario, "poe2")
 
 
-def test_hover_sheet_preserves_empty_point_and_right_edge_without_input_keys():
+@pytest.mark.parametrize("left_card", [True, False])
+def test_hover_sheet_preserves_empty_point_and_right_edge_without_input_keys(left_card):
+    from winact_mcp.core.tooltip import contact_sheet
+
     desktop = Desktop()
     desktop.response = "normal"
+    desktop.sequence_number = desktop.read_updated_text = lambda *_a, **_kw: pytest.fail("hover touched clipboard")
 
     def move(x, y, duration):
         desktop.cursor = (x, y)
         desktop.pixels[5:16, 14:26] = 0
-        if x in {-34, -1}:
+        if x == -1 or left_card and x == -34:
             desktop.pixels[5:16, 14:26] = 255
             desktop.pixels[6:15, 15:25] = 100 if x == -34 else 180
 
     desktop.move_to = move
 
     async def scenario(observe, call):
-        points = [{"id": str(x), "x": x, "y": 10} for x in (6, 9, 39)]
+        points = [{"id": label, "x": x, "y": 10}
+                  for label, x in (("left", 6), ("empty", 9), ("right-edge", 39))]
         key = (await observe())["frame_id"]
         result, content = await call("hover_scan", frame_id=key, points=points, delay_ms=0, timeout_ms=100)
         assert result["status"] == "ok", result
         rows = result["data"]["results"]
-        assert [r["image_status"] for r in rows] == ["ok", "unverified", "ok"], rows
-        assert content[0].type == "image" and "image_ref" not in rows[1]
+        assert [r["image_status"] for r in rows] == ["ok" if left_card else "unverified", "unverified", "ok"]
+        assert [r["id"] for r in rows] == ["left", "empty", "right-edge"]
+        sheet, = [block for block in content if block.type == "image"]
+        entries = []
         colors = []
-        for row in (rows[0], rows[2]):
-            crop, blocks = await call("operation_results", frame_id=key, control_lease_token=desktop.token,
-                                      ref=row["image_ref"])
-            with Image.open(io.BytesIO(base64.b64decode(blocks[0].data))) as image:
-                assert image.width < 40 and image.height < 24
-                colors.append(image.getpixel((image.width // 2, image.height // 2)))
-        assert colors == [(100, 100, 100), (180, 180, 180)]
-        assert desktop.seq == 1 and not desktop.events
+        for row in rows:
+            pixels = None
+            if "image_ref" in row:
+                _, blocks = await call("operation_results", frame_id=key, control_lease_token=desktop.token,
+                                       ref=row["image_ref"])
+                with Image.open(io.BytesIO(base64.b64decode(blocks[0].data))) as image:
+                    assert image.width < 40 and image.height < 24
+                    colors.append(image.getpixel((image.width // 2, image.height // 2)))
+                    pixels = np.array(image)
+            entries.append((row["id"], pixels))
+        assert colors == ([(100, 100, 100)] if left_card else []) + [(180, 180, 180)]
+        with Image.open(io.BytesIO(base64.b64decode(sheet.data))) as image:
+            assert np.array_equal(np.asarray(image), contact_sheet(entries, columns=3))
+        assert desktop.cursor == (-1, 10) and not desktop.events
 
     run(desktop, scenario)
+
+
+@pytest.mark.parametrize(("process", "case", "found"), [
+    ("Gw2-64.exe", "above", True),
+    ("Gw2-64.exe", "below", True),
+    ("Gw2-64.exe", "antialiased", True),
+    ("Gw2-64.exe", "replacement", False),
+    ("Gw2-64.exe", "unrelated", False),
+    ("PathOfExile.exe", "above", False),
+])
+def test_hover_scan_recovers_only_a_gw2_dark_card_linked_to_the_hovered_item(process, case, found):
+    desktop = Desktop()
+    height = 440 if case == "below" else 300
+    desktop.window.update(process=process, rect=rect(-40, 0, 400, height))
+    desktop.response = "normal"
+    desktop.sequence_number = desktop.read_updated_text = lambda *_a, **_kw: pytest.fail("hover touched clipboard")
+    before = np.full((height, 400, 3), 42, dtype=np.uint8)
+    texture = np.random.default_rng(4).integers(0, 256, (6, 6, 3), dtype=np.uint8)
+    before[194:266, 57:129] = texture.repeat(12, axis=0).repeat(12, axis=1)
+    shown = before.copy()
+    if case == "replacement":
+        before[194:266, 57:129] = 42
+    top = 274 if case == "below" else 46
+    card = shown[top:top + 144, 92:318]
+    card[:] = 32  # Most of the new panel differs by less than the legacy mask threshold.
+    card[0] = card[-1] = card[:, 0] = card[:, -1] = 8
+    if case == "antialiased":
+        # Neither individual column has a >6 step over most of the side.
+        card[1:-1, -1] = 37
+        card[1:-1:2, -1] = 32
+    card[7:57, 7:58] = 138  # A scaled icon can be one pixel wider than tall.
+    icon = texture[::-1, ::-1] if case == "unrelated" else texture
+    card[8:56, 8:56] = icon.repeat(8, axis=0).repeat(8, axis=1)
+    card[20:31, 65:190:3] = (195, 85, 165)
+    for y in (65, 85, 105, 125):
+        card[y:y + 9, 10:215:3] = 180
+    before[112:190, 28:229] = 25  # Disappearing slot-help popup overlaps the new item card.
+    before[112:190:15, 35:220:2] = 185
+    desktop.pixels = before
+
+    def move(x, y, duration):
+        desktop.cursor = x, y
+        if (x, y) == (53, 230):
+            desktop.pixels = shown
+
+    desktop.move_to = move
+
+    async def scenario(observe, call):
+        frame = (await observe())["frame_id"]
+        points = [dict(id="gap", x=29, y=230), dict(id="item", x=93, y=230)]
+        result, _ = await call("hover_scan", frame_id=frame, points=points, timeout_ms=350, delay_ms=0)
+        assert result["status"] == "ok", result
+        gap, item = result["data"]["results"]
+        assert gap["image_status"] == "unverified"
+        if found:
+            assert item["image_status"] == "ok" and item["bounds"] == rect(92, top, 226, 144)
+            _, blocks = await call("operation_results", frame_id=frame, control_lease_token=desktop.token,
+                                   ref=item["image_ref"])
+            with Image.open(io.BytesIO(base64.b64decode(blocks[0].data))) as image:
+                np.testing.assert_array_equal(np.asarray(image), card)
+        else:
+            assert item["image_status"] == "unverified" and "bounds" not in item
+        assert desktop.events == []
+
+    run(desktop, scenario)
+
+
+@pytest.mark.parametrize("tool", ["hover_scan", "inspect_many"])
+@pytest.mark.parametrize(("points", "error"), [
+    ([], "invalid_scan_points"),
+    ([{"id": "valid", "x": 39, "y": 10}, {"id": "outside", "x": 40, "y": 10}], "outside_frame"),
+])
+def test_scan_rejects_empty_or_outside_points_before_any_input(tool, points, error):
+    desktop = Desktop()
+    desktop.response = "normal"
+    desktop.move_to = lambda *_: pytest.fail("invalid points moved the cursor")
+    desktop.hotkey = lambda *_: pytest.fail("invalid points sent input")
+
+    async def scenario(observe, call):
+        key = (await observe())["frame_id"]
+        result, blocks = await call(tool, frame_id=key, points=points, delay_ms=0, timeout_ms=0)
+        assert result["error"] == error
+        assert result["data"]["input_sent"] is False
+        assert not any(block.type == "image" for block in blocks)
+
+    run(desktop, scenario, "poe2")
 
 
 def test_hover_ocr_retries_only_uncertain_card_and_archives_after_auto_release(tmp_path):

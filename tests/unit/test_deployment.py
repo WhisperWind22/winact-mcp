@@ -13,6 +13,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from winact_mcp import deployment
 from winact_mcp.runtime import RuntimeConfig, RuntimePolicy, build_tool_context
+from winact_mcp.server import DesktopDispatch
 from winact_mcp.tools.context import ToolContext
 
 
@@ -115,6 +116,8 @@ def test_dual_queue_remains_responsive_during_native_capture(monkeypatch):
             try:
                 assert await asyncio.to_thread(entered.wait, 2)
                 async with asyncio.timeout(2):
+                    busy = (await b.call_tool("control_lease_acquire", {})).structuredContent["data"]
+                    assert busy["status"] == "busy" and "enqueue" in busy["guidance"]
                     queued = await b.call_tool("control_lease_acquire", {
                         "enqueue": True, "target_hwnd": 20, "target_pid": 120,
                     })
@@ -122,6 +125,7 @@ def test_dual_queue_remains_responsive_during_native_capture(monkeypatch):
                     ticket = queued.structuredContent["data"]["queue"]["token"]
                     claim = await b.call_tool("control_lease_acquire", {"claim_token": ticket})
                     assert claim.structuredContent["data"]["status"] == "busy"
+                    assert "guidance" not in claim.structuredContent["data"]
                     denied = await b.call_tool("tap", {"key": "x"})
                     assert denied.structuredContent["error"] == "desktop_busy"
                     # The watchdog's HTTP probe reaches the protocol, but its
@@ -192,8 +196,6 @@ def test_dual_queue_remains_responsive_during_native_capture(monkeypatch):
 def test_desktop_dispatch_cancels_and_drains_before_reopening_admission():
     from contextvars import ContextVar
 
-    from winact_mcp.server import DesktopDispatch
-
     owner = ContextVar("test_owner")
     entered, released = Event(), Event()
 
@@ -226,8 +228,6 @@ def test_desktop_dispatch_cancels_and_drains_before_reopening_admission():
 
 
 def test_desktop_dispatch_drops_cancelled_call_before_start():
-    from winact_mcp.server import DesktopDispatch
-
     entered, unblock = Event(), Event()
     calls = []
 
@@ -258,6 +258,296 @@ def test_desktop_dispatch_drops_cancelled_call_before_start():
         await asyncio.to_thread(lambda: asyncio.run(scenario(dispatch)))
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("denial", [None, "policy_denied", "control_lease_required"])
+def test_desktop_dispatch_serializes_live_results_and_rechecks_authorization(denial):
+    from winact_mcp.tools.checked import _Checked
+
+    async def run():
+        policy = Mock()
+        policy.allow_tool.return_value = True
+        context = ToolContext(policy=policy)
+        checked = _Checked(context, compact=True, poe2=True)
+        try:
+            token = checked.lease.acquire(owner="scan", ttl_ms=10_000)["lease"]["token"]
+            scan = checked.scans.begin("frame", token, "inspect_many", 49)
+            scan.texts.update((f"text:{i}", f"item {i}") for i in range(49))
+            pages = [list(scan.texts)[i:i + 20] for i in (0, 20, 40)]
+            entered, release = asyncio.Event(), asyncio.Event()
+            active = False
+            delivered = []
+
+            async def read(**kwargs):
+                nonlocal active
+                assert not active
+                active = True
+                try:
+                    delivered.append(kwargs["refs"][0])
+                    result = checked.operation_results(**kwargs)
+                    if kwargs["refs"] == pages[0]:
+                        entered.set()
+                        await release.wait()
+                    # Expose overlap even on the queued pages.
+                    await asyncio.sleep(0)
+                    return result
+                finally:
+                    active = False
+
+            results = DesktopDispatch(context).wrap("operation_results", read)
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                def page(refs):
+                    return tasks.create_task(results(frame_id=scan.frame_id, refs=refs, control_lease_token=token))
+
+                first = page(pages[0])
+                await entered.wait()
+                pending = [page(refs) for refs in pages[1:]]
+                await asyncio.sleep(0)
+                assert all(not call.done() for call in pending)
+                if denial == "policy_denied":
+                    policy.allow_tool.side_effect = lambda name, _: name != "get_clipboard"
+                elif denial == "control_lease_required":
+                    assert checked.lease.release(token=token)["released"]
+                release.set()
+                for call, refs in zip([first, *pending], pages, strict=True):
+                    result = await call
+                    if call is not first and denial is not None:
+                        assert result.error == denial
+                    else:
+                        assert [row["text_ref"] for row in result.data["results"]] == refs
+            assert sorted(delivered) == sorted(refs[0] for refs in pages)
+        finally:
+            checked.lease.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("interrupt", ["cancel", "timeout"])
+def test_desktop_dispatch_reclaims_bounded_live_results_backlog(monkeypatch, interrupt):
+    monkeypatch.setattr(DesktopDispatch, "_MAX_RESULTS_WAITERS", 1)
+
+    async def run():
+        dispatch = DesktopDispatch()
+        entered, release = asyncio.Event(), asyncio.Event()
+        delivered = []
+
+        async def read(*, frame_id, offset):
+            delivered.append(offset)
+            if offset == 0:
+                entered.set()
+                await release.wait()
+            return offset
+
+        results = dispatch.wrap("operation_results", read)
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(results(frame_id="frame", offset=0))
+            await entered.wait()
+            if interrupt == "timeout":
+                monkeypatch.setattr(dispatch, "_RESULTS_WAIT_SECONDS", 0)
+            pending = tasks.create_task(results(frame_id="frame", offset=20))
+            await asyncio.sleep(0)
+            if interrupt == "cancel":
+                assert not pending.done()
+                assert (await results(frame_id="frame", offset=40)).error == "desktop_busy"
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+            else:
+                assert (await pending).error == "desktop_busy"
+                monkeypatch.delattr(dispatch, "_RESULTS_WAIT_SECONDS")
+            assert not first.done()
+            fresh = tasks.create_task(results(frame_id="frame", offset=60))
+            await asyncio.sleep(0)
+            release.set()
+            assert await fresh == 60
+        assert delivered == [0, 60]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("interrupt, error", [("recovery", "desktop_busy"), ("shutdown", "desktop_stopping")])
+def test_desktop_dispatch_wakes_live_results_waiter_before_blocker_drains(monkeypatch, interrupt, error):
+    monkeypatch.setattr(DesktopDispatch, "_RESULTS_WAIT_SECONDS", 10)
+
+    async def run():
+        dispatch = DesktopDispatch()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def read(*, frame_id):
+            assert frame_id == "first"
+            entered.set()
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                # Model desktop work that must still drain after interruption.
+                await release.wait()
+            return "first"
+
+        results = dispatch.wrap("operation_results", read)
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(results(frame_id="first"))
+            await entered.wait()
+            try:
+                pending = tasks.create_task(results(frame_id="queued"))
+                await asyncio.sleep(0)
+                assert not pending.done()
+                if interrupt == "shutdown":
+                    dispatch.stop_admission()
+                else:
+                    recover = dispatch.wrap("stop_all_input", lambda: "released")
+                    recovery = tasks.create_task(recover())
+                assert (await pending).error == error
+                assert (await results(frame_id="new")).error == error
+                assert not first.done()
+            finally:
+                release.set()
+            if interrupt == "recovery":
+                assert await recovery == "released"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("blocker", ["tap", "operation_status", "archive", "export", "overtaking_control"])
+def test_desktop_dispatch_does_not_wait_on_other_work(monkeypatch, blocker):
+    monkeypatch.setattr(DesktopDispatch, "_RESULTS_WAIT_SECONDS", 10)
+
+    async def run():
+        dispatch = DesktopDispatch()
+        entered, hand_off, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold(**kwargs):
+            entered.set()
+            await release.wait()
+
+        def unexpected(**kwargs):
+            pytest.fail("busy request must not reach its handler")
+
+        results = dispatch.wrap("operation_results", unexpected)
+        control = dispatch.wrap("operation_status", hold)
+
+        async def first_then_control():
+            async def first_page(**kwargs):
+                entered.set()
+                await hand_off.wait()
+
+            await dispatch.wrap("operation_results", first_page)(frame_id="frame")
+            # Claim the now-free slot before the woken results waiter runs.
+            await control()
+
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            if blocker == "overtaking_control":
+                tasks.create_task(first_then_control())
+            elif blocker in {"archive", "export"}:
+                tasks.create_task(dispatch.wrap("operation_results", hold)(
+                    operation_id="archived", export_json=blocker == "export"))
+            else:
+                tasks.create_task(dispatch.wrap(blocker, hold)())
+            await entered.wait()
+            pending = tasks.create_task(results(frame_id="frame"))
+            if blocker == "overtaking_control":
+                await asyncio.sleep(0)
+                assert not pending.done()
+                hand_off.set()
+            assert (await pending).error == "desktop_busy"
+            release.set()
+
+    asyncio.run(run())
+
+
+def test_desktop_dispatch_does_not_queue_archive_or_other_control_behind_live_results(monkeypatch):
+    monkeypatch.setattr(DesktopDispatch, "_RESULTS_WAIT_SECONDS", 10)
+
+    async def run():
+        dispatch = DesktopDispatch()
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def hold(**kwargs):
+            entered.set()
+            await release.wait()
+
+        def unexpected(**kwargs):
+            pytest.fail("busy request must not reach its handler")
+
+        results = dispatch.wrap("operation_results", unexpected)
+        status = dispatch.wrap("operation_status", unexpected)
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            tasks.create_task(dispatch.wrap("operation_results", hold)(frame_id="frame"))
+            await entered.wait()
+            assert (await results(operation_id="archived")).error == "desktop_busy"
+            assert (await results(operation_id="archived", export_json=True)).error == "desktop_busy"
+            assert (await status()).error == "desktop_busy"
+            release.set()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("transport", ["stdio", "streamable-http", "sse"])
+@pytest.mark.parametrize("failure", [None, "create", "run"])
+def test_single_transport_releases_input_after_serving_or_failure(monkeypatch, transport, failure):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from winact_mcp.server import AppConfig
+    from winact_mcp.state.input_state import HeldInputRegistry
+
+    registry = HeldInputRegistry()
+    registry.key_down("shift", "sendinput")
+    desktop_thread = get_ident()
+    closes = []
+    backend = Mock(close=lambda: closes.append(get_ident()))
+    backend.name = "sendinput"
+    context = ToolContext(backends={"input_registry": registry, "input": backend})
+    config = AppConfig(host="::1", port=9123, transport=transport)
+    app = Mock(run_stdio_async=AsyncMock())
+    create = Mock(return_value=app)
+    listener = MagicMock(close=Mock(return_value=None))
+    listener.__enter__.return_value = listener
+    listener.__exit__.side_effect = lambda *_: listener.close()
+    listener.getsockname.return_value = ("::1", config.port, 0, 0)
+    sock = Mock(return_value=listener)
+    asgi_server = SimpleNamespace(serve=AsyncMock(), should_exit=False, started=True)
+    make_server = Mock(return_value=asgi_server)
+    if failure == "create":
+        create.side_effect = RuntimeError("startup failed")
+    elif failure == "run":
+        runner = app.run_stdio_async if transport == "stdio" else asgi_server.serve
+        runner.side_effect = RuntimeError("listener failed")
+    monkeypatch.setattr(deployment, "create_app", create)
+    monkeypatch.setattr(deployment, "_Server", make_server)
+    monkeypatch.setattr(deployment, "socket", SimpleNamespace(
+        socket=sock, AF_INET=socket.AF_INET, AF_INET6=socket.AF_INET6, SOCK_STREAM=socket.SOCK_STREAM,
+    ))
+
+    async def run():
+        async with asyncio.timeout(3):
+            if failure is None:
+                await deployment.serve_single(context, config)
+            else:
+                with pytest.raises(RuntimeError, match="startup failed" if failure == "create" else "listener failed"):
+                    await deployment.serve_single(context, config)
+
+    asyncio.run(run())
+    create.assert_called_once()
+    assert create.call_args.args == (config,)
+    assert create.call_args.kwargs["context"] is context
+    if transport == "stdio":
+        sock.assert_not_called()
+        make_server.assert_not_called()
+        if failure != "create":
+            app.run_stdio_async.assert_awaited_once_with()
+    else:
+        sock.assert_called_once_with(socket.AF_INET6, socket.SOCK_STREAM)
+        listener.bind.assert_called_once_with(("::1", 9123))
+        listener.listen.assert_called_once_with(128)
+        listener.close.assert_called_once_with()
+        app.run_stdio_async.assert_not_awaited()
+        if failure != "create":
+            asgi = app.streamable_http_app if transport == "streamable-http" else app.sse_app
+            asgi.assert_called_once_with()
+            asgi_server.serve.assert_awaited_once_with(sockets=[listener])
+    backend.key_up.assert_called_once_with("shift")
+    assert registry.snapshot()["counts"]["keys"] == 0
+    assert closes == [desktop_thread]
 
 
 def test_bind_failure_closes_first_socket_and_context(monkeypatch):

@@ -21,7 +21,8 @@ _TIMEOUT = 4.0
 _HEADER = struct.Struct("<IHHB")
 _REPLY = struct.Struct("<II")
 _MAX_TEXT = 16384
-_Verdict = Literal["match", "contradiction", "unknown"]
+_PropertyConflict = Literal["property_value", "property_label"]
+_Verdict = Literal["match", "unknown", "title", "base_type", "item_level", "requirements", _PropertyConflict]
 
 # Static Windows PowerShell 5.1 program. Only a request number, dimensions,
 # language selector and Gray8 crop travel over stdin. No item text or files.
@@ -221,7 +222,8 @@ def _tokens(line: str) -> tuple[str, ...]:
                  for t in _TOKEN.findall(line.casefold().translate(_PUNCTUATION)))
 
 
-def _requirements(tokens: tuple[str, ...], expected: dict[str, int], remaining: dict[str, int]) -> _Verdict:
+def _requirements(tokens: tuple[str, ...], expected: dict[str, int],
+                  remaining: dict[str, int]) -> Literal["match", "requirements", "unknown"]:
     from winact_mcp.extensions.poe2 import _ATTRIBUTES
 
     parts = [t for t in tokens if t not in {",", "."}]
@@ -235,7 +237,7 @@ def _requirements(tokens: tuple[str, ...], expected: dict[str, int], remaining: 
         if not key or not amount.isdecimal():
             return "unknown"
         if key not in expected or str(expected[key]) != amount:
-            return "contradiction"
+            return "requirements"
         if key not in remaining:
             return "unknown"
         del remaining[key]
@@ -307,14 +309,15 @@ def _different_title(seen: tuple[str, ...], expected: tuple[str, ...],
     return (any(len(t) >= 2 and t.isalpha() for t in seen)
             and all(t.isalpha() or t in {"-", "'"} for t in seen)
             and seen[0] not in _REQUIREMENTS
-            and seen not in {("item", "level"), ("уровень", "предмета")}
+            and seen not in {("item", "level"), ("уровень", "предмета"),
+                             ("required", "level"), ("требуемый", "уровень")}
             and " ".join(seen) not in " ".join(expected)
             and not any(prop[:len(seen)] == seen for prop in properties))
 
 
-def _stat_conflict(line: tuple[str, ...], properties: Counter[tuple[str, ...]]) -> bool:
+def _stat_conflict(line: tuple[str, ...], properties: Counter[tuple[str, ...]]) -> _PropertyConflict | None:
     if line in properties or not any(t.isalpha() for t in line):
-        return False
+        return None
     for expected, missing in properties.items():
         if len(line) != len(expected):
             continue
@@ -323,14 +326,14 @@ def _stat_conflict(line: tuple[str, ...], properties: Counter[tuple[str, ...]]) 
         # Losing a sign, percent glyph, range endpoint, etc. proves nothing.
         if all((a[0].isdecimal() and b[0].isdecimal()) or (a in "+-" and b in "+-")
                for a, b in differences):
-            return True
+            return "property_value"
         # A complete replacement label in an otherwise identical modifier
         # (e.g. "+22 to maximum Mana" for Life), not an unrelated lore line.
         if missing and len(line) > 1 and len(differences) == 1:
             seen, wanted = differences[0]
             if seen.isalpha() and wanted.isalpha() and len(seen) > 1 and seen not in wanted:
-                return True
-    return False
+                return "property_label"
+    return None
 
 
 def _verdict(text: str, item: dict[str, Any]) -> _Verdict:
@@ -353,16 +356,16 @@ def _verdict(text: str, item: dict[str, Any]) -> _Verdict:
     if not title and base and len(lines) >= 2:
         if lines[1] == base:
             if _different_title(lines[0], name, properties):
-                return "contradiction"
+                return "title"
             title = lines[0] == name
             start = 2
         elif lines[0] == name and _different_title(lines[1], base, properties):
-            return "contradiction"
+            return "base_type"
     # A different title with no matching base needs an independent anchor
     # below it. An isolated OCR line might not be an item header at all.
     other_title = not title and _different_title(lines[0], name + base, properties)
     if other_title and re.search(r"(?m)^[^\W\d_][^\d:\r\n]*:[ \t]*[+-]?\d", text):
-        return "contradiction"
+        return "title"
 
     # Sockets are graphical; item level may only appear in advanced tooltips.
     # Neither alone is evidence. Require all visible properties, not a bag of
@@ -377,12 +380,14 @@ def _verdict(text: str, item: dict[str, Any]) -> _Verdict:
     for line in lines[start:]:
         if properties[line]:
             if other_title and any(t[0].isdecimal() for t in line):
-                return "contradiction"
+                return "title"
             properties[line] -= 1
         elif line[:2] in {("item", "level"), ("уровень", "предмета")}:
             if len(line) == 3 and line[2].isdecimal() and item["item_level"] is not None:
-                if other_title or line[2] != str(item["item_level"]):
-                    return "contradiction"
+                if line[2] != str(item["item_level"]):
+                    return "item_level"
+                if other_title:
+                    return "title"
             if item_level is None or line[2:] != (str(item_level),):
                 complete = False
             item_level = None
@@ -397,17 +402,21 @@ def _verdict(text: str, item: dict[str, Any]) -> _Verdict:
                 if heading and len(line) == 1:
                     continue
                 result = _requirements(line[1:] if heading else line, item["requirements"], required)
-                if result == "contradiction" or (other_title and result == "match"):
-                    return "contradiction"
+                if result == "requirements":
+                    return result
                 if result == "match":
+                    if other_title:
+                        return "title"
                     in_requirements = bool(required)
                     continue
                 complete = False
             if numeric:
                 complete = False
             extra.append(line)
-    if any(_stat_conflict(line, properties) for line in extra):
-        return "contradiction"
+    for line in extra:
+        conflict = _stat_conflict(line, properties)
+        if conflict is not None:
+            return conflict
     return "match" if complete and not required and not any(properties.values()) else "unknown"
 
 
@@ -494,7 +503,8 @@ def tooltip_verdict(pixels: Any, item: dict[str, Any]) -> _Verdict:
     """Compare a tooltip crop to a parsed item, without returning OCR text.
 
     Only a complete independent reading can confirm. A recognized conflict
-    vetoes further passes; incomplete or unavailable readings are inconclusive.
+    returns its category, without further passes. Incomplete or unavailable
+    readings are inconclusive.
     """
     try:
         import numpy as np

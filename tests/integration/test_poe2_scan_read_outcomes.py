@@ -156,26 +156,47 @@ def test_scan_compact_and_full_share_outcomes_and_resume_only_transient_reads():
     run(desktop, scenario, "poe2")
 
 
-def test_requested_card_contradiction_vetoes_pid_match_in_both_modes(monkeypatch):
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("owner", ["normal", "ownerless"])
+@pytest.mark.parametrize(("title", "level", "category"), [
+    ("Другое имя", 1, "title"),
+    ("Учебная поддержка", 2, "property_value"),
+])
+def test_support_card_conflict_survives_scan_and_detail_without_exposing_text(
+    monkeypatch, owner, title, level, category, compact,
+):
     desktop = Desktop()
-    desktop.response = "normal"
-    desktop.copy = SKILL
+    desktop.tool_profile = "poe2" if compact else "full"
+    desktop.response = owner
+    desktop.copy = SUPPORT
     card = Rectangle(left=24, top=8, width=4, height=4)
     monkeypatch.setattr(scan, "sample_tooltip", lambda *_args, **_kwargs: (card, card.crop(desktop.pixels)))
-    monkeypatch.setattr(item_evidence, "tooltip_verdict", lambda *_args: "contradiction")
+    reads = []
+
+    def read(_crop, russian):
+        reads.append(russian)
+        return f"{title}\nПоддержка\nУровень: {level}\nТребуется: Уровень 9\nНе для публикации."
+
+    monkeypatch.setattr(item_evidence, "_read_crop", read)
 
     async def scenario(observe, call):
-        for compact in (False, True):
-            key = (await observe())["frame_id"]
-            result, blocks = await call("inspect_many", frame_id=key, capture_tooltips=True, compact=compact,
-                                        points=[dict(id="gem", x=6, y=10)], timeout_ms=0, guard_mode="off")
-            row, = result["data"]["results"]
-            assert row["owner_verified"] and row["fresh"] and not row["usable"]
-            assert row["status"] == "tooltip_mismatch" and "text_ref" not in row
-            assert result["data"]["read_summary"]["reasons"] == {"association": {"tooltip_mismatch": 1}}
-            assert any(block.type == "image" for block in blocks) is not compact
-
-        assert desktop.events == [("ctrl", "c")] * 2
+        key = (await observe())["frame_id"]
+        options = dict(capture_tooltips=True, compact=compact, timeout_ms=0)
+        args = dict(options=options) if compact else options
+        result, blocks = await call("inspect_many", frame_id=key, points=[dict(id="gem", x=6, y=10)],
+                                    guard_mode="off", **args)
+        detail, _ = await call("operation_results", frame_id=key, control_lease_token=desktop.token)
+        for response in (result, detail):
+            row, = response["data"]["results"]
+            assert row["owner_verified"] is (owner == "normal")
+            assert row["fresh"] and not row["usable"] and not row["retryable"]
+            assert row["status"] == "tooltip_mismatch" and row["tooltip_conflict"] == category
+            assert not {"text", "raw_text", "item", "text_ref", "fingerprint"}.intersection(row)
+            assert all(private not in str(response) for private in (title, "Учебная поддержка",
+                                                                    "Не для публикации."))
+        assert result["data"]["read_summary"]["reasons"] == {"association": {"tooltip_mismatch": 1}}
+        assert any(block.type == "image" for block in blocks) is not compact
+        assert reads == [True] and desktop.events == [("ctrl", "c")]
 
     run(desktop, scenario, "poe2")
 

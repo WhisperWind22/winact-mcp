@@ -48,9 +48,9 @@ def test_advanced_rolls_require_the_exact_visible_sum_and_stat_label():
 8(6-10)% повышение редкости""")
     text = "Каменная стена\nШлем\nБроня:\n40\nТребуется: Уровень 10\n+28 к максимуму здоровья\n8% повышение редкости"
     assert evidence._verdict(text, item) == "match"
-    for wrong in (text.replace("+28", "+17"), text.replace("здоровья", "маны"),
-                  text.replace("8%", "9%"), text.replace("40", "41")):
-        assert evidence._verdict(wrong, item) == "contradiction"
+    for wrong in (text.replace("+28", "+17"), text.replace("8%", "9%"), text.replace("40", "41")):
+        assert evidence._verdict(wrong, item) == "property_value"
+    assert evidence._verdict(text.replace("здоровья", "маны"), item) == "property_label"
 
 
 def test_decimal_roll_and_implicit_property_are_not_merged_into_explicit_bonus():
@@ -70,9 +70,9 @@ def test_decimal_roll_and_implicit_property_are_not_merged_into_explicit_bonus()
 19% увеличение длительности
 Регенерация 3.9 здоровья в секунду"""
     assert evidence._verdict(text, item) == "match"
-    assert evidence._verdict(text.replace("3.9", "39"), item) == "contradiction"
+    assert evidence._verdict(text.replace("3.9", "39"), item) == "property_value"
     merged = text.replace("20% увеличение длительности\n19%", "39%")
-    assert evidence._verdict(merged, item) == "contradiction"
+    assert evidence._verdict(merged, item) == "property_value"
 
 
 def test_ranges_quality_and_unique_modifiers_require_every_visible_value():
@@ -84,9 +84,9 @@ No Mana — Unscalable Value
 A line of lore.""")
     text = _VISIBLE.replace("+ 10 %", "+100/0") + "\nAdds 2 to 5 Fire Damage\nNo Mana"
     assert evidence._verdict(text, item) == "match"
-    for wrong in (text.replace("2 to 5", "2 to 4"), text.replace("100/0", "110/0"),
-                  text.replace("No Mana", "No Life")):
-        assert evidence._verdict(wrong, item) == "contradiction"
+    for wrong in (text.replace("2 to 5", "2 to 4"), text.replace("100/0", "110/0")):
+        assert evidence._verdict(wrong, item) == "property_value"
+    assert evidence._verdict(text.replace("No Mana", "No Life"), item) == "property_label"
 
 
 def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
@@ -99,6 +99,8 @@ def test_matches_complete_properties_and_omits_hidden_item_level(monkeypatch):
     "Another Item", "??\n!!!", "Quiet Pace\nLaced Boots\nEvasion Rating: ???",
     "Quiet Pace\nEvasion Rating:\n???\nRequires: Level 32",
     "Requirements:\nLevel: 32\nDex: 45",
+    "Required Level\nEvasion Rating: 105",
+    "Требуемый уровень\nEvasion Rating: 105",
     _VISIBLE.replace("QUIET PACE", "QUIET"),
     _VISIBLE.replace("Laced Boots", "L4ced B00ts"),
     _VISIBLE.replace("Laced Boots\n", ""),
@@ -115,31 +117,32 @@ def test_incomplete_or_unreadable_is_not_a_veto(monkeypatch, text):
     assert not evidence.tooltip_matches(_CROP, item)
 
 
-@pytest.mark.parametrize("text", [
-    _VISIBLE.replace("QUIET PACE", "QUIET PACER"),
-    _VISIBLE.replace("QUIET PACE\nLaced Boots", "Silent Step\nIron Boots"),
-    _VISIBLE.replace("Laced Boots", "Iron Boots"),
-    _VISIBLE.replace("105", "1050"),
-    _VISIBLE.replace("105", "22").replace("+22", "+105"),
-    _VISIBLE.replace("Life", "Mana"),
-    _VISIBLE.replace("−5%", "+5%"),
-    _VISIBLE.replace("45 Dex", "45 Str"),
-    _VISIBLE.replace("Level 32", "Level 23"),
-    _VISIBLE.replace("Requires: Level 32, 45 Dex", "Item Level: 32"),
-    _VISIBLE + "\nItem Level: 64",
-    _VISIBLE + "\nEvasion Rating: 999",
-    "Quiet Pace\nLaced Boots\nEvasion Rating: 999",
-    "Quiet Pace\nLaced Boots\nQuality: ??\nRequirements:\nDex: 99",
+@pytest.mark.parametrize(("text", "category"), [
+    (_VISIBLE.replace("QUIET PACE", "QUIET PACER"), "title"),
+    (_VISIBLE.replace("QUIET PACE\nLaced Boots", "Silent Step\nIron Boots"), "title"),
+    (_VISIBLE.replace("Laced Boots", "Iron Boots"), "base_type"),
+    (_VISIBLE.replace("105", "1050"), "property_value"),
+    (_VISIBLE.replace("105", "22").replace("+22", "+105"), "property_value"),
+    (_VISIBLE.replace("Life", "Mana"), "property_label"),
+    (_VISIBLE.replace("−5%", "+5%"), "property_value"),
+    (_VISIBLE.replace("45 Dex", "45 Str"), "requirements"),
+    (_VISIBLE.replace("Level 32", "Level 23"), "requirements"),
+    (_VISIBLE.replace("Requires: Level 32, 45 Dex", "Item Level: 32"), "item_level"),
+    (_VISIBLE + "\nItem Level: 64", "item_level"),
+    (_VISIBLE + "\nEvasion Rating: 999", "property_value"),
+    ("Quiet Pace\nLaced Boots\nEvasion Rating: 999", "property_value"),
+    ("Quiet Pace\nLaced Boots\nQuality: ??\nRequirements:\nDex: 99", "requirements"),
 ])
-def test_recognized_conflict_vetoes_even_if_another_pass_would_match(monkeypatch, text):
+def test_recognized_conflict_vetoes_even_if_another_pass_would_match(monkeypatch, text, category):
     passes = iter((text, _VISIBLE))
     monkeypatch.setattr(evidence, "_read_crop", lambda *_: next(passes))
-    assert evidence.tooltip_verdict(_CROP, parse_item(_BOOTS)) == "contradiction"
+    assert evidence.tooltip_verdict(_CROP, parse_item(_BOOTS)) == category
+    assert next(passes) == _VISIBLE
 
 
 @pytest.mark.parametrize(("second", "verdict"), [
     (_VISIBLE, "match"),
-    (_VISIBLE.replace("105", "106"), "contradiction"),
+    (_VISIBLE.replace("105", "106"), "property_value"),
     (_VISIBLE.replace("Evasion Rating: 105\n", ""), "unknown"),
 ])
 def test_alternate_pass_must_stand_on_its_own(monkeypatch, second, verdict):
@@ -154,9 +157,9 @@ def test_one_line_title_conflict_requires_an_item_anchor(monkeypatch):
     monkeypatch.setattr(evidence, "_read_crop", lambda *_: text)
     assert evidence.tooltip_verdict(_CROP, item) == "unknown"
     text += "\nRequires: Level 32"
-    assert evidence.tooltip_verdict(_CROP, item) == "contradiction"
+    assert evidence.tooltip_verdict(_CROP, item) == "title"
     text = "Iron Ring\nArmour: 90"
-    assert evidence.tooltip_verdict(_CROP, item) == "contradiction"
+    assert evidence.tooltip_verdict(_CROP, item) == "title"
 
 
 def test_requirement_heading_can_precede_the_actual_values(monkeypatch):
@@ -261,7 +264,7 @@ for n in (1, 2, 3):
     with evidence.ocr_session():
         assert evidence.tooltip_verdict(_CROP, ring) == "match"
         assert evidence.tooltip_verdict(_CROP, other) == "unknown"
-        assert evidence.tooltip_verdict(_CROP, ring) == "contradiction"
+        assert evidence.tooltip_verdict(_CROP, ring) == "requirements"
     assert evidence.tooltip_verdict(_CROP, ring) == "match"
 
 

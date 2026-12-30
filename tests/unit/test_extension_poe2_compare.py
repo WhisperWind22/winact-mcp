@@ -24,7 +24,7 @@ def test_only_current_charges_are_masked_in_stable_identity(item, current, updat
 
 
 @pytest.mark.parametrize(("item", "replacement"), [
-    (FLASK, "7/40"), (FLASK, "31/30"),
+    (FLASK, "7/40"), (FLASK, "31/30"), (FLASK, "07/30"),
     (FLASK + "\nCurrently has 5 Charges", "8/30"),
     (FLASK.replace("Life Flasks", "Boots"), "8/30"),
 ])
@@ -32,6 +32,37 @@ def test_ambiguous_invalid_or_unrelated_counts_are_not_masked(item, replacement)
     data = compare_items(item, item.replace("7/30", replacement)).data
     assert not data["stable_match"] and not data["charge_only_change"]
     assert data["before_stable_sha256"] != data["after_stable_sha256"]
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("Quality: +10%", "Quality: +11%"),
+    ("Rune: Fire", "Rune: Cold"),
+    ("+10 to maximum Life", "+11 to maximum Life"),
+    ("", "Corrupted"),
+    ("Rune: Fire\nQuality: +10%", "Rune: Fire\u2028Quality: +10%"),
+])
+def test_other_copy_changes_are_not_hidden_even_when_flask_charges_change(before, after):
+    old = FLASK + ("\n" + before if before else "")
+    new = FLASK.replace("7/30", "6/30") + "\n" + after
+    result = compare_items(old, new)
+    assert not result.data["stable_match"] and not result.data["charge_only_change"]
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
+def test_flask_with_unicode_divider_boundaries_compares_without_masking_charges(separator):
+    copy = FLASK.replace("\n--------\n", f"{separator}--------{separator}")
+    result = compare_items(copy, copy.replace("7/30", "6/30"))
+    assert result.status == "ok"
+    assert not result.data["stable_match"] and not result.data["charge_only_change"]
+
+
+def test_identical_rings_kept_at_distinct_observed_positions_without_claiming_a_move():
+    ring = "Item Class: Rings\nRarity: Magic\nCopper Ring\n--------\nItem Level: 42"
+    first, second = {"area": "stash", "index": 17}, {"area": "stash", "index": 18}
+    data = compare_items(ring, ring, first, second, [first, second]).data
+    assert data["exact_match"] and data["different_positions"]
+    assert data["instance_identity"] == "ambiguous"
+    assert [p["index"] for p in data["movement_history"]] == [17, 18]
 
 
 def test_leading_blank_lines_keep_name_attribution_and_raw_line_number_without_text():

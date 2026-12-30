@@ -16,15 +16,17 @@ def test_registered_runtime_action_is_readable_through_diagnostics_tail(tmp_path
     context = build_tool_context(RuntimeConfig(platform_name="Linux", diagnostics_dir=str(tmp_path)))
     assert context.backends.get("event_log") is not None
     app = create_app(context=context)
-    asyncio.run(app.call_tool("server_info", {}))
+    asyncio.run(app.call_tool("click", {"x": 1, "y": 2}))
 
-    tail = diagnostics.diagnostics_log_tail(context, tool="server_info")
+    tail = diagnostics.diagnostics_log_tail(context, tool="click")
 
     assert tail.data["count"] == 1
     record = tail.data["records"][0]
-    assert set(record) == {"action_id", "tool", "status", "elapsed_ms", "timestamp_utc"}
-    assert record["tool"] == "server_info"
-    assert record["status"] == "ok"
+    assert record["tool"] == "click"
+    assert record["status"] != "ok"
+    assert record["error_code"]
+    assert record["version"]
+    assert record["timestamp_utc"].endswith("Z")
     assert record["elapsed_ms"] >= 0
     assert len(record["action_id"]) == 32
     assert diagnostics.diagnostics_log_status(context).data["writer"]["code"] == "ACTION_LOG_READY"
@@ -36,7 +38,8 @@ def test_action_wrapper_preserves_schema_and_excludes_arguments_and_result(tmp_p
     from winact_mcp.tools.context import ToolContext
 
     def sync_handler(private_text: str) -> ToolResultEnvelope:
-        return ToolResultEnvelope(status="ok", tool="server_info", text=private_text, data={"token": private_text})
+        return ToolResultEnvelope(status="error", tool="server_info", error="operation_unavailable",
+                                  text=private_text, data={"token": private_text})
 
     async def async_handler(private_text: str) -> ToolResultEnvelope:
         return sync_handler(private_text)
@@ -60,7 +63,33 @@ def test_action_wrapper_preserves_schema_and_excludes_arguments_and_result(tmp_p
     assert "private-token" not in raw
     assert "/private/host/path" not in raw
     assert "private_text" not in raw
-    assert json.loads(raw)["status"] == "ok"
+    assert json.loads(raw)["error_code"] == "operation_unavailable"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_verified_success_does_not_create_or_touch_the_failure_log(tmp_path, asynchronous):
+    from winact_mcp.diagnostics.events import ActionEventLog, LOG_NAME
+
+    result = ToolResultEnvelope(tool="act_checked", status="ok", text="",
+                                data={"input_sent": True, "effect_verified": True})
+
+    async def async_handler():
+        return result
+
+    log = ActionEventLog(tmp_path)
+    handler = log.wrap("act_checked", async_handler if asynchronous else lambda: result)
+    assert (asyncio.run(handler()) if asynchronous else handler()) is result
+    assert not (tmp_path / LOG_NAME).exists()
+    assert log.public_status()["code"] == "ACTION_LOG_NOT_CHECKED"
+
+
+def test_failed_action_keeps_original_result_if_journal_is_unavailable(tmp_path):
+    from winact_mcp.diagnostics.events import ActionEventLog
+
+    log = ActionEventLog(tmp_path / "missing")
+    result = ToolResultEnvelope(tool="cursor_state", status="error", error="gem_motion_second_pose_changed", text="")
+    assert log.wrap("cursor_state", lambda: result)() is result
+    assert log.public_status()["code"] == "ACTION_LOG_UNAVAILABLE"
 
 
 def test_handler_exception_produces_stable_error_record_without_exception_text(tmp_path):
@@ -77,7 +106,7 @@ def test_handler_exception_produces_stable_error_record_without_exception_text(t
     raw = (tmp_path / "winact-mcp.jsonl").read_text()
     assert "private-token" not in raw
     assert "/private/host/path" not in raw
-    assert json.loads(raw)["status"] == "error"
+    assert json.loads(raw)["error_code"] == "handler_exception"
 
 
 def test_unconfigured_logger_does_not_write_to_working_directory(tmp_path, monkeypatch):

@@ -7,12 +7,15 @@ from itertools import count
 import secrets
 from threading import Timer
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.state.control_state import ControlLeaseManager
+
+if TYPE_CHECKING:
+    from winact_mcp.extensions.equipment_motion import MotionProof
 
 FRAME_TTL = 30
 _MAX_FRAMES = 4
@@ -58,12 +61,27 @@ class FrameWindow:
     generation: int
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class PositionedBackground:
+    source: Any = field(repr=False)
+    destination: Any = field(repr=False)
+    probe_pixels: Any = field(repr=False)
+    clearance: Rectangle
+    edges: tuple[Rectangle, ...]
+
+    @property
+    def nbytes(self) -> int:
+        return int(self.source.nbytes + self.destination.nbytes + self.probe_pixels.nbytes)
+
+
 @dataclass(frozen=True, slots=True)
 class Continuation:
     owner: str = field(repr=False)
     operation_id: str
     regions: tuple[Rectangle, ...]
     fingerprint: str | None = None
+    positioned: PositionedBackground | None = field(default=None, repr=False)
+    equipment_motion: MotionProof | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -79,6 +97,9 @@ class Frame:
     foreground_generation: int | None = None
     # Separate order from the lease clock: distinct captures can share a tick.
     observation_order: int = field(default_factory=_OBSERVATION_ORDER.__next__, repr=False)
+    # Explicit observe landmarks precede any automatic or action-local guards.
+    required_guard_count: int = 0
+    vacated_source: Rectangle | None = field(default=None, repr=False)
 
     def screen(self, point: Point) -> Point:
         x, y = point
@@ -146,6 +167,10 @@ class FrameStore:
         # An RGB view can keep an entire RGBA or row-padded capture alive.
         backing = getattr(frame.pixels, "base", None)
         size = getattr(backing, "nbytes", frame.region.width * frame.region.height * 3)
+        if frame.pending and frame.pending.positioned is not None:
+            size += frame.pending.positioned.nbytes
+        if frame.pending and frame.pending.equipment_motion is not None:
+            size += getattr(frame.pending.equipment_motion.parked_source, "nbytes", 0)
         if size > _MAX_FRAME_BYTES:
             raise FrameRefusal("frame_too_large")
 
@@ -200,6 +225,17 @@ class FrameStore:
         if entry is None or entry.image_ref is None:
             raise FrameRefusal("image_reference_unavailable")
         entry.frame.check_age()
+        return entry.frame
+
+    def vacancy(self, key: str, box: Rectangle, generation: str | None) -> Frame:
+        """Read a verified vacancy under its original lease, never as an input frame."""
+        entry = self._frames.get(key)
+        if (generation is None or entry is None or entry.capture_lease_generation != generation
+                or not entry.spent or entry.frame.vacated_source != box):
+            raise FrameRefusal("equipment_vacancy_unavailable")
+        entry.frame.check_age()
+        if reason := self._lease.frame_error(entry.frame.window.hwnd, entry.frame.window.pid, entry.frame.captured_at):
+            raise FrameRefusal(reason)
         return entry.frame
 
     def image_reference(self, key: str) -> Frame:

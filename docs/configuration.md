@@ -21,24 +21,85 @@ an explicit `--port` overrides the selected transport's port; in dual mode,
 
 The default config filename is `config.local.toml` in the current working directory. For private values, prefer `--config /path/outside/repo/config.local.toml` so the file is outside Git.
 
-When `[diagnostics].dir` is configured, registered tool calls write allowlisted
-action metadata to `winact-mcp.jsonl` in that existing directory. The writer
-does not create the directory. Current storage is capped at 1 MiB plus one
-rotation backup, using bounded atomic snapshot rewrites. It records tool name,
-outer status, generated action ID, elapsed time and a UTC timestamp. Optional
-allowlisted fields distinguish operation/action status, fixed error codes,
-delivery and verification stages, cleanup outcomes/counts and target mismatch
-categories. Reported input counts are delivery accounting; some adapters infer
-them from a completed call. They do not establish native acceptance, so the log
-does not infer an `input_accepted` flag. Missing evidence stays absent.
-Typed text, tokens, titles, paths, raw window handles, arguments and arbitrary
-result bodies are not recorded. Managed-log reads, rotation and exports apply
-the same projection; legacy records keep their missing timestamps.
-`diagnostics_metrics` retains `status_counts` and adds operation/action/error/
-cleanup counts, so an outer `ok` cannot hide `not_released` or
-`released_with_errors`. `diagnostics_log_status.writer` reports disabled,
-not checked, ready or unavailable using stable codes. A logging failure does not
-change the tool result.
+## Action failure journal
+
+On Windows the same configured journal records `foreground_transition` only
+when a known Path of Exile 2 process was the previous or current foreground,
+including when the other window cannot be resolved. Records contain the hook's
+receipt time in UTC, its Windows event tick, PID, executable basename and
+visibility (sampled when resolved), not window titles, command lines or pixels.
+A `null` side is unknown. `lost_events` counts a gap in the bounded queue when
+subsequent evidence can establish a transition involving the game. The previous
+window is unknown across a gap. `winact_verified_focus` is present only as a
+non-null value when the hook matched a single callback during a successful
+WinAct activation attempt; other transitions do not identify a cause.
+
+When `[diagnostics].dir` is configured, registered tool handlers on Streamable
+HTTP and SSE record refusals, exceptions and uncertain outcomes. A response
+with `status: ok` can still be logged as a failure, for example when a cursor
+observation is inconclusive or input was sent but its effect was not verified.
+An ultimately successful equipment move or cursor observation that settles
+after extra captures records one success with `visual_settled` and
+`visual_settle_reads`; ordinary successes do not write to disk. The journal is
+not an HTTP access log: it does not capture malformed protocol traffic or
+requests rejected before the registered handler runs.
+
+The existing directory contains `winact-mcp.jsonl` and, after rotation,
+`winact-mcp.jsonl.1` (up to 1 MiB each). The writer does not create the
+directory. Events carry UTC time, version, packaged source SHA-256 when
+available, tool name, outer status, a fixed error code and any allowlisted
+stage, delivery, verification or recovery evidence. Equipment placement
+refusals are grouped by an allowlisted `placement_reason` when known;
+`placement_input_sent` is separate from the original pickup. Delivery accounting is
+not proof of native input acceptance or of a verified effect. A log entry is
+not permission to retry input. No tool arguments, typed or clipboard text,
+credentials, names, paths, images or arbitrary error details are retained.
+
+`diagnostics_log_status.writer` reports disabled, not checked, ready or
+unavailable. “Not checked” includes enabled configurations with no recorded
+outcomes yet. A logging failure does not change the tool result.
+`diagnostics_metrics` counts retained log records, not all calls.
+
+### Compare failures before and after a fix
+
+On an installed Windows desktop, the configuration file is
+`%ProgramData%\WinAct\config\config.local.toml`. The log path is the configured
+`[diagnostics].dir` joined with `winact-mcp.jsonl`; it is not the service's
+`server.log`. In PowerShell, using Python 3.11+ in a checkout with WinAct
+installed, resolve the directory without dumping the configuration:
+
+```powershell
+$cfg = Join-Path $env:ProgramData 'WinAct\config\config.local.toml'
+$journal = python -c "import sys,tomllib; print(tomllib.load(open(sys.argv[1], 'rb'))['diagnostics']['dir'])" $cfg
+Join-Path $journal 'winact-mcp.jsonl'
+```
+
+Run from the checkout root. Use the actual UTC cutover and the **source**
+SHA-256 from each build's `server_info.data.build_identity.source_sha256` (not
+the executable or bundle hash). The example uses non-overlapping equal
+windows and abbreviated source digests:
+
+```powershell
+python scripts/summarize_action_failures.py --directory "$journal" --since 2026-12-28T00:00:00Z --until 2026-12-29T00:00:00Z --build aaaaaaaa --json > before.json
+python scripts/summarize_action_failures.py --directory "$journal" --since 2026-12-29T00:00:00Z --until 2026-12-30T00:00:00Z --build bbbbbbbb --json > after.json
+```
+
+For offline analysis, copy both files into a protected local directory and
+pass that directory instead. Omit `--json` for a terminal summary. `--version`
+filters by exact product version; use `--build` to distinguish builds with the
+same version. Compare the same tool/code/stage/reason signature, its count
+and `partial_delivery`, and check `settled_successes` separately.
+
+The report reads only the current file and one backup, and deduplicates action
+IDs if they appear in both. Check `sources` and `coverage` before comparing:
+older rows may have no timestamp/build, unreadable files and malformed rows
+are reported, and rows without the requested time or build cannot match those
+filters. Counts are not failure rates; total calls are not in this log.
+Records older than the retained files are not recoverable. The reader retries
+if it detects a rotation during collection. If it cannot confirm the file
+pair, it marks `snapshot` as `incomplete` and exits nonzero. Do not compare
+that report as a complete window. For an exact retained snapshot, copy the
+file pair when the journal is idle.
 
 ## Input targets and verification
 

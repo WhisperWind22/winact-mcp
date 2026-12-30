@@ -131,7 +131,7 @@ def test_factory_release_all_keeps_g003_unblocked_release_invariant() -> None:
     )
     assert result["status"] == "ok"
     assert result["attempted"] == 2
-    assert releases == [("first", "a"), ("second", "left")]
+    assert releases == [("second", "left"), ("first", "a")]
     assert registry.snapshot()["counts"] == {"keys": 0, "buttons": 0}
 
 

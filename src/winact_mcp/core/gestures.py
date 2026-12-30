@@ -13,6 +13,7 @@ from winact_mcp.core.action_engine import ActionDeliveryError, ActionPlan, bound
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.frame_target import same_pixels
+from winact_mcp.core.operation_cancel import operation_cancelled
 from winact_mcp.core.scan_guard import _metrics
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
@@ -25,12 +26,18 @@ _KEYS = frozenset({
     "home", "end", "pageup", "pagedown",
 })
 _MODIFIERS = frozenset({"ctrl", "shift", "alt"})
+DEFAULT_MODIFIER_DWELL_MS = 100
+MAX_MODIFIER_DWELL_MS = 500
 
 
 def validate_keypress(key: str, modifiers: Sequence[str]) -> None:
     """Also used before consuming the first action of a sequence."""
     if not key.isascii() or key.lower() not in _KEYS:
         raise FrameRefusal("unsupported_key")
+    _validate_modifiers(modifiers)
+
+
+def _validate_modifiers(modifiers: Sequence[str]) -> None:
     if len(modifiers) > len(_MODIFIERS) or any(m.lower() not in _MODIFIERS for m in modifiers):
         raise FrameRefusal("unsupported_modifier")
     if len({m.lower() for m in modifiers}) != len(modifiers):
@@ -82,6 +89,9 @@ class _Delivery:
 
         op.target.validate(op.frame, regions, self.points, self.cursor, {}, pixel_match=match)
         inputs.lease(op.context).check_expiry()
+        cancelled = operation_cancelled.get()
+        if cancelled is not None and cancelled.is_set():
+            raise FrameRefusal("cancelled")
 
     def wait(self, ms: int) -> None:
         # An early wheel notch, a key-down or a drag can legitimately change
@@ -89,6 +99,20 @@ class _Delivery:
         for elapsed in range(0, ms, 50):
             inputs.sleep(self.op.context, min(ms - elapsed, 50) / 1000)
             self.check()
+
+    def press_key(self, key: str) -> None:
+        self.held.key_down(key, self.name)
+        try:
+            self.backend.key_down(key)
+        except ActionDeliveryError as exc:
+            if not exc.inserted:
+                self.held.key_up(key, self.name)
+            raise
+        self.op.data["input_sent"] = True
+
+    def release_key(self, key: str) -> None:
+        self.backend.key_up(key)
+        self.held.key_up(key, self.name)
 
     def batch(self, keys: tuple[str, ...], send: Callable[[], None], *, wheel: bool = False) -> None:
         """Track a native prefix of downs, optional wheel, then reversed ups."""
@@ -110,7 +134,8 @@ class _Delivery:
 
 def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangle | None,
              mode: GuardMode, send: Callable[[_Delivery], None], *, points: tuple[Point, ...] = (),
-             keys: tuple[str, ...] = (), button: str | None = None) -> None:
+             keys: tuple[str, ...] = (), modifiers: tuple[str, ...] = (), button: str | None = None,
+             modifier_lead_ms: int = 0, modifier_tail_ms: int = 0) -> None:
     frame, context = op.frame, op.context
     screen = tuple(frame.screen(point) for point in points)
     regions: tuple[Rectangle, ...] = ()
@@ -129,16 +154,18 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
         raise FrameRefusal(check.error or "input_refused")
     if inputs.action_engine(context) is None:
         raise FrameRefusal("action_engine_unavailable")
-    for key in keys:
+    for key in modifiers or keys:
         _policy(op, "key_down", key=key)
-    prepared = inputs.validated_backend(context, tool, None, keys=keys, button=button)
+    prepared = inputs.validated_backend(context, tool, None, keys=modifiers or keys, button=button)
     if isinstance(prepared, ToolResultEnvelope):
         raise FrameRefusal(prepared.error or "input_unavailable")
     name, backend = prepared
     if tool == "scroll" and not callable(getattr(backend, "wheel_step", None)):
         raise FrameRefusal("wheel_unavailable")
-    if tool in {"tap", "hotkey", "type_text"} and name == "pyautogui":
+    if name == "pyautogui" and (modifiers or tool in {"tap", "hotkey", "type_text"}):
         raise FrameRefusal("sendinput_required")
+    if modifiers and not all(callable(getattr(backend, method, None)) for method in ("key_down", "key_up")):
+        raise FrameRefusal("keyboard_unavailable")
     if args.get("method") == "unicode" and not getattr(backend, "unicode_available", True):
         raise FrameRefusal("unicode_unavailable")
     coordinates = tuple(CoordinateRequest("virtual_physical_px", *point) for point in screen)
@@ -171,7 +198,21 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
                 op.before_gesture()
                 delivery.check()
             op.data["input_sent"] = None
+            # As with a held modified click, recheck after pressing the chord and
+            # before pressing the mouse; modifiers can change the target's UI.
+            if modifiers:
+                for index, key in enumerate(modifiers):
+                    if index:
+                        delivery.check()
+                    delivery.press_key(key)
+                # Leave the full chord stable across application polling frames.
+                delivery.wait(modifier_lead_ms)
+                delivery.check(regions, mode, guard)
             send(delivery)
+            if modifiers:
+                delivery.wait(modifier_tail_ms)
+                for key in reversed(modifiers):
+                    delivery.release_key(key)
             op.data.update(input_sent=True, last_confirmed_step="input_sent")
             delivery.check()
         except FrameRefusal as exc:
@@ -226,19 +267,11 @@ def keypress(op: CheckedAction, key: str, modifiers: Sequence[str], duration_ms:
         for index, name in enumerate(keys):
             if index:
                 d.check()
-            d.held.key_down(name, d.name)
-            try:
-                d.backend.key_down(name)
-            except ActionDeliveryError as exc:
-                if not exc.inserted:
-                    d.held.key_up(name, d.name)
-                raise
-            op.data["input_sent"] = True
+            d.press_key(name)
         op.data["last_confirmed_step"] = "pressed"
         d.wait(duration_ms)
         for name in reversed(keys):
-            d.backend.key_up(name)
-            d.held.key_up(name, d.name)
+            d.release_key(name)
 
     if modifiers:
         _execute(op, "hotkey", {"keys": list(keys)}, guard, guard_mode, send, keys=keys)
@@ -288,9 +321,15 @@ def type_text(op: CheckedAction, text: str, method: str, clear_first: bool, guar
 
 
 def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: int,
-         guard: Rectangle | None, guard_mode: GuardMode) -> None:
+         guard: Rectangle | None, guard_mode: GuardMode, *, modifiers: Sequence[str] = (),
+         modifier_lead_ms: int = DEFAULT_MODIFIER_DWELL_MS,
+         modifier_tail_ms: int = DEFAULT_MODIFIER_DWELL_MS) -> None:
     if button not in {"left", "right", "middle"} or not 0 <= duration_ms <= 5000:
         raise FrameRefusal("invalid_drag")
+    if not (0 <= modifier_lead_ms <= MAX_MODIFIER_DWELL_MS and 0 <= modifier_tail_ms <= MAX_MODIFIER_DWELL_MS):
+        raise FrameRefusal("invalid_modifier_dwell")
+    _validate_modifiers(modifiers)
+    keys = tuple(key.lower() for key in modifiers)
     origin, dest = op.frame.screen(start), op.frame.screen(end)
 
     def send(d: _Delivery) -> None:
@@ -314,7 +353,9 @@ def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: 
         d.check()
         d.backend.mouse_up(button=button)
         d.held.mouse_up(button, d.name)
+        op.data["last_confirmed_step"] = "input_sent"
 
     _execute(op, "drag", {"button": button, "start_x": origin[0], "start_y": origin[1],
                           "end_x": dest[0], "end_y": dest[1]},
-             guard, guard_mode, send, points=(start, end), button=button)
+             guard, guard_mode, send, points=(start, end), modifiers=keys, button=button,
+             modifier_lead_ms=modifier_lead_ms, modifier_tail_ms=modifier_tail_ms)

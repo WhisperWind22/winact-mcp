@@ -9,10 +9,9 @@ from threading import Lock
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from functools import cached_property
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from winact_mcp.core.action_engine import ActionDeliveryError, ActionTargetMismatchError
-from winact_mcp.extensions.native.sidecar import NativeSidecarFrame
 
 from .base import (
     AvailabilityState,
@@ -25,6 +24,9 @@ from .base import (
 )
 from .capture import CaptureRegion
 from .input import CountAwareInputBackend, normalize_key
+
+if TYPE_CHECKING:
+    from winact_mcp.extensions.native.sidecar import NativeSidecarFrame
 
 KEY_TO_SCANCODE: dict[str, int] = {
     "escape": 0x01,
@@ -250,7 +252,7 @@ class SendInputBackend(CountAwareInputBackend):
         import ctypes
         from ctypes import wintypes
 
-        ulong_ptr = ctypes.POINTER(ctypes.c_ulong)
+        ulong_ptr = ctypes.c_size_t
 
         class MouseInput(ctypes.Structure):
             _fields_ = [
@@ -443,21 +445,24 @@ class SendInputBackend(CountAwareInputBackend):
             flags |= _KEYEVENTF_EXTENDEDKEY
         if key_up:
             flags |= _KEYEVENTF_KEYUP
+        from winact_mcp.backends.foreground_events import INPUT_STAMP
         keyboard = self._keyboard_input_type(
-            0, scancode_for(normalized), flags, 0, None
+            0, scancode_for(normalized), flags, 0, INPUT_STAMP
         )
         return self._input_type(_INPUT_KEYBOARD, self._input_union_type(ki=keyboard))
 
     def _unicode_input(self, code_unit: int, *, key_up: bool) -> Any:
         flags = _KEYEVENTF_UNICODE | (_KEYEVENTF_KEYUP if key_up else 0)
-        keyboard = self._keyboard_input_type(0, int(code_unit), flags, 0, None)
+        from winact_mcp.backends.foreground_events import INPUT_STAMP
+        keyboard = self._keyboard_input_type(0, int(code_unit), flags, 0, INPUT_STAMP)
         return self._input_type(_INPUT_KEYBOARD, self._input_union_type(ki=keyboard))
 
     def _mouse_input(
         self, flags: int, *, dx: int = 0, dy: int = 0, data: int = 0
     ) -> Any:
+        from winact_mcp.backends.foreground_events import INPUT_STAMP
         mouse = self._mouse_input_type(
-            int(dx), int(dy), int(data) & 0xFFFFFFFF, flags, 0, None
+            int(dx), int(dy), int(data) & 0xFFFFFFFF, flags, 0, INPUT_STAMP
         )
         return self._input_type(_INPUT_MOUSE, self._input_union_type(mi=mouse))
 
@@ -476,6 +481,18 @@ class SendInputBackend(CountAwareInputBackend):
     def move_rel(self, dx: int, dy: int, duration: float = 0.0) -> None:
         del duration
         self._send([self._mouse_input(_MOUSEEVENTF_MOVE, dx=dx, dy=dy)], stage="mouse")
+
+    def move_to_witnessed(self, x: int, y: int) -> None:
+        """Deliver a tagged pointer movement; the caller remeasures the actual position."""
+        metrics = self._user32.GetSystemMetrics
+        left, top, width, height = (metrics(index) for index in (76, 77, 78, 79))
+        if not (width > 0 and height > 0 and left <= x < left+width and top <= y < top+height):
+            raise OSError("Virtual desktop coordinates unavailable")
+        # Centre of the normalized bucket, valid also for negative monitor origins.
+        dx = ((x-left)*65536 + 32768)//width
+        dy = ((y-top)*65536 + 32768)//height
+        flags = _MOUSEEVENTF_MOVE | 0x8000 | 0x4000 | 0x2000  # ABSOLUTE | VIRTUALDESK | MOVE_NOCOALESCE
+        self._send([self._mouse_input(flags, dx=dx, dy=dy)], stage="mouse")
 
     def click(
         self,
@@ -630,6 +647,10 @@ class _WindowUnavailable(ActionTargetMismatchError):
             decision={"reasons": [reason], "mismatch": True, "prevented": True, "force_bypassed": False},
             stage="window_identity",
         )
+
+
+class ForegroundRequestRefused(RuntimeError):
+    """The Win32 foreground API returned false; no alternate activation is attempted."""
 
 
 class PyWin32WindowBackend:
@@ -1020,7 +1041,14 @@ class PyWin32WindowBackend:
         elif normalized == "maximize":
             show_window_fn(hwnd, 3)
         elif normalized in {"foreground", "activate"}:
-            self._gui.SetForegroundWindow(hwnd)
+            try:
+                self._gui.SetForegroundWindow(hwnd)
+            except Exception as exc:
+                # SetForegroundWindow does not document a last-error code for
+                # denial. PyWin32 raises error(0, "SetForegroundWindow", ...).
+                if (getattr(exc, "winerror", None), getattr(exc, "funcname", None)) != (0, "SetForegroundWindow"):
+                    raise
+                raise ForegroundRequestRefused("foreground_request_refused") from None
         elif normalized == "close":
             # force is policy consent, not permission to kill or to block on
             # the recipient's message loop (e.g. an unsaved-work dialog).

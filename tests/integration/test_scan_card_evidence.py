@@ -67,7 +67,9 @@ def test_twenty_slots_require_independent_colored_lines_or_a_separate_copy(monke
         assert sum(row["usable"] for row in rows) == 18
         assert sum(row["image_status"] == "ok" for row in rows) == 20
         assert all(not row["owner_verified"] for row in rows)
-        assert "text_ref" not in rows[16] and "text_ref" not in rows[17]
+        for row in rows[16:18]:
+            assert row["tooltip_conflict"] == "property_value" and "text_ref" not in row
+        assert all("tooltip_conflict" not in row for row in rows if row["usable"])
         assert desktop.events == [("ctrl", "c")] * 22
 
     run(desktop, scenario, "poe2")

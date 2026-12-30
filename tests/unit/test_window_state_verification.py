@@ -316,6 +316,29 @@ def test_activation_timeout_keeps_observed_failure_without_reactivation() -> Non
     assert gui.calls == [("foreground", 100)]
 
 
+@pytest.mark.parametrize("winerror,expected", [(0, "foreground_request_refused"), (1400, "action_delivery_failed")])
+def test_activation_reports_native_refusal_without_retry_or_input(winerror: int, expected: str) -> None:
+    class WinError(Exception):
+        funcname = "SetForegroundWindow"
+
+    class RefusingGui(WindowGui):
+        def SetForegroundWindow(self, hwnd: int) -> None:
+            self.calls.append(("foreground", hwnd))
+            failure = WinError()
+            failure.winerror = winerror
+            raise failure
+
+    gui = RefusingGui()
+    gui.states[100]["minimized"] = False
+    context, _ = window_context(gui)
+    result = windows.window_activate(context, 100)
+    assert result.error == expected and result.status == "unavailable"
+    if winerror == 0:
+        assert result.data["target_state"]["foreground"] is False
+        assert result.data["action_status"] == "FOREGROUND_REQUEST_REFUSED"
+    assert gui.foreground == 200 and gui.calls == [("foreground", 100)]
+
+
 def test_activation_recovers_from_temporarily_unavailable_native_state() -> None:
     clock = ObservationClock()
     gui = DeferredWindowGui(clock, unavailable=lambda elapsed: 0.025 <= elapsed < 0.1)

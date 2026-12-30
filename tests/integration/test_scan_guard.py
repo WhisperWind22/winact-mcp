@@ -12,6 +12,61 @@ POINT = {"x": 49, "y": 217}
 CONTROL = rect(186, 34, 14, 4)
 
 
+@pytest.mark.parametrize('case', ['skills_inventory', 'bad_title', 'one_row', 'cropped', 'stash'])
+def test_skills_inventory_replaces_legacy_rim_only_with_positive_chrome(case, monkeypatch):
+    from hashlib import sha256
+
+    from winact_mcp.backends.capture import CaptureRegion
+    from winact_mcp.core.scan_guard import _anchors, guard_diagnostics
+    from winact_mcp.extensions import gem_socket, grid_calibration
+    from winact_mcp.state.frames import Frame, FrameRefusal, FrameWindow, Rectangle
+
+    pixels = np.zeros((1130, 2554, 3), np.uint8)
+    rim = Rectangle(left=120, top=933, width=640, height=10)
+    pixels[933:943, 120:760:2] = 100
+    fixed = []
+    for x, y, w, h, _ in gem_socket._SKILLS_INVENTORY_CHROME:
+        patch = pixels[y-75:y-75+h, x:x+w]
+        patch[:, ::2] = 160
+        fixed.append((x, y, w, h, sha256(patch.tobytes()).hexdigest()))
+    monkeypatch.setattr(gem_socket, '_SKILLS_INVENTORY_CHROME', tuple(fixed))
+    for y in (295, 493):
+        pixels[y+12:y+60, 76:100] = (111, 22, 3)
+        pixels[y+60:y+92, 748:796] = (4, 33, 112)
+    monkeypatch.setattr(gem_socket, '_BUTTONS', {sha256(pixels[307:355, 76:100].tobytes()).hexdigest()})
+    monkeypatch.setattr(gem_socket, '_RIGHT_EDGES', {sha256(pixels[355:387, 748:796].tobytes()).hexdigest()})
+
+    def calibrate(_pixels):
+        if case == 'stash':
+            return Rectangle(left=22, top=93, width=840, height=840), 12
+        raise FrameRefusal("fixture_no_stash")
+
+    monkeypatch.setattr(grid_calibration, 'calibrate', calibrate)
+    if case == 'bad_title':
+        pixels[9, 374] ^= 1
+    elif case == 'one_row':
+        pixels[505, 76] ^= 1
+    if case == 'cropped':
+        pixels = pixels[:, :950]
+    region = CaptureRegion(0, 75, pixels.shape[1], 1130)
+    window = FrameWindow(10, 51, "PathOfExileSteam.exe", "Game", CaptureRegion(0, 0, 2560, 1440), 1)
+    frame = Frame(window, region, pixels, (1870, 892), 0)
+    anchors, _, tabs, _ = _anchors(frame)
+    header = Rectangle(left=68, top=493, width=751, height=61)
+    if case == 'skills_inventory':
+        assert header in anchors and rim not in anchors and not tabs
+        changed = pixels.copy()
+        changed[rim.top:rim.top+rim.height, rim.left:rim.left+rim.width] ^= 31
+        assert not guard_diagnostics(tuple(anchors), pixels, changed)
+        changed[510:515, 213:240] ^= 31
+        refused = guard_diagnostics(tuple(anchors), pixels, changed)
+        assert anchors[refused['guard_index']] == header and refused['suspected_reason'] == 'control_changed'
+    elif case == 'stash':
+        assert header not in anchors and tabs
+    else:
+        assert header not in anchors and rim in anchors and tabs
+
+
 def test_park_waits_for_fading_letters_but_not_moving_scenery():
     from winact_mcp.core.scan_guard import _card_present
 
@@ -274,6 +329,21 @@ def test_scan_off_skips_id_only_pixel_guard(tool, args):
     run(desktop, scenario, "poe2")
 
 
+def test_explicit_frame_landmarks_block_copy_even_when_local_guards_are_off():
+    desktop = Desktop()
+    desktop.response = "normal"
+
+    async def scenario(_, call):
+        frame, _ = await call("observe", hwnd=10, capture_mode="id_only", guard_regions=[rect(0, 0, 4, 4)])
+        desktop.pixels[1, 1] = 202
+        result, _ = await call("inspect_many", frame_id=frame["data"]["frame_id"], guard_mode="off",
+                               points=[{"id": "a", "x": 6, "y": 10}])
+        assert result["error"] == "guard_changed" and not result["data"]["input_sent"]
+        assert not desktop.events and desktop.cursor == (-39, 2)
+
+    run(desktop, scenario, "poe2")
+
+
 @pytest.mark.parametrize("owner", ["normal", "ownerless"])
 def test_explicit_fresh_copy_can_ignore_a_contradictory_requested_image(monkeypatch, owner):
     from winact_mcp.core import item_evidence
@@ -287,7 +357,13 @@ def test_explicit_fresh_copy_can_ignore_a_contradictory_requested_image(monkeypa
         desktop.pixels[5:16, 14:26] = 255
 
     desktop.move_to = show
-    monkeypatch.setattr(item_evidence, "tooltip_verdict", lambda *_: "contradiction")
+    reads = []
+
+    def read(*_):
+        reads.append(True)
+        return "Iron Cap\nArmour: 90"
+
+    monkeypatch.setattr(item_evidence, "_read_crop", read)
 
     async def scenario(observe, call):
         for require in (True, False):
@@ -298,11 +374,12 @@ def test_explicit_fresh_copy_can_ignore_a_contradictory_requested_image(monkeypa
             row, = result["data"]["results"]
             assert row["image_status"] == "ok" and row["usable"] is not require
             if require:
-                assert row["status"] == "tooltip_mismatch" and "text_ref" not in row
+                assert row["status"] == "tooltip_mismatch" and row["tooltip_conflict"] == "title"
+                assert "text_ref" not in row
             else:
-                assert row["text"] == ITEM
+                assert row["text"] == ITEM and "tooltip_conflict" not in row
                 assert row["confirmation"] == ("fresh_copy" if owner == "ownerless" else "pid_matched")
-        assert desktop.events == [("ctrl", "c")] * 2
+        assert reads == [True] and desktop.events == [("ctrl", "c")] * 2
 
     run(desktop, scenario, "poe2")
 

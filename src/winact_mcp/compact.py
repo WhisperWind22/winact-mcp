@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from functools import wraps
 from hashlib import sha256
 import json
@@ -16,6 +17,7 @@ from pydantic import ValidationError
 
 from .schemas import CompactResult, ToolResultEnvelope, full_response
 from .state.control_state import ControlLeaseManager
+from .tool_documentation import COMPACT_TOOL_DESCRIPTIONS
 from .tools.contracts import ToolHandler
 from .tools.session import SessionMetrics
 
@@ -68,6 +70,95 @@ def _digest(value: Any) -> str:
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+_VALIDATION_REASONS = {
+    "missing": "required",
+    "extra_forbidden": "unexpected_field",
+    "literal_error": "invalid_choice",
+    "enum": "invalid_choice",
+    "union_tag_not_found": "missing_discriminator",
+    "union_tag_invalid": "invalid_discriminator",
+    "int_type": "expected_integer",
+    "int_parsing": "expected_integer",
+    "bool_type": "expected_boolean",
+    "bool_parsing": "expected_boolean",
+    "string_type": "expected_string",
+    "dict_type": "expected_object",
+    "model_type": "expected_object",
+    "model_attributes_type": "expected_object",
+    "list_type": "expected_array",
+    "tuple_type": "expected_array",
+    "greater_than": "out_of_range",
+    "greater_than_equal": "out_of_range",
+    "less_than": "out_of_range",
+    "less_than_equal": "out_of_range",
+    "too_short": "too_short",
+    "string_too_short": "too_short",
+    "too_long": "too_long",
+    "string_too_long": "too_long",
+    "string_pattern_mismatch": "invalid_format",
+}
+_DEFS_PREFIX = "#/$defs/"
+
+
+def _validation_details(schema: dict[str, Any], loc: tuple[str | int, ...],
+                        code: str, options: Sequence[str]) -> dict[str, str]:
+    """Walk the registered schema, not the request. Never render a union tag or map key."""
+    defs = schema.get("$defs", {})
+    end = len(loc) - (code == "extra_forbidden")
+    pos = 0
+    field = ""
+    reason = "invalid_value"
+    # Bound both path length and schema/loc traversal, including recursive refs.
+    for _ in range(24):
+        if "$ref" in schema:
+            ref = schema["$ref"]
+            if not ref.startswith(_DEFS_PREFIX) or (target := defs.get(ref.removeprefix(_DEFS_PREFIX))) is None:
+                break
+            schema = target
+            continue
+        if (branches := schema.get("anyOf")) and len(branches) == 2 and branches[1] == {"type": "null"}:
+            schema = branches[0]
+            continue
+        if pos == end:
+            if code in ("union_tag_not_found", "union_tag_invalid"):
+                discriminator = schema.get("discriminator", {}).get("propertyName")
+                if not discriminator or len(field) + len(discriminator) >= 128:
+                    break
+                field = f"{field}.{discriminator}" if field else discriminator
+            reason = _VALIDATION_REASONS.get(code, reason)
+            break
+        # Untagged union errors describe one possible branch, not the
+        # accepted type(s) of the field. Keep only the safe parent path.
+        if branches or ("oneOf" in schema and "discriminator" not in schema):
+            break
+
+        part = loc[pos]
+        pos += 1
+        if isinstance(part, int):
+            items = schema.get("prefixItems", ())
+            child = items[part] if 0 <= part < len(items) else schema.get("items")
+            if part < 0 or not isinstance(child, dict):
+                break
+            suffix = f"[{part}]" if part < 100_000 else "[*]"
+        elif (discriminator := schema.get("discriminator")) is not None:
+            ref = discriminator.get("mapping", {}).get(part, "")
+            if not ref.startswith(_DEFS_PREFIX) or (target := defs.get(ref.removeprefix(_DEFS_PREFIX))) is None:
+                break
+            schema = target
+            continue
+        else:
+            child = schema.get("properties", {}).get(part)
+            if child is None:
+                break
+            suffix = f".{part}" if field else f"options.{part}" if part in options else part
+
+        if len(field) + len(suffix) > 128:
+            break
+        field += suffix
+        schema = child
+    return {"field": field or "$", "reason": reason}
+
+
 def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | None,
                 metrics: SessionMetrics) -> dict[str, Any]:
     if name == "read_regions" and data.get("confirmed"):
@@ -93,8 +184,29 @@ def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | Non
         return projected
     if name == "observe" and minimal:
         return {k: v for k, v in data.items() if k not in {"process", "title", "window_rect", "topology_generation"}}
+    if name == "session_metrics" and minimal and "totals" in data:
+        return {k: v for k, v in data.items() if k != "tools"}
     if name in {"operation_results", "session_metrics"}:
         return data
+    if name == "inspect_many" and token and data.get("results"):
+        rows = data["results"]
+        # A failed point need not expand every successful description. Keep
+        # failed rows and image evidence intact, and live details retrievable.
+        if minimal or (len(rows) > 1 and data.get("effect_verified") and not data.get("retry_indices")):
+            keys = ("id", "index", "usable", "owner_verified", "confirmation", "text_ref", "history_ref")
+            data = {**data, "results": [
+                {key: row[key] for key in keys if key in row}
+                if row.get("usable") and row.get("text_ref") and "text" in row and "image_status" not in row
+                else {key: value for key, value in row.items() if key not in {"item", "x", "y"}}
+                if minimal and row.get("status") == "ok" and row.get("text_ref") and "image_status" not in row
+                else row for row in rows
+            ]}
+            # Minimal clients save each page. The cumulative index remains
+            # on the live operation, not repeated on every subsequent page.
+            if minimal or (data.get("requested") == len(rows) and data.get("confirmed") == len(rows)
+                           and all("text" in row and "image_status" not in row for row in rows)):
+                for key in ("confirmed_indices", "confirmed_refs", "tool"):
+                    data.pop(key, None)
     if data.get("effect_verified") is not True or not token or not data.get("operation_id"):
         return data
     receipt = data.get("action_receipt") or {}
@@ -110,17 +222,6 @@ def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | Non
                     "observation", "last_confirmed_step"):
             if key in short:
                 details[key] = short.pop(key)
-    if name == "inspect_many" and not data.get("unconfirmed") and not data.get("failed"):
-        rows = data.get("results", [])
-        if (len(rows) > 1 and not data.get("retry_indices") and not data.get("next_index")
-                and all(row.get("usable") and row.get("text_ref") and "text" in row
-                        and not row.get("image_ref") for row in rows)):
-            short["results"] = [
-                {key: row[key] for key in ("id", "index", "usable", "owner_verified", "confirmation", "text_ref", "history_ref") if key in row}
-                for row in rows
-            ]
-            for key in ("confirmed_indices", "confirmed_refs", "tool"):
-                short.pop(key, None)
     if minimal and name != "move_verified":
         short.pop("last_confirmed_step", None)
     metrics.remember(data["operation_id"], token, details)
@@ -291,12 +392,20 @@ class LeaseMCP(FastMCP):
             return await super().call_tool(name, arguments)
         except ToolError as exc:
             if isinstance(exc.__cause__, ValidationError):
+                errors = exc.__cause__.errors(include_input=False, include_context=False, include_url=False)
                 if name == "action_sequence":
-                    for error in exc.__cause__.errors(include_input=False, include_context=False, include_url=False):
+                    for error in errors:
                         loc = error["loc"]
                         if (len(loc) in (3, 4) and loc[0] == "actions" and isinstance(loc[1], int)
                                 and loc[-1] == "effect_space"):
                             return self._effect_space_error("validation_failed", loc[1])
+                tool = self._tool_manager.get_tool(name)
+                if tool is not None and errors:
+                    first = errors[0]
+                    code = first["type"]
+                    options = self._catalog.get(name, {}).get("options", ())
+                    data = _validation_details(tool.parameters, first["loc"], code, options)
+                    return self._tool_error(name, "validation_failed", data=data)
                 return self._tool_error(name, "validation_failed")
             if exc.__cause__ is None:
                 return self._tool_error(name, "unknown_tool")
@@ -346,8 +455,11 @@ class CompactMCP(LeaseMCP):
                 defaults = self._defaults.get(tool.name, {})
                 visible = {k: v for k, v in properties.items() if k not in advanced}
                 documented = {**schema, "properties": dict(visible), "additionalProperties": False}
-                details: dict[str, Any] = {"name": tool.name, "description": tool.description,
+                description = COMPACT_TOOL_DESCRIPTIONS.get(tool.name, tool.description)
+                details: dict[str, Any] = {"name": tool.name, "description": description,
                                            "inputSchema": documented, "options": sorted(advanced)}
+                if description != tool.description:
+                    details["full_description"] = tool.description
                 if advanced:
                     fields = {k: {**properties[k], "default": defaults.get(k, properties[k].get("default"))}
                               for k in sorted(advanced)}
@@ -371,8 +483,18 @@ class CompactMCP(LeaseMCP):
                                           "items": {"type": "object"}, "description": "See tool_help(name)."}
                     if "guard" in visible:
                         visible["guard"] = {"type": ["object", "null"]}
+                elif tool.name == "act_checked":
+                    # Keep required rectangles usable in discovery without expanding
+                    # the definitions of unrelated models.
+                    rectangle = schema.get("$defs", {}).get("Rectangle")
+                    if rectangle is not None:
+                        for name in ("guard", "effect"):
+                            field = visible.get(name, {})
+                            if field.get("$ref") == "#/$defs/Rectangle":
+                                visible[name] = rectangle
                 projected = _schema(projection, brief=True)
                 self._visible[tool.name] = tool.model_copy(update={
+                    "description": description,
                     "inputSchema": projected, "outputSchema": _schema(tool.outputSchema),
                 })
             self._index(list(self._visible.values()), self._help)

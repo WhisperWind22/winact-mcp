@@ -1,14 +1,24 @@
 # Signed Windows desktop deployment
 
+Keep the Windows user profile and its WinAct transfer journal across
+updates. Do not update or roll back while a transfer is pending; verify a
+free lease, empty input queue and no pending recovery before switching.
+A journal-capable server preserves the confirmation-only barrier on a
+compatible restart. See [equipment recovery](usage.md#recover-an-equipment-move-after-a-frame-or-lease-expires).
+
 The repository owns the frozen entry point, PyInstaller spec, dual-transport
 launcher, installer, rollback and watchdog. Build tooling needs Python 3.11+,
-the Windows extra, and PyInstaller. Signing uses an existing LocalMachine
+the Windows extra, and PyInstaller. Bundling the optional window capture helper
+also needs the Rust toolchain and Cargo. Signing uses an existing LocalMachine
 code-signing certificate and Windows SDK SignTool; it does not change UAC policy
 or antivirus exclusions.
 
 ## Portable candidate and logging
 
-The signed scheduled deployment below is separate from ordinary portable use.
+For the public **unsigned** preview, follow the
+[download and checksum instructions](../README.md#portable-windows-x64).
+The ZIP runs as a folder; it does not install scheduled tasks or a watchdog.
+The signed scheduled deployment below is a separate procedure.
 The manual [release-candidate workflow](../.github/workflows/release-candidate.yml)
 prepares a wheel, source distribution, unsigned Windows x64 one-folder ZIP and
 checksums. It uploads build artifacts for review; it does not publish a release
@@ -46,6 +56,17 @@ external private TOML configuration:
 The installer requires a `-Windowless` build so scheduled startup cannot take
 focus by creating a console. Keep the default console build for portable stdio
 clients and CLI output.
+
+To enable [multi-window `observe_regions`](usage.md#checked-operations) in the
+signed installation, add `-IncludeNativeCapture` to the **build** command
+above. It builds the bundled helper with `cargo build --locked --release` and
+places `winact-native.exe` next to `WinAct.exe` in `dist/WinAct`. The same
+install command signs and timestamps both executables and stages them together.
+The installed launcher uses only the helper in its own protected, versioned
+bundle when the build opted in. No TOML change or global `native` extension is
+needed. A build without the flag does not bundle the helper; the ordinary
+single-window call is unchanged. For portable use, see the
+[explicit operator path rules](extensions/native.md#multi-window-observe_regions).
 
 Use `-ToolProfile poe2`, `wow`, `desktop` or `diagnostics` for a
 [compact profile](usage.md#compact-profiles), or `observe` for observation
@@ -86,8 +107,19 @@ stdio or HTTP server on the same desktop must stop before this launcher starts.
 
 Verify initialize, tool discovery and `server_info` on both transports. Compare
 the runtime `build_identity` source commit/hash with the install manifest and
-verify the signed EXE/bundle hashes. Exercise screenshot, guarded input and
-supported UAC consent on the actual installed executable.
+verify the signed EXE/bundle hashes. Reconnect clients and refresh `tools/list`.
+Check only tools exposed by the selected profile. For `poe2`, verify that
+`tool_help` describes `inspect_many` on both transports and that `play_script`
+is absent. With permission, follow the [inventory example](usage.md#inspect-items-in-compact-poe-2)
+on one transport from lease acquisition through release. Check that a summary
+can be expanded without new input. Test screenshot, guarded input or UAC consent
+only where available and explicitly authorized.
+
+For a bundle built with `-IncludeNativeCapture`, verify both executable
+signatures and timestamps. Where read-only window capture is authorized,
+verify `observe_regions` with two known visible HWND/PID pairs and confirm that
+an unavailable target returns a reason without contributing pixels or changing
+focus. A transport handshake is not a Windows Graphics Capture test.
 
 The installer leaves the new watchdog disabled until acceptance. Run the
 protected `windows_desktop_watchdog.ps1 -HealthOnly` first; it supports stateless

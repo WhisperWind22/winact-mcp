@@ -130,14 +130,23 @@ _BUILTINS = (
     BuiltinExtension(
         "checked", policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("observe", "Capture foreground window or crop. Up to four single-use IDs per window, 30s by default (max 120s). Use original pixels.", 100005, "capture", read_only=True, image=True),
-            ExtensionTool("act_checked", "Click once with optional modifiers. Check input_sent separately from effect_verified. Never replay on timeout.", 100006, image=True),
+            ExtensionTool("observe", (
+                "Capture the foreground window or a crop in original pixels. Up to four single-use IDs per window; "
+                "30s by default, max 120s. same_as refers to an earlier image; no new image is attached. "
+                "If the requested window loses focus, target_mismatch refuses capture; this tool never activates it."
+            ), 100005, "capture", read_only=True, image=True),
+            ExtensionTool("act_checked", (
+                "Click once with optional modifiers. Use zero-based physical pixels of the original observe image "
+                "for x, y and guard. guard and effect require {left, top, width, height}; effect uses the same "
+                "origin by default (effect_space=window uses the window origin). "
+                "Check input_sent separately from effect_verified. Never replay on timeout."
+            ), 100006, image=True),
             ExtensionTool("scroll_checked", "Move to x,y and send wheel notches. No replay.", 100024, image=True),
             ExtensionTool("keypress_checked", "Press a physical scan-code key with optional modifiers in the foreground window.", 100025, image=True),
             ExtensionTool("type_text_checked", "Type one line in the focused field. Clipboard mode overwrites the clipboard. Never sends Enter.", 100026, image=True),
             ExtensionTool("drag_checked", "Drag once between frame points. Use move_verified for items.", 100027, image=True),
             ExtensionTool("action_sequence", "1–12 steps. Use when, verify_state and skip_if_satisfied. Separate purchases and irreversible confirmations. No combat or replay.", 100028, image=True),
-            ExtensionTool("observe_regions", "Capture up to 16 named foreground window crops at once. Returns a vertical image strip and original screen origins. The capture ID cannot authorize input.", 100009, "capture", read_only=True, image=True),
+            ExtensionTool("observe_regions", "Capture named window crops. Set landmarks to start a 30 s baseline; compare_to resamples the foreground and returns only changed crops, or requests fresh visual evidence. No input ID.", 100009, "capture", read_only=True, image=True),
             ExtensionTool("operation_status", "Look up a finished checked action by its original frame ID under the same active lease. Unknown is never permission to replay.", 100010, "control", read_only=True),
             ExtensionTool("operation_history", "Read recent checked-action receipts for the current lease in this server instance, newest first. No images or item text.", 100011, "control", read_only=True),
             ExtensionTool("hover_scan", "Hover 1–20 points without clicks, keys or clipboard access. guard_mode: strict checks pixels, relaxed warns on target drift, off skips pixel guards. Check image_status. Direct calls only.", 100015, image=True),
@@ -151,7 +160,7 @@ _BUILTINS = (
     BuiltinExtension(
         "inventory", includes=("checked",), policy=_FRAME_POLICY, desktop_install=True,
         tools=(
-            ExtensionTool("move_verified", "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. For an interrupted pickup use cursor_state then recover with continuation_id; never replay pickup.", 100008, image=True),
+            ExtensionTool("move_verified", "One drag or pick/place. Direct poe2 verifies both copies and the held sprite. Use recover with continuation_id, or recover_pending with the original operation ID and a fresh frame for opted-in equipment moves. Never replay pickup.", 100008, image=True),
             ExtensionTool("plan_inventory", "Dry run on one grid. Sort known footprints by class and required level (missing first). Check temporary moves and conservation. No input.", 100012, "analysis", read_only=True, policy=_offline("winact_mcp.extensions.grid")),
             ExtensionTool("grid_scan", "12x12 or 24x24 stash, or manual 12x5 inventory. Supply empty_reference and outline_rgb for occupancy. Pass changed_points to inspect_many.", 100020, "analysis", read_only=True),
             ExtensionTool("inventory_diff", "Compare grid observations. Use summary=true for counts and targeted inspection. Pixels cannot prove item identity or hidden properties.", 100032, "analysis", read_only=True),

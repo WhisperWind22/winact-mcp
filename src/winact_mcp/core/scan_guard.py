@@ -140,6 +140,15 @@ def _anchors(frame: Frame) -> tuple[list[Rectangle], list[Rectangle], tuple[Rect
             if (value >= 140).mean() > 0.45 and (value < 70).mean() > 0.05:
                 parking.append(title)
     anchors.extend(parking)
+    if stash is None:
+        from winact_mcp.extensions.gem_socket import skills_inventory_guards
+
+        # Broad legacy features also match parts of the scrolling G panel.
+        # Only replace them after positive native G+I evidence; the proved
+        # header and row become ordinary strict controls throughout delivery.
+        if skills := skills_inventory_guards(frame):
+            anchors.extend(box for box in skills if box not in anchors)
+            return anchors, parking, (), grid
 
     # The coloured strip includes the selected tab. The bevels immediately
     # outside the grid stay put across 12x12 and 24x24 item highlights.
@@ -457,10 +466,14 @@ def clear_initial_card(op: CheckedAction, explicit: tuple[Rectangle, ...],
 
 class ScanGuard:
     def __init__(self, op: CheckedAction, primary: Rectangle, extra: list[Rectangle] | None = None, *,
-                 guard_mode: GuardMode = "strict", require_tooltip_match: bool = True) -> None:
+                 guard_mode: GuardMode = "strict", require_tooltip_match: bool = True,
+                 locked_hover: tuple[Rectangle, ...] = (),
+                 locked_item: Callable[[Any], None] | None = None) -> None:
         self.op = op
         self.guard_mode = guard_mode
         self.require_tooltip_match = require_tooltip_match
+        self._locked_hover = locked_hover
+        self._locked_item = locked_item
         self.explicit = explicit = (primary, *(extra or ()))
         if len(explicit) > 8 or any(a.overlaps(b) for a, b in combinations(explicit, 2)):
             raise FrameRefusal("invalid_guards")
@@ -470,7 +483,9 @@ class ScanGuard:
         self._parking: tuple[Rectangle, ...]
         self._tabs: tuple[Rectangle, ...]
         self.grid: Rectangle | None
-        if guard_mode == "off":
+        if locked_hover:
+            self.controls, self._parking, self._tabs, self.grid = locked_hover, (), (), None
+        elif guard_mode == "off":
             self.controls, self._parking, self._tabs, self.grid = (), (), (), None
         else:
             anchors, parking, self._tabs, self.grid = _anchors(op.frame)
@@ -513,6 +528,9 @@ class ScanGuard:
     def stable(self, before: Any, after: Any, reason: str = "item_patch_changed") -> bool:
         """Corroboration may warn about visual drift, never override the chosen mode."""
         if self.guard_mode == "off":
+            return True
+        if reason == "item_patch_changed" and self._locked_item is not None:
+            # Both samples were independently checked against the same clean art.
             return True
         if reason == "tooltip_changed":
             matched = _same_guarded_card(before, after)
@@ -581,10 +599,15 @@ class ScanGuard:
     def begin(self, point: Point) -> Any:
         frame = self.op.frame
         self.op.target.check(frame, frame.screen(point))
+        if self._locked_hover and frame.screen(point) != frame.cursor:
+            raise FrameRefusal("cursor_moved")
         self._point = point
         return frame.pixels
 
     def copy(self, point: Point, before_copy: Callable[[], None], *, repeat: bool) -> None:
+        if self._locked_hover:
+            self.op.execute(point, self._locked_hover, before_copy=before_copy)
+            return
         if self.guard_mode == "off":
             self.op.execute(point, (), before_copy=before_copy)
             return
@@ -650,6 +673,14 @@ class ScanGuard:
 
     def sample(self, point: Point, *, tooltip: bool = False) -> Any:
         cursor = self.op.frame.screen(point)
+        if self._locked_hover:
+            pixels = _capture_at(self.op, cursor)
+            for box in self._locked_hover:
+                if not same_pixels(box.crop(pixels), box.crop(self.op.frame.pixels)):
+                    self._refuse(box, pixels, "locked_hover_changed")
+            if self._locked_item is not None:
+                self._locked_item(pixels)
+            return pixels
         if self.guard_mode == "off":
             if tooltip:
                 return self._capture(cursor)
@@ -769,6 +800,10 @@ class ScanGuard:
         self._reset()
 
     def finish(self, point: Point, image: tuple[Rectangle, Any] | None = None) -> None:
+        if self._locked_hover:
+            # The caller must park and verify the original unhovered scene.
+            self.sample(point)
+            return
         previous = self._previous
         if self.guard_mode != "strict":
             # No parking, masking or waiting for pixels to be restored. An early

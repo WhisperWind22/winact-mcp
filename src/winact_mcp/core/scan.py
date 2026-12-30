@@ -140,6 +140,7 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard
     deadline = time.monotonic() + op.timeout / 1000
     interval = 0.05 if adaptive else 0.06
     initial = min(delay, 60) if adaptive else delay
+    dark_rim = adaptive and op.frame.window.process.lower() == "gw2-64.exe"
     inputs.sleep(op.context, initial / 1000)
     first = _sample(op, point, guard)
     for _ in range(1 + int(op.timeout / (interval * 1000))):
@@ -148,7 +149,7 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard
             break
         inputs.sleep(op.context, min(remaining, interval))
         second = _sample(op, point, guard)
-        bounds = find_tooltip(baseline, first, second, point)
+        bounds = find_tooltip(baseline, first, second, point, dark_rim=dark_rim)
         if bounds is not None:
             crop = bounds.crop(second)
             if not adaptive or _same_card(bounds.crop(first), crop):
@@ -187,24 +188,18 @@ def _same_card(before: Any, after: Any) -> bool:
 
 
 def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
-                item: dict[str, Any], hovered: Any, image: tuple[Rectangle, Any] | None) -> str:
-    from winact_mcp.core.item_evidence import tooltip_verdict
-
-    verdict = tooltip_verdict(image[1], item) if image else "unknown"
-    if verdict == "contradiction":
-        return "tooltip_mismatch"
-
+                hovered: Any, image: tuple[Rectangle, Any] | None, *, tooltip_match: bool) -> str:
     def stable() -> bool:
         if guard.guard_mode == "off":
             return True
         pixels = guard.sample(point)
         return guard.stable(hovered, op.frame.patch(*point).crop(pixels)) and (
-            verdict != "match" or image is not None and guard.stable(
+            not tooltip_match or image is not None and guard.stable(
                 image[1], image[0].crop(pixels), "tooltip_changed"
             )
         )
 
-    if verdict == "match":
+    if tooltip_match:
         return "tooltip_confirmed" if stable() else "item_position_changed"
     # The repeat revalidates the hovered patch just before its hotkey.
     try:
@@ -224,7 +219,8 @@ def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
 def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ownerless: bool,
                   images: bool, delay: int, ref: str,
                   capture_fallback: bool = True, transfer: bool = False,
-                  on_copy: Callable[[], None] | None = None) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
+                  on_copy: Callable[[], None] | None = None,
+                  expected_fingerprint: str | None = None) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
     from winact_mcp.extensions.poe2 import _MAX_CHARS, ItemFormatError, parse_item
 
     baseline = guard.begin(point)
@@ -269,26 +265,41 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
                     row["raw_text_truncated"] = True
         else:
             row["format_valid"] = True
-            if images or (guard.require_tooltip_match and not update.owner_verified and op.timeout > delay):
+            fingerprint = sha256(update.text.encode()).hexdigest()
+            if images or (expected_fingerprint is None and guard.require_tooltip_match
+                          and not update.owner_verified and op.timeout > delay):
                 image = sample_tooltip(op, point, guard, baseline, delay)
-            if not guard.require_tooltip_match:
+            if expected_fingerprint is not None:
+                # An exact expected description with a verified locked hover
+                # is stronger than an OCR guess about the tooltip title.
+                if fingerprint != expected_fingerprint:
+                    confirmation = "equipment_description_mismatch"
+                elif update.owner_verified:
+                    confirmation = "pid_matched"
+                else:
+                    confirmation = corroborate(op, point, guard, update.text, hovered, None, tooltip_match=False)
+            elif not guard.require_tooltip_match:
                 confirmation = "pid_matched" if update.owner_verified else "fresh_copy"
-            elif update.owner_verified:
-                confirmation = "pid_matched"
-                if image:
-                    from winact_mcp.core.item_evidence import tooltip_verdict
-
-                    if tooltip_verdict(image[1], item) == "contradiction":
-                        confirmation = "tooltip_mismatch"
             else:
-                confirmation = corroborate(op, point, guard, update.text, item, hovered, image)
+                from winact_mcp.core.item_evidence import tooltip_verdict
+
+                verdict = tooltip_verdict(image[1], item) if image else "unknown"
+                if verdict not in {"match", "unknown"}:
+                    confirmation = "tooltip_mismatch"
+                    row["tooltip_conflict"] = verdict
+                elif update.owner_verified:
+                    confirmation = "pid_matched"
+                else:
+                    confirmation = corroborate(op, point, guard, update.text, hovered, image,
+                                               tooltip_match=verdict == "match")
             row["confirmation"] = confirmation
             if confirmation in {"pid_matched", "fresh_copy", "tooltip_confirmed", "repeat_copy_confirmed"}:
                 row.update(status="ok", usable=True, item=item, text=update.text, text_ref=ref,
-                           fingerprint=sha256(update.text.encode()).hexdigest())
+                           fingerprint=fingerprint)
             else:
                 row.update(failure_stage="association", failure_reason=confirmation, retryable=confirmation in _LOCAL_FAILURES)
-                if confirmation in {"copy_mismatch", "tooltip_mismatch", "item_position_changed"}:
+                if confirmation in {"copy_mismatch", "tooltip_mismatch", "item_position_changed",
+                                    "equipment_description_mismatch"}:
                     row["status"] = confirmation
                 else:
                     row.update(status="unconfirmed", item=item)
@@ -298,12 +309,18 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
     return row, image
 
 
-def read_confirmed(op: CheckedAction, point: Point, guard: Rectangle) -> str:
-    """Return only a verified description, never a preview, for a PoE transfer."""
-    tracker = ScanGuard(op, guard)
+def read_confirmed(op: CheckedAction, point: Point, guard: Rectangle, *, footprint: Rectangle | None = None,
+                   locked_hover: tuple[Rectangle, ...] = (), expected_fingerprint: str | None = None,
+                   locked_item: Callable[[Any], None] | None = None) -> str:
+    """Return a verified description; a locked hover must be restored by its caller."""
+    if (expected_fingerprint is not None and not locked_hover
+            or locked_item is not None and expected_fingerprint is None):
+        raise ValueError("Known descriptions require a locked hover")
+    tracker = ScanGuard(op, guard, locked_hover=locked_hover, locked_item=locked_item)
+    tracker.inventory_footprint = footprint
     row, _ = inspect_point(op, point, tracker, images=False, delay=0,
                            allow_ownerless=not op.context.config.get("poe2_require_clipboard_owner", False),
-                           ref="text:item", transfer=True)
+                           ref="text:item", transfer=True, expected_fingerprint=expected_fingerprint)
     if not row["usable"]:
         raise FrameRefusal(row["status"])
     return str(row["text"])

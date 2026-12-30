@@ -34,6 +34,7 @@ from .context import ToolContext
 from .contracts import ToolHandler, bind_tool_handler
 
 _DEFAULT_LEASE_TTL_MS = 30_000
+_DEFAULT_QUEUE_TTL_MS = 30_000
 _MAX_TEXT_CHARS = 200_000
 _MAX_TAP_MS = 60_000
 
@@ -841,6 +842,8 @@ def input_status(context: ToolContext) -> ToolResultEnvelope:
 
 def stop_all_input(context: ToolContext, profile: str | None = None, input_backend: str | None = None, release_common: bool = True) -> ToolResultEnvelope:
     del profile
+    if (focus := context.backends.get("_focus_recovery")) is not None:
+        focus.close()
     registry = inputs.registry(context)
     held_before = registry.snapshot()
     result = inputs.release_all(context, input_backend)
@@ -879,33 +882,91 @@ _RenewToken = Annotated[
 ]
 
 
+def control_lease_busy_guidance() -> str:
+    return (
+        "For window-bound control, call control_lease_acquire directly with enqueue=true, "
+        "target_hwnd and target_pid from window_list or observe, and a bounded queue_ttl_ms. "
+        "Keep the returned ticket private. Use claim_token in a separate call when control is free "
+        "and your request is first; use cancel_token if you no longer need it. Stop at expires_at. "
+        "Use control_lease_status only if you need a fresh view of control and queue depth; "
+        "no status check is needed before enqueueing."
+    )
+
+
 def control_lease_acquire(
     context: ToolContext, owner: str = "agent", ttl_ms: int = _DEFAULT_LEASE_TTL_MS,
     force: bool = False, renew_token: _RenewToken = None,
     enqueue: Annotated[StrictBool, Field(description="Join the FIFO without acquiring or activating a window.")] = False,
     target_hwnd: Annotated[StrictInt | None, Field(gt=0, description="Observed target window handle; required with enqueue.")] = None,
     target_pid: Annotated[StrictInt | None, Field(gt=0, description="Observed target process ID; required with enqueue.")] = None,
-    queue_ttl_ms: Annotated[StrictInt, Field(ge=1, le=300_000, description="Lifetime of this queued request in milliseconds. Polling does not extend it.")] = 30_000,
+    queue_ttl_ms: Annotated[StrictInt, Field(ge=1, le=300_000, description="Lifetime of this queued request in milliseconds. Polling does not extend it.")] = _DEFAULT_QUEUE_TTL_MS,
     claim_token: Annotated[_RenewToken, Field(description="Private queue ticket. Claim only at the head and when control is free.")] = None,
     cancel_token: Annotated[_RenewToken, Field(description="Private queue ticket to cancel. Does not release an acquired lease.")] = None,
+    recovery_token: Annotated[_RenewToken, Field(description=(
+        "Private previous lease token for a pending equipment move. After release/expiry this rotates the token "
+        "without clearing the recovery barrier. Observe again under the new lease."
+    ))] = None,
 ) -> ToolResultEnvelope:
     tool = "control_lease_acquire"
+    claim = claim_token is not None
+    cancel = cancel_token is not None
+    queue_mode = enqueue or claim or cancel
+    invalid = None
+    if recovery_token is not None and (queue_mode or force or renew_token is not None):
+        invalid = ("conflicting_recovery_options", "Use recovery_token alone, optionally with ttl_ms.")
+    elif sum((enqueue, claim, cancel)) > 1:
+        invalid = (
+            "conflicting_queue_modes",
+            "Choose one queue operation per call: enqueue, claim_token, or cancel_token.",
+        )
+    elif queue_mode and (force or renew_token is not None):
+        invalid = (
+            "queue_mode_conflicts_with_force_or_renewal",
+            "Omit force and renew_token from queue calls. To renew an acquired lease, send its renew_token "
+            "in a separate call without queue options.",
+        )
+    elif not enqueue and (target_hwnd is not None or target_pid is not None):
+        invalid = (
+            "target_requires_enqueue",
+            "For a window-bound lease, send enqueue=true with target_hwnd and target_pid, then use only "
+            "the returned ticket as claim_token in a separate call. If you already have a ticket, "
+            "claim or cancel it without target fields. For an ordinary unbound lease, omit all queue options.",
+        )
+    elif not enqueue and queue_ttl_ms != _DEFAULT_QUEUE_TTL_MS:
+        invalid = (
+            "queue_ttl_requires_enqueue",
+            "Set queue_ttl_ms only when sending enqueue=true. Omit it for claim, cancel, or ordinary acquire calls.",
+        )
+    elif enqueue and (not target_hwnd or not target_pid):
+        invalid = (
+            "enqueue_requires_target",
+            "Send both target_hwnd and target_pid for the same observed window when enqueue=true.",
+        )
+    elif enqueue and target_hwnd == 0xFFFF:
+        invalid = (
+            "enqueue_target_is_broadcast",
+            "Use a specific window handle and its process ID from window_list or observe, not a broadcast handle.",
+        )
+    if invalid is not None:
+        invalid_reason, guidance = invalid
+        error = "invalid_queue_options"
+        return input_result(tool, {"status": "error", "error": error, "reason": invalid_reason,
+                                   "guidance": guidance}, status="error", error=error)
+
     manager = inputs.lease(context)
-    queue_mode = enqueue or claim_token is not None or cancel_token is not None
-    has_target = target_hwnd is not None or target_pid is not None
-    if ((queue_mode and (force or renew_token is not None))
-            or sum((enqueue, claim_token is not None, cancel_token is not None)) > 1
-            or (not enqueue and (has_target or queue_ttl_ms != 30_000))
-            or (enqueue and (not target_hwnd or not target_pid or target_hwnd == 0xFFFF))):
-        return input_error(tool, "invalid_queue_options")
-    if queue_mode:
+    if queue_mode or recovery_token is not None:
         def allowed(label: str, ttl: int, target: tuple[int, int], mode: str) -> bool:
             return context.check_policy(tool, {
                 "owner": label, "ttl_ms": ttl, "force": False, mode: True,
                 "target_hwnd": target[0], "target_pid": target[1],
             })
 
-        if enqueue:
+        if recovery_token is not None:
+            result = manager.reacquire_recovery(
+                recovery_token, ttl_ms, lambda label, ttl, target: allowed(label, ttl, target, "recovery"),
+                lambda: not any(inputs.registry(context).snapshot()["counts"].values()),
+            )
+        elif enqueue:
             assert target_hwnd is not None and target_pid is not None
             target = (target_hwnd, target_pid)
             if not allowed(owner, ttl_ms, target, "enqueue"):
@@ -944,8 +1005,12 @@ def control_lease_acquire(
     else:
         status = "busy"
         lease = ControlLeaseManager.public_lease(lease)
-    return input_result(tool, {"status": status, "owner": arguments["owner"], "force": bool(force),
-                               "lease": lease, "reason": result.get("reason")})
+    reason = result.get("reason")
+    payload = {"status": status, "owner": arguments["owner"], "force": bool(force),
+               "lease": lease, "reason": reason}
+    if reason == "busy" and not force and renew_token is None:
+        payload.update(guidance=control_lease_busy_guidance(), queue={"depth": result["queue_depth"]})
+    return input_result(tool, payload)
 
 
 def control_lease_release(
@@ -954,6 +1019,9 @@ def control_lease_release(
         description="After manually resolving an uncertain pickup, acknowledge with its original lease token. "
                     "Sends no input, does not release a lease, and does not verify an empty cursor.",
     )] = False,
+    recovery_operation_id: Annotated[str | None, Field(
+        pattern=r"^[0-9a-f]{32}$", description="Required to acknowledge a restored pending transfer.",
+    )] = None,
 ) -> ToolResultEnvelope:
     tool = "control_lease_release"
     if not context.check_policy(tool, {"owner": owner, "force": force}):
@@ -962,11 +1030,16 @@ def control_lease_release(
     if acknowledge_manual_recovery:
         if force:
             return input_error(tool, "recovery_force_conflict")
-        acknowledged = manager.acknowledge_manual_recovery(token)
+        with manager.operation():
+            if any(inputs.registry(context).snapshot()["counts"].values()):
+                return input_error(tool, "held_input")
+            acknowledged = manager.acknowledge_manual_recovery(token, operation_id=recovery_operation_id)
         return input_result(tool, {
             "status": "manual_recovery_acknowledged" if acknowledged else "not_acknowledged",
             "reason": None if acknowledged else "recovery_not_available",
         })
+    if recovery_operation_id is not None:
+        return input_error(tool, "recovery_acknowledgment_required")
     result = manager.release(token=token, owner=owner, force=force)
     return input_result("control_lease_release", {"status": "released" if result.get("released") else "not_released", "lease": ControlLeaseManager.public_lease(result.get("lease")), "reason": result.get("reason"), "force": bool(force)})
 

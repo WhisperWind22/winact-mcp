@@ -140,8 +140,12 @@ def test_calibration_stays_bound_to_confirmed_exact_position(monkeypatch, varian
         elif result["status"] == "error":
             assert result["error"] == expected and (result.get("data") or {}).get("holding_item") is not False
         else:
-            assert result["data"]["holding_item"] is None
+            assert result["data"]["holding_item"] is None and not result["data"]["transfer_authorized"]
             assert result["data"]["uncertainty_reason"] == expected
+            expected_stage = {"overlay": "observation_to_live", "panel_changed": "panel_guard"}.get(
+                variant, "baseline_to_observation")
+            assert result["data"]["evidence_stage"] == expected_stage
+            assert "new" in result["data"]["next_step"]
         if variant != "lease_changed":
             if variant in {
                 "stale_attempt", "spent_attempt", "invalid_arguments", "prior_lease_verification", "screenshot_denied",

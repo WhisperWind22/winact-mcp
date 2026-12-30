@@ -56,6 +56,8 @@ def test_wire_lease_credentials_only_in_authorized_acquire(profile, tmp_path, ca
                 ("control_lease_release", {"unknown": MARKER}),
                 ("control_lease_release", {f"extra-{MARKER}": MARKER}),
                 ("control_lease_acquire", {"renew_token": [MARKER], "force": True}),
+                ("control_lease_acquire", {"recovery_token": [MARKER]}),
+                ("control_lease_acquire", {"recovery_token": MARKER, "enqueue": True}),
                 ("act_checked", {"control_lease_token": [MARKER]}),
                 ("operation_history", {"control_lease_token": token}),
             ):
