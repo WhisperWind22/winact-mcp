@@ -270,47 +270,85 @@ def locate_sprite(pixels: Any, nominal: Rectangle, original: Any,
                   limit: Rectangle | None = None, *, gem: bool = False) -> Rectangle | None:
     """Measure translation from artwork edges, then verify the complete candidate."""
     w, h = nominal.width, nominal.height
+    if not art_fits((h, w), original.shape[:2]):
+        return None
     expected = resize_art(original, w, h)
     observed = nominal.crop(pixels)
-    fits = art_fits((h, w), original.shape[:2])
     matches = gem_art_matches if gem else follow_match
-    if same_pixels(observed, expected) and fits and matches(expected, expected):
-        return nominal
-    channel = expected[..., 0].astype(np.int16)
-    gradients = channel[1:-1, 2:] - channel[1:-1, :-2]
-    edges = abs(gradients) >= 22
-    if gem:
-        margin = 5  # Native 48px art; gradient coordinates already omit one border pixel.
-        edges[:margin] = edges[-margin:] = False
-        edges[:, :margin] = edges[:, -margin:] = False
-    y, x = np.nonzero(edges)
-    if x.size < 24:
-        return nominal if fits and matches(observed, expected) else None
-    step = max(1, (x.size + 319) // 320)
-    x, y = x[::step] + 1, y[::step] + 1
-    reference = channel[y, x + 1] - channel[y, x - 1]
     height, width = pixels.shape[:2]
-    radius = min(12, w // 6, h // 6)
     left, top = (limit.left, limit.top) if limit else (0, 0)
-    right, bottom = (limit.left + limit.width, limit.top + limit.height) if limit else (width, height)
+    right = min(width, limit.left + limit.width) if limit else width
+    bottom = min(height, limit.top + limit.height) if limit else height
+    nominal_allowed = left <= nominal.left <= right-w and top <= nominal.top <= bottom-h
+    if nominal_allowed and same_pixels(observed, expected) and matches(expected, expected):
+        return nominal
+    radius = min(12, w // 6, h // 6)
     xs = np.arange(max(left, nominal.left-radius), min(right-w, nominal.left+radius) + 1)
     ys = np.arange(max(top, nominal.top-radius), min(bottom-h, nominal.top+radius) + 1)
     xx, yy = np.meshgrid(xs, ys)
     gx, gy = xx.ravel(), yy.ravel()
     if not gx.size:
         return None
-    delta = np.subtract(pixels[gy[:, None] + y, gx[:, None] + x + 1, 0],
-                        pixels[gy[:, None] + y, gx[:, None] + x - 1, 0], dtype=np.float32)
-    # A uniform colour cast cancels in the edge response.
-    weights = reference.astype(np.float32)
-    scores = (delta @ weights) / np.maximum(np.linalg.norm(delta, axis=1) * np.linalg.norm(weights), 1.)
-    best = int(scores.argmax())
-    alternative = (abs(gx-gx[best]) > 2) | (abs(gy-gy[best]) > 2)
-    if scores[best] < .72 or (alternative.any() and scores[alternative].max() >= scores[best] - .025):
+    # Each channel can nominate positions. Erased edges are not evidence,
+    # but measurable edges that disagree must not be averaged into RGB.
+    edge_threshold, minimum_edges = 22, 24
+    minimum, margin = .72, .025
+    evidence = np.full(gx.size, -np.inf, dtype=np.float32)
+    contradicted = np.zeros(gx.size, dtype=bool)
+    nominal_fallback = nominal_allowed
+    for plane in range(3):
+        channel = expected[..., plane]
+        gradients = np.subtract(channel[1:-1, 2:], channel[1:-1, :-2], dtype=np.int16)
+        edges = abs(gradients) >= edge_threshold
+        if gem:
+            rim = 5  # Native 48px art; gradient coordinates already omit one border pixel.
+            edges[:rim] = edges[-rim:] = False
+            edges[:, :rim] = edges[:, -rim:] = False
+        y, x = np.nonzero(edges)
+        if x.size < minimum_edges:
+            continue
+        if plane == 0:
+            nominal_fallback = False  # Legacy RGB-at-nominal path requires sparse red edges.
+        step = (x.size + 319) // 320
+        weights = gradients[y[::step], x[::step]].astype(np.float32)
+        x, y = x[::step] + 1, y[::step] + 1
+        delta = np.subtract(pixels[gy[:, None] + y, gx[:, None] + x + 1, plane],
+                            pixels[gy[:, None] + y, gx[:, None] + x - 1, plane], dtype=np.float32)
+        norms = np.linalg.norm(delta, axis=1)
+        measurable = norms > 0
+        if not measurable.any():
+            continue
+        # Reference thresholds select where to look, not what to ignore in
+        # the capture. Only zero energy is missing; preserve sign at any gain.
+        scores = (delta @ weights) / np.maximum(norms * np.linalg.norm(weights), 1.)
+        contradicted |= measurable & (scores < minimum)
+        scores[~measurable] = -np.inf
+        peak = scores.max()
+        if peak >= minimum:
+            scores[scores < peak - margin] = -np.inf
+            np.maximum(evidence, scores, out=evidence)
+    if nominal_fallback:
+        index = (nominal.top - ys[0]) * xs.size + nominal.left - xs[0]
+        evidence[index] = max(minimum, evidence[index])
+
+    # Verify each shortlisted pose in RGB. Native-resolution correlation ranks
+    # verified poses; the low-pass matcher deliberately accepts small shifts.
+    eligible = np.flatnonzero(np.isfinite(evidence))
+    verified: list[tuple[float, int]] = []
+    for index in eligible:
+        x0, y0 = gx[index], gy[index]
+        crop = pixels[y0:y0+h, x0:x0+w]
+        if matches(crop, expected):
+            verified.append((_correlation(crop, expected) if eligible.size > 1 else 1., int(index)))
+    if not verified:
         return None
-    candidate = nominal.model_copy(update={"left": int(gx[best]), "top": int(gy[best])})
-    matched = candidate.crop(pixels)
-    return candidate if fits and matches(matched, expected) else None
+    confidence, best = max(verified, key=lambda hit: (hit[0], evidence[hit[1]]))
+    if contradicted[best] or evidence[best] < minimum or any(
+        score >= confidence - margin and max(abs(gx[index]-gx[best]), abs(gy[index]-gy[best])) > 2
+        for score, index in verified
+    ):
+        return None
+    return nominal.model_copy(update={"left": int(gx[best]), "top": int(gy[best])})
 
 
 def inventory_cell_art_score(actual: Any, expected: Any) -> float:

@@ -10,7 +10,7 @@ from tests.integration.test_checked_tools import GUARD, rect, run
 from tests.integration.test_frame_delivery import _pixels
 from winact_mcp.core import frame_images, frame_target
 from winact_mcp.state import frames
-from winact_mcp.tools import checked
+from winact_mcp.tools import checked, checked_images
 
 
 class CounterDesktop(GestureDesktop):
@@ -27,7 +27,7 @@ def test_native_point_effect_and_ttl_use_the_cropped_frame(space, monkeypatch):
     desktop = CounterDesktop()
     clock = SimpleNamespace(now=0.0)
     clock.monotonic = lambda: clock.now
-    for module in (checked, frames, frame_target):
+    for module in (checked, checked_images, frames, frame_target):
         monkeypatch.setattr(module, "time", clock)
 
     async def scenario(observe, call):

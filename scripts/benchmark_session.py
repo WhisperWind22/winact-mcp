@@ -50,9 +50,14 @@ async def benchmark() -> dict[str, Any]:
     try:
         async with create_connected_server_and_client_session(desktop.app('poe2'), raise_exceptions=True) as client:
             handshake = await client.initialize()
-            schemas = {tool.name: tool.inputSchema for tool in (await client.list_tools()).tools}
-            modern = 'session_metrics' in schemas
-            can_reuse = 'reuse_points' in schemas['inspect_many']['properties']
+            names = {tool.name for tool in (await client.list_tools()).tools}
+            modern = 'session_metrics' in names
+            can_reuse = False
+            if 'tool_help' in names:
+                help_reply = await client.call_tool('tool_help', {'name': 'inspect_many'})
+                assert not help_reply.isError and help_reply.structuredContent['status'] == 'ok'
+                fields = help_reply.structuredContent['data']['inputSchema']['properties']
+                can_reuse = 'reuse_points' in fields
 
             def begin(name: str) -> dict[str, int]:
                 row = dict(calls=0, images=0, pixels=0, input_bytes=0, output_bytes=0, text_bytes=0, elapsed_us=0, errors=0)
@@ -92,10 +97,10 @@ async def benchmark() -> dict[str, Any]:
                 row = begin('connection')
                 info, _ = await call('server_info')
                 server = info['data']
-                assert {'observe', 'inspect_item', 'inspect_many', 'operation_results'} <= schemas.keys()
+                assert {'observe', 'inspect_item', 'inspect_many', 'operation_results'} <= names
                 assert server['manifest']['profile'] == 'poe2'
                 report['connection'] = {
-                    'transport': 'memory', 'protocol': handshake.protocolVersion, 'tool_count': len(schemas),
+                    'transport': 'memory', 'protocol': handshake.protocolVersion, 'tool_count': len(names),
                     'profile': server['manifest']['profile'], 'sdk': server['mcp_sdk_version'],
                     'version': server['server_version'], 'coordinates': server['coordinate_contract']['checked'],
                 }

@@ -37,6 +37,8 @@ def paint_support_layout(sample, monkeypatch):
                                      'ownerless_repeat', 'ownerless_single', 'ownerless_mismatch', 'ownerless_stale',
                                      'settle', 'no_settle', 'settle_wrong_art', 'settle_fringe',
                                      'settle_scrolled', 'settle_wrong_size', 'settle_source', 'settle_probe',
+                                     'settle_b_foreign', 'settle_b_source', 'settle_refresh_lost',
+                                     'settle_follow_foreign', 'settle_blank_refresh',
                                      'source_occupied', 'bad_copy', 'replay', 'other_lease', 'occluded',
                                      'support_held', 'support_wrong_class', 'support_row_change', 'support_glow',
                                      'support_unknown_glow', 'bound_omitted_art', 'bound_wrong_art',
@@ -44,7 +46,11 @@ def paint_support_layout(sample, monkeypatch):
                                      'bound_scan_turnover', 'bound_other_lease', 'bound_foreground',
                                      'bound_wrong_text', 'bound_id_only', 'bound_window', 'bound_stranger',
                                      'bound_shift_x', 'bound_shift_y', 'forged_edges', 'support_ocr_unavailable',
-                                     'support_ocr_mismatch', 'support_ocr_refresh_changed', 'support_capture_changed'])
+                                     'support_ocr_mismatch', 'support_ocr_refresh_changed', 'support_capture_changed',
+                                     'support_b_occupied', 'support_b_other_row', 'support_lost_after_b',
+                                     'support_substituted_after_b', 'support_settle_glow',
+                                     'support_ocr_lost', 'support_ocr_substituted', 'support_ocr_source_filled',
+                                     'support_ocr_probe_filled', 'settle_b_main_occupied', 'settle_b_main_scrolled'])
 def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeypatch):
     d = Desktop()
     d.lease.release(token=d.token)
@@ -69,10 +75,11 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
     row = rect(20, 20, 751, 170)
     row_pixels = d.pixels[20:190, 20:771]
     row_pixels[..., 0] = 31
+    row_pixels[75, 400, 0] = 57
     is_support = variant.startswith('support_')
     if is_support:
         paint_support_layout(row_pixels, monkeypatch)
-        if variant in ('support_glow', 'support_unknown_glow'):
+        if variant in ('support_glow', 'support_unknown_glow', 'support_settle_glow'):
             tile = row_pixels[101:149, 299:347]
             tile[0, 7] ^= 1
             tile[24, 20] ^= 1
@@ -84,6 +91,14 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
         def ocr(*_args, **_kwargs):
             if variant == 'support_ocr_refresh_changed':
                 row_pixels[123, 323] ^= 1
+            if variant == 'support_ocr_lost':
+                d.pixels[261:309, 511:559] = 0
+            elif variant == 'support_ocr_substituted':
+                d.pixels[261:309, 511:559] = art[:, ::-1]
+            elif variant == 'support_ocr_source_filled':
+                d.pixels[290:310, 656:676] = 70
+            elif variant == 'support_ocr_probe_filled':
+                d.pixels[269:291, 314:336] = 70
             return {'available': variant != 'support_ocr_unavailable', 'confidence': .85,
                     'text': 'Wind Dancer' if variant == 'support_ocr_mismatch' else 'Ghost Dance'}
 
@@ -190,16 +205,37 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
             pose((535, 285), art[:, ::-1] if variant == 'foreign' else art)
         if variant.startswith('settle') or variant == 'no_settle':
             d.pixels[:] = baseline
-        if variant == 'support_row_change':
+        if variant == 'settle_b_foreign':
+            pose((535, 285), art[:, ::-1])
+        elif variant == 'settle_b_source':
+            d.pixels[280:300, 650:670] = 70
+        elif variant == 'settle_refresh_lost':
+            pose((535, 285), art)
+        if variant in ('support_row_change', 'support_b_other_row'):
             row_pixels[37, 400] ^= 1
+        if variant == 'support_b_occupied':
+            row_pixels[110:138, 310:337] ^= 32
+        if variant == 'settle_b_main_occupied':
+            row_pixels[106:143, 73:109] = 190
+        if variant == 'settle_b_main_scrolled':
+            row_pixels[:] = np.roll(row_pixels,1,axis=0)
         if variant == 'forged_edges':
             tile = d.pixels[261:309,511:559]
             tile[:5] = tile[-5:] = tile[:, :5] = tile[:, -5:] = 255
         second = (await observe())['frame_id']
         if variant == 'support_capture_changed':
             row_pixels[37, 400] ^= 1
+        if variant in ('support_b_occupied', 'support_b_other_row'):
+            pose((535, 285), art)
+        if variant == 'support_settle_glow':
+            row_pixels[107, 299, 0] += 1
+        if variant in ('support_lost_after_b', 'support_substituted_after_b'):
+            pose((535, 285), np.zeros_like(art) if variant == 'support_lost_after_b' else art[:, ::-1])
         if variant.startswith('settle') or variant == 'no_settle':
             pose((535, 285), art[:, ::-1] if variant == 'settle_wrong_art' else art)
+        if variant in ('settle_refresh_lost', 'settle_blank_refresh'):
+            d.pixels[:] = baseline
+            d.pixels[166+20, 142+20, 0] += 1
         if variant == 'settle_fringe':
             d.pixels[166+20, 142+20, 0] += 1  # Measured RGB fringe, outside the original radius.
         elif variant == 'settle_scrolled':
@@ -213,7 +249,10 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
                     expected_fingerprint=('0'*64 if variant == 'bad_copy' else sha256(COPY.encode()).hexdigest()),
                     source_art_rgb=b64encode(art.tobytes()).decode(), probes=[a,b],
                     empty_row={**row, 'height':169} if variant == 'settle_wrong_size' else row,
-                    settle=variant.startswith('settle') or variant == 'support_capture_changed', **binding)
+                    settle=variant.startswith('settle') or variant in {
+                        'support_capture_changed', 'support_b_occupied', 'support_b_other_row',
+                        'support_settle_glow', 'support_lost_after_b', 'support_substituted_after_b',
+                    }, **binding)
         if is_support:
             opts.pop('empty_row')
             opts['support_socket'] = dict(row=row, socket=2, skill='Ghost Dance')
@@ -227,6 +266,22 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
         if variant == 'bound_wrong_art':
             opts['source_art_rgb'] = b64encode(art[:, ::-1].tobytes()).decode()
         inspection_events = d.events.copy()
+        capture = d.capture
+        captures = []
+
+        def record_capture(**kwargs):
+            captures.append(kwargs['region'])
+            n = len(captures)
+            if variant == 'settle_follow_foreign' and n == 2:
+                pose((535, 285), art[:, ::-1])
+            result = capture(**kwargs)
+            if ((n == 1 and variant in ('settle_source', 'settle_wrong_art', 'settle_refresh_lost',
+                                        'settle_blank_refresh'))
+                    or (n == 2 and variant == 'settle_follow_foreign')):
+                pose((535, 285), art)
+            return result
+
+        d.capture = record_capture
         reply, blocks = await call('cursor_state', frame_id=second,
                                    control_lease_token='0'*32 if variant == 'bound_stranger' else d.token,
                                    source={**source, 'left': source['left']+(variant == 'bound_shift_x'),
@@ -235,7 +290,13 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
         reasons = {
             'no_settle':'gem_motion_pose_pixels_changed', 'settle_wrong_art':'gem_motion_art_unverified',
             'settle_scrolled':'gem_motion_target_not_proved_empty', 'settle_source':'gem_motion_source_not_empty',
+            'settle_b_main_occupied':'gem_motion_target_not_proved_empty',
+            'settle_b_main_scrolled':'gem_motion_target_not_proved_empty',
             'settle_probe':'gem_motion_probe_background_unverified',
+            'settle_b_foreign':'gem_motion_art_unverified',
+            'settle_b_source':'gem_motion_source_not_empty',
+            'settle_refresh_lost':'gem_motion_art_unverified',
+            'settle_follow_foreign':'gem_motion_art_unverified',
         }
         rejected_binding = ('wrong_binding', 'ownerless_single', 'ownerless_mismatch', 'ownerless_stale',
                             'bound_other_lease', 'bound_foreground', 'bound_wrong_text', 'bound_window',
@@ -251,23 +312,44 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
                                       'settle_wrong_size':'gem_motion_invalid_layout',
                                       **dict.fromkeys(reasons, 'gem_motion_second_pose_changed')}[variant]
             if variant in reasons:
-                assert reply['data']['visual_settle_reads'] == (0 if variant == 'no_settle' else 3)
+                expected_reads = {
+                    'no_settle': 0, 'settle_b_main_occupied': 0, 'settle_b_main_scrolled': 0,
+                    'settle_wrong_art': 0, 'settle_source': 0, 'settle_b_foreign': 0,
+                    'settle_b_source': 0, 'settle_refresh_lost': 0, 'settle_follow_foreign': 1,
+                }.get(variant, 3)
+                assert reply['data']['visual_settle_reads'] == expected_reads
+                assert len(captures) == expected_reads + 1
                 assert reply['data']['reason'] == reasons[variant]
             return
         data = reply['data']
+        if variant in ('support_ocr_lost', 'support_ocr_substituted', 'support_ocr_source_filled',
+                       'support_ocr_probe_filled'):
+            assert reply['status'] == 'ok' and data['holding_item'] is None and data['sprite_following'] is None
+            assert not data['target_empty'] and not data['input_sent'] and not data['transfer_authorized']
+            assert data['target_reason'] == 'gem_support_post_ocr_held_pose_changed'
+            assert len(captures) == 2
+            return
+        if variant in ('support_lost_after_b', 'support_substituted_after_b'):
+            assert reply['status'] == 'error' and reply['error'] == 'gem_motion_second_pose_changed', reply
+            assert data['reason'] == 'gem_motion_held_pose_changed'
+            assert len(captures) == 1
+            return
         if variant in ('support_wrong_class', 'bound_guard_off', 'bound_wrong_art', 'archive_missing_art'):
             expected = ('gem_motion_original_unverified' if variant in ('support_wrong_class', 'bound_guard_off')
                         else 'gem_motion_original_art_unverified')
             assert reply['error'] == expected, reply
             return
         assert not data['input_sent'] and not data['transfer_authorized'] and data['placement_valid'] is None
-        if variant in ('support_held', 'support_glow'):
+        if variant in ('support_held', 'support_glow', 'support_settle_glow'):
+            assert len(captures) == (3 if variant == 'support_settle_glow' else 2)
             assert data['holding_item'] and data['target_empty'] and data['sprite_following']
             assert data['socket_region'] == rect(319, 121, 48, 48)
             assert data['source_identity_verified'] is False
             return
         target_refusals = {
             'support_row_change': 'gem_support_initial_row_changed',
+            'support_b_occupied': 'gem_support_initial_row_changed',
+            'support_b_other_row': 'gem_support_initial_row_changed',
             'support_unknown_glow': 'gem_support_initial_socket_unverified',
             'support_capture_changed': 'gem_support_refresh_row_changed',
             'support_ocr_unavailable': 'gem_support_ocr_unavailable',
@@ -280,12 +362,13 @@ def test_gem_motion_keeps_read_only_evidence_and_input_separate(variant, monkeyp
             assert data['target_reason'] == target_refusals[variant]
             return
         bound = ('bound', 'bound_omitted_art', 'ownerless_repeat', 'bound_expired', 'bound_id_only', 'bound_scan_turnover')
-        if variant in ('held', *bound, 'settle', 'settle_fringe'):
+        if variant in ('held', *bound, 'settle', 'settle_fringe', 'settle_blank_refresh'):
             assert data['holding_item'] is True and data['target_empty'] and data['icon_displacement'] == [200, 0]
             assert data['source_identity_verified'] is (variant in bound)
             assert 'fingerprint' not in data and data['archived_copy_fingerprint'] == sha256(COPY.encode()).hexdigest()
-            if variant in ('settle', 'settle_fringe'):
-                assert data['visual_settled'] is True and data['visual_settle_reads'] == 1
+            if variant in ('settle', 'settle_fringe', 'settle_blank_refresh'):
+                assert data['visual_settled'] is True
+                assert data['visual_settle_reads'] == (2 if variant == 'settle_blank_refresh' else 1)
         elif variant == 'occupied':
             assert data['holding_item'] is None and data['sprite_following'] is True and not data['target_empty']
             assert data['uncertainty_reason'] == 'gem_motion_target_not_proved_empty'
@@ -357,6 +440,7 @@ def test_gem_support_socket_checks_one_named_socket_without_input(case, monkeypa
         result, blocks = await call(
             'cursor_state', frame_id=initial, control_lease_token=d.token,
             gem_support_socket=dict(row=row, socket=5 if case == 'unverified_socket' else 2, skill='Ghost Dance'),
+            keep_socket_diagnostic=True,
             **({'gem_empty_row': row} if case == 'mixed' else {}),
         )
         assert not d.events and not any(block.type == 'image' for block in blocks)
@@ -370,6 +454,13 @@ def test_gem_support_socket_checks_one_named_socket_without_input(case, monkeypa
             assert not data['input_sent'] and not data['transfer_authorized']
             if case == 'neighbor_occupied':
                 assert data['target_empty'] is True and data['socket_region'] == rect(319, 121, 48, 48)
+                diagnostic, images = await call('operation_results', frame_id=initial,
+                                                control_lease_token=d.token, ref=data['diagnostic_ref'])
+                assert diagnostic['status'] == 'ok' and images[0].type == 'image'
+                import base64
+                from io import BytesIO
+                from PIL import Image
+                assert Image.open(BytesIO(base64.b64decode(images[0].data))).size == (24, 24)
             else:
                 assert data['target_empty'] is None and 'socket_region' not in data
                 assert data['target_reason'] == {
@@ -387,9 +478,86 @@ def test_gem_support_socket_checks_one_named_socket_without_input(case, monkeypa
     run(d, scenario, 'poe2')
 
 
+@pytest.mark.parametrize(('mode', 'capture_count', 'ocr_count', 'outcome'), [
+    ('stable', 2, 1, None),
+    ('before', 4, 1, None),
+    ('after', 4, 1, None),
+    ('persistent', 2, 0, 'gem_support_refresh_row_changed'),
+    ('replaced_on_confirmation', 3, 0, 'gem_support_refresh_row_changed'),
+    ('deadline', 1, 0, 'gem_support_refresh_row_changed'),
+    ('moved', 2, 0, 'cursor_moved'),
+])
+def test_support_socket_reconfirms_only_a_transient_peripheral_redraw(mode, capture_count, ocr_count, outcome, monkeypatch):
+    d = Desktop()
+    d.lease.release(token=d.token)
+    tick = time.get_clock_info('monotonic').resolution
+    monkeypatch.setattr(control_state, 'time', SimpleNamespace(monotonic=lambda: time.monotonic()-tick))
+    d.window.update(process='PathOfExileSteam.exe', rect=rect(-40, 0, 800, 225))
+    d.regions_unoccluded = lambda *_: True
+    d.pixels = np.zeros((225, 800, 3), dtype=np.uint8)
+    d.cursor = (740, 200)
+    sample = d.pixels[20:190, 20:771]
+    paint_support_layout(sample, monkeypatch)
+    captures = []
+    ocr_calls = []
+    elapsed = 0.0
+
+    def ocr(*_args, **_kwargs):
+        ocr_calls.append(True)
+        return {'available': True, 'confidence': .85, 'text': 'Ghost Dance'}
+
+    d.extra_backends = {'foreground_events': SimpleNamespace(generation=lambda: 1), 'region_ocr': ocr}
+
+    def pause(_seconds):
+        nonlocal elapsed
+        if mode == 'deadline':
+            elapsed += 1.1
+
+    d.sleep = pause
+    monkeypatch.setattr(gem_socket, 'time', SimpleNamespace(monotonic=lambda: time.monotonic()+elapsed))
+    record = d.capture
+
+    def capture(**kwargs):
+        captures.append(kwargs['region'])
+        n = len(captures)
+        fringe = ((n == 1 and mode not in ('stable', 'after')) or (n == 2 and mode in ('after', 'persistent')))
+        if fringe:
+            sample[158, 400] ^= 1
+        if mode == 'replaced_on_confirmation' and n == 3:
+            sample[120:138, 314:336] ^= 32
+        if mode == 'moved' and n == 2:
+            d.cursor = (739, 200)
+        try:
+            return record(**kwargs)
+        finally:
+            if fringe:
+                sample[158, 400] ^= 1
+
+    async def scenario(observe, call):
+        queue, _ = await call('control_lease_acquire', enqueue=True, target_hwnd=10, target_pid=51)
+        grant, _ = await call('control_lease_acquire', claim_token=queue['data']['queue']['token'])
+        d.token = grant['data']['lease']['token']
+        initial = (await observe())['frame_id']
+        d.capture = capture
+        result, _ = await call('cursor_state', frame_id=initial, control_lease_token=d.token,
+                               gem_support_socket=dict(row=rect(20, 20, 751, 170), socket=2, skill='Ghost Dance'))
+        assert not d.events and len(captures) == capture_count and len(ocr_calls) == ocr_count
+        if mode == 'moved':
+            assert result['error'] == outcome
+        else:
+            data = result['data']
+            assert data['input_sent'] is False and data['transfer_authorized'] is False
+            if outcome is None:
+                assert data['target_empty'] is True and data['socket_region'] == rect(319, 121, 48, 48)
+            else:
+                assert data['target_empty'] is None and data['target_reason'] == outcome
+
+    run(d, scenario, 'poe2')
+
+
 @pytest.mark.parametrize('case', [
     'empty', 'shifted', 'glow', 'filled_main', 'filled_flank', 'filled_support', 'filled_header',
-    'wrong_panel', 'occluded', 'changed', 'mixed_arguments',
+    'wrong_panel', 'unrecognized_dark', 'occluded', 'changed', 'mixed_arguments',
 ])
 def test_gem_empty_row_before_pickup(case, monkeypatch):
     d = Desktop()
@@ -404,13 +572,25 @@ def test_gem_empty_row_before_pickup(case, monkeypatch):
     row = rect(20, 20, 751, 170)
     sample = d.pixels[20:190, 20:771]
     sample[:] = 9
-    for (x, y, right, bottom), values in cursor._GEM_ROW_ANCHORS:
+    # Positive calibration fixture. The former darkness heuristic would
+    # also accept this independently different dark centre with the same chrome.
+    chrome = (
+        ((8, 12, 32, 60), (15, 20, 21, 33, 37, 39, 29, 19, 50, 42, 67, 98, 27, 46, 98, 30, 49, 50)),
+        ((680, 60, 728, 92), (20, 24, 22, 16, 12, 16, 18, 19, 17, 14, 12, 13, 7, 4, 4, 4, 4, 4, 4, 7, 5, 10, 11, 8)),
+        ((158, 62, 222, 78), (35, 35, 35, 34, 33, 38, 38, 37, 22, 25, 25, 21, 21, 23, 22, 21)),
+    )
+    for (x, y, right, bottom), values in chrome:
         blocks = np.array(values, dtype=np.uint8).reshape((bottom-y)//8, (right-x)//8)
         sample[y:bottom, x:right] = blocks.repeat(8, axis=0).repeat(8, axis=1)[..., None]
+    monkeypatch.setattr(cursor, '_EMPTY_GEM_ROW', {sha256(sample.tobytes()).hexdigest()})
+    fringe = cursor._gem_row_stable_pixels(fringe=True)
+    monkeypatch.setattr(cursor, '_GEM_ROW_FRINGE_CONTENT', sha256(sample[fringe].tobytes()).hexdigest())
     if case == 'shifted':
         sample[:] = np.roll(sample, -7, axis=0)
     elif case == 'glow':
-        sample[67:77, 77:103] = 80
+        sample[166, 142] = 80
+    elif case == 'unrecognized_dark':
+        sample[120:132, 81:98] = (13, 15, 16)
     elif case == 'filled_main':
         sample[115:132, 80:104] = [24, 53, 71]
     elif case == 'filled_flank':
@@ -435,10 +615,29 @@ def test_gem_empty_row_before_pickup(case, monkeypatch):
         assert not d.events and not any(block.type == 'image' for block in blocks)
         if case in ('occluded', 'mixed_arguments'):
             assert result['error'] == ('occluded' if case == 'occluded' else 'invalid_gem_motion_arguments')
-        elif case in ('empty', 'shifted', 'glow'):
+        elif case in ('empty', 'glow'):
             assert result['data'] == dict(target_empty=True, input_sent=False, transfer_authorized=False)
         else:
             assert result['data'] == dict(target_empty=None, input_sent=False, transfer_authorized=False,
                                           uncertainty_reason='gem_motion_target_not_proved_empty')
 
     run(d, scenario, 'poe2')
+
+
+def test_second_socket_rim_phases_require_exact_disk_and_correct_slot(monkeypatch):
+    before = np.zeros((170, 751, 3), dtype=np.uint8)
+    paint_support_layout(before, monkeypatch)
+    held = before.copy()
+    held[101, 305] += 2
+    held[107, 299] += 1
+    mask = gem_socket._socket_disk()
+    phases = {sha256(frame[101:149, 299:347][mask].tobytes()).hexdigest() for frame in (before, held)}
+    monkeypatch.setattr(gem_socket, "_SECOND_DISKS", phases)
+    spec = gem_socket.SupportSocket(row=frames.Rectangle(**rect(0, 0, 751, 170)), socket=2, skill="Покров")
+    assert gem_socket.same_held_support_row(before, held, spec)
+    assert gem_socket.support_socket_geometry(held, spec) is None
+    assert gem_socket._held_empty_style(held[101:149, 299:347], 1) is None
+    for y, x in ((125, 323), (101, 305), (107, 299), (125, 216)):
+        changed = held.copy()
+        changed[y, x, 0] ^= 1
+        assert not gem_socket.same_held_support_row(before, changed, spec)

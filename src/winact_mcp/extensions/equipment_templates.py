@@ -110,7 +110,7 @@ def empty_backpack_cell(pixels: Any) -> bool:
 
 
 def empty_equipment_slot(pixels: Any, offset: tuple[int, int], *, held_feedback: bool = False) -> bool:
-    key = (*offset, *pixels.shape[:2])
+    key = (*offset, pixels.shape[0], pixels.shape[1])
     reference = _EQUIPMENT.get(key)
     if reference is None:
         return False

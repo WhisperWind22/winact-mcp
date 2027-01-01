@@ -25,20 +25,36 @@ class TargetChanged(FrameRefusal):
     """Keep the legacy refusal code and carry only non-content diagnostics."""
 
     def __init__(self, code: str, before: FrameWindow, row: Mapping[str, Any],
-                 generation: int | None, *, occluded: bool = False) -> None:
+                 generation: int | None, *, recipient_issue: str | None = None,
+                 hit: Mapping[str, Any] | None = None, root: Mapping[str, Any] | None = None,
+                 capture_hwnd: int | None = None, blocker: Mapping[str, Any] | None = None) -> None:
         super().__init__(code)
         hwnd, pid, rect = row.get("hwnd"), row.get("process_id"), row.get("rect")
         self.detail = {
             "from_hwnd": before.hwnd,
+            "from_pid": before.pid,
             "to_hwnd": hwnd if type(hwnd) is int and hwnd > 0 else None,
+            "to_pid": pid if type(pid) is int and pid > 0 else None,
             "hwnd_changed": hwnd != before.hwnd if hwnd else None,
             "focus_lost": hwnd != before.hwnd if hwnd else None,
             "process_changed": (pid != before.pid or row.get("process", "") != before.process) if pid else None,
             "title_changed": row["title"] != before.title if "title" in row else None,
             "geometry_changed": any(rect.get(k) != v for k, v in before.bounds.as_monitor().items()) if rect else None,
             "display_changed": generation != before.generation if generation is not None else None,
-            "point_occluded": occluded,
+            "point_occluded": recipient_issue is not None,
         }
+        if row.get("minimized") is True:
+            self.detail["target_issue"] = "foreground_minimized"
+        if recipient_issue:
+            self.detail["recipient_issue"] = recipient_issue
+        for label, window in (("hit_window", hit), ("hit_root_window", root), ("visual_blocker", blocker)):
+            if window:
+                self.detail[label] = {
+                    key: value for key in ("hwnd", "process_id")
+                    if type(value := window.get(key)) is int and value > 0
+                }
+        if type(capture_hwnd) is int and capture_hwnd > 0:
+            self.detail["mouse_capture_hwnd"] = capture_hwnd
 
 
 def same_pixels(a: Any, b: Any) -> bool:
@@ -47,24 +63,70 @@ def same_pixels(a: Any, b: Any) -> bool:
     return bool(np.array_equal(a, b))
 
 
-class GuardChanged(FrameRefusal):
-    """An exact observation guard failed; report statistics, never pixel values."""
+def guard_coordinates(frame: Frame, region: Rectangle) -> dict[str, Any]:
+    left, top = frame.screen((region.left, region.top))
+    window = frame.window.bounds
+    screen = {"left": left, "top": top, "width": region.width, "height": region.height}
+    return {
+        "frame": region.model_dump(),
+        "window": {**screen, "left": left - window.left, "top": top - window.top},
+        "screen": screen,
+    }
 
-    def __init__(self, index: int, region: Rectangle, source: str, old: Any, new: Any) -> None:
+
+def observation_guard_source(frame: Frame, index: int) -> str:
+    if index < frame.required_guard_count:
+        return "explicit_landmark"
+    region = frame.guards[index]
+    if (region.left, region.top, region.width, region.height) == (0, 0, frame.region.width, frame.region.height):
+        return "whole_capture"
+    return "result_guard"
+
+
+class GuardChanged(FrameRefusal):
+    """Retain a bounded difference mask, never a copy of either source image."""
+
+    def __init__(self, frame: Frame, index: int, region: Rectangle, source: str, old: Any, new: Any,
+                 *, reference: Rectangle | None = None, thumbnail: bool = True) -> None:
         import numpy as np
 
         super().__init__("guard_changed")
-        changed = max_delta = 0
-        # Bound scratch space even if this guard covers the entire window.
-        for y in range(0, region.height, 128):
-            delta = np.subtract(new[y:y + 128], old[y:y + 128], dtype=np.int16)
+        changed = max_delta = outside_count = 0
+        landmarks = () if source == "explicit_landmark" else frame.guards[:frame.required_guard_count]
+        scale = (max(region.width, region.height) + 63) // 64
+        width, height = (region.width + scale - 1) // scale, (region.height + scale - 1) // scale
+        self.thumbnail = np.empty((height, width), dtype=np.uint8) if thumbnail else None
+        columns = np.arange(0, region.width, scale) if thumbnail else None
+        # Bounded strips aligned to thumbnail rows so single-pixel differences
+        # survive downscaling without ever exposing either original color.
+        strip = max(1, 128 // scale) * scale
+        for y in range(0, region.height, strip):
+            delta = np.subtract(new[y:y + strip], old[y:y + strip], dtype=np.int16)
             np.abs(delta, out=delta)
-            changed += int(np.count_nonzero(np.any(delta, axis=2)))
+            mask = np.any(delta, axis=2)
+            changed += int(np.count_nonzero(mask))
             max_delta = max(max_delta, int(delta.max()))
+            if self.thumbnail is not None:
+                by_row = np.logical_or.reduceat(mask, np.arange(0, len(mask), scale), axis=0)
+                self.thumbnail[y // scale:y // scale + len(by_row)] = np.logical_or.reduceat(
+                    by_row, columns, axis=1,
+                ).astype(np.uint8) * 255
+            if landmarks:
+                for box in landmarks:
+                    left = max(0, box.left - region.left)
+                    right = min(region.width, box.left + box.width - region.left)
+                    top = max(0, box.top - region.top - y)
+                    bottom = min(len(mask), box.top + box.height - region.top - y)
+                    if right > left and bottom > top:
+                        mask[top:bottom, left:right] = False
+                outside_count += int(np.count_nonzero(mask))
         total = region.width * region.height
+        checked = guard_coordinates(frame, region)
         self.detail: dict[str, Any] = {
             "guard_index": index,
-            "region": region.model_dump(),
+            "region": checked["frame"],
+            "observed_region": guard_coordinates(frame, reference) if reference is not None and reference != region else checked,
+            "checked_region": checked,
             "source": source,
             "changed_pixels": changed,
             "total_pixels": total,
@@ -78,6 +140,11 @@ class GuardChanged(FrameRefusal):
                 "the intended panel or control. Keep strict checks enabled."
             ),
         }
+        if frame.required_guard_count:
+            self.detail["changed_pixels_outside_landmarks"] = outside_count
+        self.thumbnail_metadata = {
+            "kind": "changed_pixel_mask", "width": width, "height": height, "source_px_per_pixel": scale,
+        } if self.thumbnail is not None else None
         if source == "explicit_landmark" and min(region.width, region.height) >= 9:
             # Only consider the center of a caller-selected landmark, not
             # an arbitrary quiet area of a window. It is a hint, not evidence.
@@ -135,8 +202,34 @@ class FrameTarget:
         for point in points:
             hit = self._backends["hit_test"](*point)
             root = hit.get("root_window") or hit.get("window") or {}
+            child = hit.get("window") or {}
             if (root.get("hwnd"), root.get("process_id")) != (window.hwnd, window.pid):
-                raise TargetChanged("target_mismatch", expected, row, topology.generation, occluded=True)
+                raise TargetChanged("target_mismatch", expected, row, topology.generation,
+                                    recipient_issue="point_window_mismatch", hit=child, root=root)
+            if child.get("process_id") != window.pid or not child.get("hwnd"):
+                raise TargetChanged("target_mismatch", expected, row, topology.generation,
+                                    recipient_issue="child_identity_mismatch", hit=child, root=root)
+        backend = self._backends.get("windows")
+        obstruction = getattr(backend, "point_obstruction", None)
+        if points and callable(obstruction):
+            try:
+                blocker = obstruction(window.hwnd, *points)
+            except Exception as exc:
+                raise FrameRefusal("ownership_unavailable") from exc
+            if blocker is not None:
+                if not isinstance(blocker, Mapping):
+                    raise FrameRefusal("ownership_unavailable")
+                raise TargetChanged("target_mismatch", expected, row, topology.generation,
+                                    recipient_issue="point_visually_obscured", blocker=blocker)
+        capture = getattr(backend, "mouse_capture_window", None)
+        if points and callable(capture):
+            try:
+                owner = capture(window.hwnd)
+            except Exception as exc:
+                raise FrameRefusal("ownership_unavailable") from exc
+            if type(owner) is not int or owner not in (0, window.hwnd):
+                raise TargetChanged("target_mismatch", expected, row, topology.generation,
+                                    recipient_issue="mouse_capture_mismatch", capture_hwnd=owner)
         return topology.virtual_bounds
 
     def _foreground_generation(self) -> int | None:
@@ -288,7 +381,9 @@ class FrameTarget:
         return Frame(frame.window, scope, pixels, cursor, captured_at + ttl_seconds,
                      pending=frame.pending, captured_at=captured_at, foreground_generation=frame.foreground_generation)
 
-    def check_state(self, frame: Frame, *, pixel_guards: bool = True) -> None:
+    def check_state(self, frame: Frame, *, pixel_guards: bool = True,
+                    cursor: Point | None = None, points: tuple[Point, ...] = (),
+                    warn_automatic: Callable[[dict[str, Any]], None] | None = None) -> None:
         if not frame.guards:
             if frame.foreground_generation is not None:
                 self.check(frame)
@@ -300,19 +395,16 @@ class FrameTarget:
             nonlocal index
             if not same_pixels(new, old):
                 region = guards[index]
-                if index < frame.required_guard_count:
-                    source = "explicit_landmark"
-                elif (region.left, region.top, region.width, region.height) == (
-                    0, 0, frame.region.width, frame.region.height,
-                ):
-                    source = "whole_capture"
-                else:
-                    source = "result_guard"
-                raise GuardChanged(index, region, source, old, new)
+                source = observation_guard_source(frame, index)
+                refuse = warn_automatic is None or source == "explicit_landmark"
+                change = GuardChanged(frame, index, region, source, old, new, thumbnail=refuse)
+                if warn_automatic is None or source == "explicit_landmark":
+                    raise change
+                warn_automatic(change.detail)
             index += 1
             return True
 
-        self.validate(frame, guards, (), frame.cursor, {}, pixel_match=match)
+        self.validate(frame, guards, points, frame.cursor if cursor is None else cursor, {}, pixel_match=match)
 
     def validate(self, frame: Frame, regions: tuple[Rectangle, ...], points: tuple[Point, ...],
                  cursor: Point, references: Mapping[Rectangle, Rectangle], *,
@@ -326,12 +418,18 @@ class FrameTarget:
             right = max(r.left + r.width for r in regions)
             bottom = max(r.top + r.height for r in regions)
             current = self.capture(CaptureRegion(*frame.screen((left, top)), right - left, bottom - top))
-            for region in regions:
-                reference = references.get(region, region)
-                x, y = region.left - left, region.top - top
-                if not pixel_match(current[y:y + region.height, x:x + region.width], reference.crop(frame.pixels)):
-                    raise FrameRefusal("guard_changed")
-            self.check(frame, *points)
+            try:
+                for index, region in enumerate(regions):
+                    reference = references.get(region, region)
+                    x, y = region.left - left, region.top - top
+                    new = current[y:y + region.height, x:x + region.width]
+                    old = reference.crop(frame.pixels)
+                    if not pixel_match(new, old):
+                        raise GuardChanged(frame, index, region, "delivery_guard", old, new, reference=reference)
+            finally:
+                # Recheck after capture and comparison, even on refusal. Pixels
+                # from a capture interrupted by target loss are not evidence.
+                self.check(frame, *points)
         if self.cursor() != cursor:
             raise FrameRefusal("cursor_moved")
         frame.check_age()

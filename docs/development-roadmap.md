@@ -1,6 +1,6 @@
 # Development roadmap: offline foundations to Windows acceptance
 
-Updated 2026-12-16. The goal is a general-purpose local Windows MCP server with
+Updated 2026-12-31. The goal is a general-purpose local Windows MCP server with
 simple startup, semantic control access and independently observed action
 results. Optional application profiles must not change the default tool set.
 Source availability and portable tests do not establish native Windows acceptance.
@@ -90,6 +90,87 @@ installation, desktop testing and publication are separate decisions.
    different captures explicitly. Return only requested crops, never a whole
    desktop fallback. Scope image and validated text references to their owner,
    with expiry and byte limits; keep content out of diagnostic logs.
+
+### P0 — Verify target state, not frame equality
+
+Prioritize this work before adding more per-animation templates. A changing
+border can hide a valid action, while an unchanged screenshot cannot prove
+which window will receive a click.
+
+1. **Separate visibility from input routing.** In a Windows fixture, compare
+   desktop and window captures with Z-order, DWM cloaking, foreground identity
+   and hit testing at the action point. Test transparent click-through overlays,
+   opaque click-through panels, input interceptors and overlays that appear
+   between observation and press. Rectangle overlap alone is inconclusive.
+   Allow a read of an independently verified window surface without granting
+   input. Before pressing, recheck the lease, window, visibility of required
+   regions and actual input recipient. Block on hidden evidence, interception
+   or uncertainty. No process allowlists or automatic overlay termination.
+2. **Compare the objects involved in the action.** Prefer a fresh, validated
+   semantic control reference where available. For rendered interfaces, locate
+   controls relative to stable landmarks and compare structured observations:
+   panel, row identity, slot index, open/locked state, occupancy, item identity
+   and cursor state. Use pixels as evidence for those properties, not as the
+   result. A glow, icon animation, tooltip or rank label may change only while
+   all required properties remain independently verifiable. A covered source,
+   changed neighbour, displaced row or ambiguous match must stop input.
+3. **Verify the transition independently.** Record the source instance and
+   return space before pickup. Require evidence of the held item and a vacant
+   destination before placement. Verify the expected item at the destination,
+   the empty source and the clear cursor afterwards. A changed region or a
+   delivery receipt alone is not success. Retry observation only; an unknown
+   delivery stays pending and must never trigger another click.
+4. **Compare against the existing checks in read-only mode first.** Reserve
+   unseen sessions, UI scales and animation phases for evaluation. Record
+   false refusals, unsafe approvals, unknowns, capture count and latency by
+   scenario. Report the failed stage and reason without logging screen content.
+   Enable the new decision path only after fewer false refusals on benign
+   changes and zero unsafe approvals or duplicate inputs in the negative
+   cases, including real overlay transitions on the installed Windows build.
+
+### P0 — Lower-friction checks for game profiles
+
+Allow a higher risk of a missed action or a recoverable wrong placement in
+explicitly selected game profiles. Keep desktop and other profiles unchanged.
+Classify each action by its consequences, not just by the application name.
+
+| Action | Proposed game-mode policy |
+| --- | --- |
+| Observe, hover, scroll, switch panels | Use a fresh window and local control landmarks. Skip full-panel equality and repeated stability checks. Reacquire the layout after scrolling. |
+| Reversible moves within the same character | Accept one clear observation of the destination instead of matching every animation phase. Ignore decorative changes on adjacent controls when their contents and positions still match. Check the result before continuing. |
+| Spend, sell, destroy, trade, use shared storage or replace an occupied item | Retain strict checks for ownership, exact item, destination, cost and explicit authorization. Never downgrade an unclassified action. |
+
+For example, a flashing socket rim may no longer block insertion into a known
+empty socket. A click intercepted by another window, an unknown item on the
+cursor or uncertain delivery still stops input. Never infer click-through
+from the overlay's name. Keep recovery available even in game mode.
+
+Measure the trade-off separately: count completed moves, false stops, wrong
+placements, manual recoveries and time per successful move. Compare both modes
+on the same held-out sessions. Treat a recoverable in-game placement error
+as a measured cost, not as permission to click outside the game, replay an
+uncertain action or consume an unapproved resource.
+
+### Game profiles — next work after the first state-based transfers
+
+A deployed game profile completed two different support placements using
+state checks. It still required a strict source inspection and separate input
+and result checks. This is evidence for that workflow, not general availability
+or proof that the movement detector identifies the item by itself.
+
+| Priority | Failure observed | Required outcome |
+| --- | --- | --- |
+| P0 | A former storage point hit an equipment slot after the layout changed. | Invalidate points on panel changes. Resolve the visible label and recipient again immediately before pressing. A stale point must not generate input. |
+| P0 | A tall tooltip covered the inventory header during inspection. | Use independent visible anchors, prove the source cell and fresh copy, then park and verify restoration. If the cell is obscured, give a precise relocation instruction before pickup. |
+| P0 | A glowing rim changed while the socket stayed empty. | Separate the full target check from the interior effect region. Confirm the named support, source and cursor afterwards, including automatic insertion during crafting. |
+| P0 | A currency click left the stack unchanged and the tool armed. | Track selection, delivery, stack delta and socket count separately. Report an armed tool even with no pending transport. Reconcile without replaying input. |
+| P1 | A cursor probe intersected its own reference. | Validate geometry before pickup, select disjoint probes or explain missing space. Distinguish invalid arguments from an unknown cursor. |
+| P1 | An abbreviated schema and an old watchdog result caused rollbacks. | Resolve the full tool schema and verify a newly started watchdog instance. Reuse verification of an unchanged signed artifact. |
+
+For the next acceptance run, include a transparent overlay, an input interceptor,
+a tooltip over the source and an equipment panel replacing storage. Report
+time to confirmed placement, interventions and wrong recipients separately.
+Do not count manual completion as an automatic success.
 
 ### P1 — Reliable actions and reusable inventory
 

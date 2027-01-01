@@ -3,7 +3,7 @@ import pytest
 
 from winact_mcp.extensions.grid_vision import scan_grid
 from winact_mcp.extensions.slot_vision import (
-    follow_match, held_evidence, placement_tint, slot_match, tiled_slot_match,
+    follow_match, held_evidence, locate_sprite, placement_tint, slot_match, tiled_slot_match,
 )
 from winact_mcp.state.frames import Rectangle
 
@@ -179,6 +179,141 @@ def test_a_speck_or_ruling_is_not_a_sprite(length):
     pixels[17, 17-length//2:18+length//2] = 255
     assert not follow_match(pixels, pixels)
     assert not held_evidence(pixels, slot, pixels)[0]
+
+
+@pytest.mark.parametrize("gem", [False, True])
+@pytest.mark.parametrize("plane", [0, 1, 2])
+def test_locate_translated_sprite_using_edges_in_one_channel(gem, plane):
+    rng = np.random.default_rng(34)
+    item = np.zeros((48, 48, 3), dtype=np.uint8)
+    item[:, :, plane] = rng.integers(15, 240, (48, 48), dtype=np.uint8)
+    nominal = Rectangle(left=21, top=20, width=48, height=48)
+    moved = Rectangle(left=27, top=25, width=48, height=48)
+    scope = Rectangle(left=16, top=16, width=66, height=66)
+    pixels = np.zeros((95, 95, 3), dtype=np.uint8)
+    moved.crop(pixels)[:] = item
+    assert locate_sprite(pixels, nominal, item, scope, gem=gem) == moved
+    # The edge channel nominates the position, but cannot stand in for RGB identity.
+    moved.crop(pixels)[:, :, (plane + 1) % 3] = rng.integers(15, 240, (48, 48), dtype=np.uint8)
+    moved.crop(pixels)[:, :, (plane + 2) % 3] = rng.integers(15, 240, (48, 48), dtype=np.uint8)
+    assert locate_sprite(pixels, nominal, item, scope, gem=gem) is None
+
+
+@pytest.mark.parametrize("gem", [False, True])
+@pytest.mark.parametrize("order", [(0, 1, 2), (0, 2, 1), (2, 1, 0)])
+@pytest.mark.parametrize("shifted", [False, True])
+def test_locate_sprite_uses_other_channels_when_periodic_edges_disappear(gem, order, shifted):
+    item = np.empty((48, 48, 3), dtype=np.uint8)
+    item[:, :, 0] = 50
+    blocks = np.random.default_rng(93).choice([30, 210], (6, 6))
+    item[:, :, 1] = blocks.repeat(8, axis=0).repeat(8, axis=1)
+    item[:, :, 2] = np.tile([100, 100, 124, 124], 12)
+    observed = item.copy()
+    observed[:, :, 2] = 112
+
+    nominal = Rectangle(left=20, top=20, width=48, height=48)
+    moved = Rectangle(left=26, top=25, width=48, height=48) if shifted else nominal
+    scope = Rectangle(left=16, top=16, width=66, height=66) if shifted else nominal
+    pixels = np.zeros((92, 92, 3), dtype=np.uint8)
+    moved.crop(pixels)[:] = observed[:, :, order]
+    assert locate_sprite(pixels, nominal, item[:, :, order], scope, gem=gem) == moved
+
+
+@pytest.mark.parametrize("gem", [False, True])
+@pytest.mark.parametrize("conflicting_plane", [0, 1, 2])
+@pytest.mark.parametrize("shifted", [False, True])
+@pytest.mark.parametrize("partial_conflict", [False, True])
+def test_locate_sprite_rejects_measurable_channel_conflict(gem, conflicting_plane, shifted, partial_conflict):
+    item = np.full((48, 48, 3), 50, dtype=np.uint8)
+    item[:, :, conflicting_plane] = np.tile([100, 100, 124, 124], 12)
+    blocks = np.indices((6, 6)).sum(axis=0) % 2
+    item[:, :, (conflicting_plane + 1) % 3] = 30 + 180 * blocks.repeat(8, axis=0).repeat(8, axis=1)
+    observed = item.copy()
+    rows = slice(8, 24) if partial_conflict else slice(None)
+    observed[rows, :, conflicting_plane] = 224 - observed[rows, :, conflicting_plane]
+
+    nominal = Rectangle(left=20, top=20, width=48, height=48)
+    moved = Rectangle(left=26, top=25, width=48, height=48) if shifted else nominal
+    scope = Rectangle(left=16, top=16, width=66, height=66) if shifted else nominal
+    pixels = np.zeros((92, 92, 3), dtype=np.uint8)
+    moved.crop(pixels)[:] = observed
+    assert locate_sprite(pixels, nominal, item, scope, gem=gem) is None
+
+
+@pytest.mark.parametrize("gem", [False, True])
+@pytest.mark.parametrize("plane", [0, 1, 2])
+@pytest.mark.parametrize("amplitude", [-48, -24, -22, -21, -20, -1, 0, 1, 20, 21, 22, 24, 48])
+def test_locate_sprite_preserves_edge_polarity_at_any_nonzero_gain(gem, plane, amplitude):
+    item = np.full((48, 48, 3), 50, dtype=np.uint8)
+    phase = np.tile([0, 0, 1, 1], 12)
+    item[:, :, plane] = 100 + 24 * phase
+    blocks = np.indices((6, 6)).sum(axis=0) % 2
+    item[:, :, (plane + 1) % 3] = 30 + 180 * blocks.repeat(8, axis=0).repeat(8, axis=1)
+    observed = item.copy()
+    observed[:, :, plane] = 112 - amplitude // 2 + amplitude * phase
+    nominal = Rectangle(left=0, top=0, width=48, height=48)
+    assert locate_sprite(observed, nominal, item, nominal, gem=gem) == (nominal if amplitude >= 0 else None)
+
+
+def test_locate_sprite_rejects_sparse_opposite_edges():
+    item = np.full((48, 48, 3), 50, dtype=np.uint8)
+    phase = np.tile([0, 0, 1, 1], 12)
+    item[:, :, 0] = 100 + 24 * phase
+    blocks = np.indices((6, 6)).sum(axis=0) % 2
+    item[:, :, 1] = 30 + 180 * blocks.repeat(8, axis=0).repeat(8, axis=1)
+    observed = item.copy()
+    observed[:, :, 0] = 112
+    observed[20, :, 0] = 112 - phase
+    nominal = Rectangle(left=0, top=0, width=48, height=48)
+    assert locate_sprite(observed, nominal, item, nominal) is None
+
+
+def test_locate_sprite_keeps_nominal_rgb_fallback_without_measurable_edges():
+    item = np.zeros((48, 48, 3), dtype=np.uint8)
+    item[:, :, 1] = 2 * np.arange(48)[None, :] + (np.arange(48) % 8 >= 4)[:, None] * 90
+    pixels = item + np.uint8(5)
+    nominal = Rectangle(left=0, top=0, width=48, height=48)
+    assert locate_sprite(pixels, nominal, item, nominal) == nominal
+    scope = Rectangle(left=1, top=0, width=47, height=48)
+    assert locate_sprite(pixels, nominal, item, scope) is None
+
+
+def test_locate_sprite_keeps_exact_hits_inside_search_scope():
+    item = np.random.default_rng(39).integers(15, 240, (48, 48, 3), dtype=np.uint8)
+    pixels = np.zeros((95, 95, 3), dtype=np.uint8)
+    nominal = Rectangle(left=27, top=25, width=48, height=48)
+    nominal.crop(pixels)[:] = item
+    scope = Rectangle(left=0, top=0, width=74, height=73)
+    assert locate_sprite(pixels, nominal, item, scope) is None
+    assert locate_sprite(pixels, nominal, item, scope.model_copy(update={"width": 75})) == nominal
+
+
+@pytest.mark.parametrize("gem", [False, True])
+@pytest.mark.parametrize("unique_green", [False, True])
+def test_secondary_edges_need_rgb_to_distinguish_periodic_matches(gem, unique_green):
+    nominal = Rectangle(left=20, top=23, width=48, height=48)
+    band = np.empty((48, 64, 3), dtype=np.uint8)
+    band[:, :, 0] = 50
+    band[:, :, 1] = 60
+    band[:, :, 2] = np.tile([55, 55, 185, 185, 185, 185, 55, 55], 8)
+    if unique_green:
+        detail = np.random.default_rng(44).integers(20, 220, (6, 6), dtype=np.uint8)
+        band[:, 8:56, 1] = detail.repeat(8, axis=0).repeat(8, axis=1)
+    item = band[:, 8:56].copy()
+    pixels = np.zeros((92, 92, 3), dtype=np.uint8)
+    pixels[23:71, 12:76] = band + [3, 5, 2]
+    assert locate_sprite(pixels, nominal, item, gem=gem) == (nominal if unique_green else None)
+
+
+@pytest.mark.parametrize("plane", [0, 1, 2])
+def test_locate_sprite_refuses_ambiguous_edge_translation(plane):
+    item = np.zeros((48, 48, 3), dtype=np.uint8)
+    tile = np.random.default_rng(40).integers(15, 240, (48, 8), dtype=np.uint8)
+    item[:, :, plane] = np.tile(tile, (1, 6))
+    pixels = np.zeros((92, 92, 3), dtype=np.uint8)
+    pixels[23:71, 12:76, plane] = np.tile(tile, (1, 8))
+    nominal = Rectangle(left=21, top=21, width=48, height=48)
+    assert locate_sprite(pixels, nominal, item) is None
 
 
 def test_follow_checks_artwork_through_tint_changes_and_over_new_neighbours():

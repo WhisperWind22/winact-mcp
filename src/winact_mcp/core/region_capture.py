@@ -140,16 +140,25 @@ class RegionComparisons:
             self._baselines[capture_id] = baseline, timer
             timer.start()
 
-    def compare(self, target: FrameTarget, hwnd: int, compare_to: str,
-                regions: list[NamedRegion] | None) -> tuple[dict[str, Any], Any]:
+    def _require_active(self, key: str, expected: RegionBaseline | None = None, *,
+                        invalidate: bool = False) -> RegionBaseline:
         with self._lock:
-            entry = self._baselines.get(compare_to)
+            entry = self._baselines.get(key)
+            baseline = expected if expected is not None else (entry[0] if entry is not None else None)
+            if baseline is None:
+                raise FrameRefusal("baseline_unavailable")
+            if time.monotonic() >= baseline.expires:
+                self._forget(key)
+                raise FrameRefusal("baseline_expired")
             if entry is None:
                 raise FrameRefusal("baseline_unavailable")
-            baseline = entry[0]
-            if time.monotonic() >= baseline.expires:
-                self._forget(compare_to)
-                raise FrameRefusal("baseline_expired")
+            if invalidate:
+                self._forget(key)
+            return baseline
+
+    def compare(self, target: FrameTarget, hwnd: int, compare_to: str,
+                regions: list[NamedRegion] | None) -> tuple[dict[str, Any], Any]:
+        baseline = self._require_active(compare_to)
         if hwnd != baseline.window.hwnd:
             raise FrameRefusal("baseline_target_mismatch")
         if regions is not None and tuple(regions) != baseline.regions:
@@ -160,26 +169,25 @@ class RegionComparisons:
             if frame.window != baseline.window:
                 raise FrameRefusal("baseline_target_mismatch")
             current = _fingerprints(frame, relative)
+            changed = [(r, crop) for r, crop, before, after in
+                       zip(baseline.regions, relative, baseline.fingerprints, current, strict=True) if before != after]
+            landmarks = [r.id for r, _ in changed if r.id in baseline.landmarks]
+            data: dict[str, Any] = {"started_unix_ms": started, "actionable": False, "changed": [], "unknown": []}
+            sheet = None
+            if landmarks:
+                data.update(comparison="unknown", reason="landmark_changed", visual_required=True,
+                            changed=landmarks, unknown=[r.id for r in baseline.regions if r.id not in baseline.landmarks])
+            elif changed:
+                self._require_active(compare_to, baseline)
+                entries, sheet = _sheet(frame, changed)
+                data.update(comparison="changed", changed=[r.id for r, _ in changed], regions=entries)
+            else:
+                data["comparison"] = "unchanged"
         except Exception:
-            # A valid comparison request that loses trustworthy evidence
-            # cannot revive this reference after focus or geometry recovers.
+            # A failed observation or crop sheet cannot leave a reusable reference.
             self.discard(compare_to)
             raise
-        with self._lock:
-            if time.monotonic() >= baseline.expires:
-                self._forget(compare_to)
-                raise FrameRefusal("baseline_expired")
-            if compare_to not in self._baselines:
-                raise FrameRefusal("baseline_unavailable")
-        changed = [(r, crop) for r, crop, before, after in
-                   zip(baseline.regions, relative, baseline.fingerprints, current, strict=True) if before != after]
-        data: dict[str, Any] = {"started_unix_ms": started, "actionable": False, "changed": [], "unknown": []}
-        if not changed:
-            return {**data, "comparison": "unchanged"}, None
-        if any(r.id in baseline.landmarks for r, _ in changed):
-            self.discard(compare_to)
-            return {**data, "comparison": "unknown", "reason": "landmark_changed", "visual_required": True,
-                    "changed": [r.id for r, _ in changed if r.id in baseline.landmarks],
-                    "unknown": [r.id for r in baseline.regions if r.id not in baseline.landmarks]}, None
-        entries, sheet = _sheet(frame, changed)
-        return {**data, "comparison": "changed", "changed": [r.id for r, _ in changed], "regions": entries}, sheet
+
+        # Expiry or shutdown may run while assembling changed crops.
+        self._require_active(compare_to, baseline, invalidate=bool(landmarks))
+        return data, sheet

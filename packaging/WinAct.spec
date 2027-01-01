@@ -10,11 +10,13 @@ hidden = sorted(set(
        'win32process', 'win32security', 'win32event', 'win32ts',
        'win32clipboard', 'mss', 'PIL.Image', 'uvicorn.logging', 'uvicorn.loops.auto',
        'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto',
-       'uvicorn.lifespan.on']
+       'uvicorn.lifespan.on', 'winact_mcp.tools.gw2', 'winact_mcp.tools.poe2_currency']
 ))
+datas = collect_data_files('winact_mcp', include_py_files=True, excludes=['data/deployment-build.json'])
+datas += [(os.environ['WINACT_BUILD_STAMP'], 'winact_mcp/data')]
 a = Analysis([str(root / 'packaging/windows_desktop_entry.py')],
     pathex=[str(root / 'src')], binaries=[],
-    datas=collect_data_files('winact_mcp', include_py_files=True) + copy_metadata('mcp'),
+    datas=datas + copy_metadata('mcp'),
     hiddenimports=hidden, hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=['tkinter', 'matplotlib', 'pandas', 'pytest'], noarchive=False, optimize=0)
 pyz = PYZ(a.pure)

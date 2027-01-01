@@ -20,6 +20,7 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import InputSecurityError
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.operation_cancel import check_cancelled
+from winact_mcp.policy import public_redacted
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Rectangle
@@ -69,6 +70,36 @@ def tile_bounds(region: Rectangle) -> Rectangle:
 
 def _is_task_view(row: dict[str, Any]) -> bool:
     return (row.get("process", "").casefold(), row.get("title"), row.get("class_name")) == _SHELL
+
+
+def focus_diagnostic(backend: Any, hwnd: int, reason: str) -> dict[str, Any]:
+    """A follow-up observation, never proof of where any previous input went."""
+    route: dict[str, Any] = {"status": "unavailable"}
+    sample = getattr(backend, "window_routing", None)
+    if callable(sample):
+        try:
+            route = public_redacted({"status": "sampled", **sample(hwnd)})
+        except Exception:
+            # Focus recovery must preserve its original failure.
+            pass
+    instruction = "Check active_window. If needed, select the exact requested window through Windows."
+    if reason == "window_minimized" or route.get("target_status") == "minimized":
+        instruction = "Restore the target through Windows and confirm it is foreground."
+    elif route.get("same_pid_different_hwnd"):
+        instruction = (
+            "The foreground HWND differs even though the PID matches. If this is a replacement window, "
+            "release the old lease and acquire a new lease for the confirmed HWND/PID."
+        )
+    elif reason == "held_input":
+        instruction = "Release held inputs and confirm control is idle before resuming."
+    elif reason == "desktop_busy":
+        instruction = "Stop other desktop input before attempting focus recovery."
+    elif reason == "focus_ticket_unavailable":
+        instruction = "Recheck the lease and exact HWND/PID before starting a new focus recovery."
+    return {
+        "routing": route,
+        "next_step": f"{instruction} Take a fresh observe. Do not retry the original input.",
+    }
 
 
 class FocusRecovery:
@@ -205,11 +236,20 @@ class FocusRecovery:
         target = (hwnd, request.pid, request.process.casefold(), request.title)
         verify_prior = request.prior_input == "possibly_sent"
         data: dict[str, Any] = {"original_input_replayed": False, "verify_prior_result": verify_prior,
-                                "fresh_observe_required": True}
+                                "fresh_observe_required": True, "focus_step": request.step}
+        authorized = False
         owned: _Pending | None = None
         completed_preview = False
 
         def reply(status: str, error: str | None = None) -> ToolResultEnvelope:
+            if authorized and (error or status == "preview_required"):
+                if "routing" not in data:
+                    data.update(focus_diagnostic(self.context.backends["windows"], hwnd, error or status))
+            if status == "preview_required":
+                data["next_step"] = (
+                    "Request recovery preview with this ticket, or select the exact target through Windows. "
+                    "Take a fresh observe before input. Do not retry the original input."
+                )
             return ToolResultEnvelope(tool=_TOOL, status="unavailable" if error else "ok", text="",
                                       data={**data, "focus_recovery": status}, error=error)
 
@@ -231,9 +271,12 @@ class FocusRecovery:
         events = self.context.backends.get("foreground_events")
         journal = getattr(events, "journal", None)
 
-        def target_matches() -> bool:
-            return any(_identity(row) == target and row.get("visible") and not row.get("minimized")
-                       for row in windows(visible_only=False, limit=512))
+        def check_target() -> None:
+            row = next((row for row in windows(visible_only=False, limit=512) if _identity(row) == target), None)
+            if row is not None and row.get("minimized"):
+                raise FrameRefusal("window_minimized")
+            if row is None or not row.get("visible"):
+                raise FrameRefusal("target_mismatch")
 
         def deadline_for(*limits: float) -> float:
             sampled = time.monotonic()
@@ -252,6 +295,7 @@ class FocusRecovery:
                 raise FrameRefusal("control_lease_required")
             if hwnd <= 0 or hwnd == 0xFFFF or manager.target() != target[:2]:
                 raise FrameRefusal("target_mismatch")
+            authorized = True
             generation = manager.active_generation()
             assert generation is not None
             state = self.pending
@@ -267,8 +311,7 @@ class FocusRecovery:
                     self.pending = None
             elif request.ticket is not None or request.image_ref is not None or request.visual_confirmed:
                 raise FrameRefusal("invalid_focus_options")
-            if not target_matches():
-                raise FrameRefusal("target_mismatch")
+            check_target()
             foreground = _identity(active())
             guard(idle=False)
             if foreground == target:
@@ -281,8 +324,7 @@ class FocusRecovery:
                 guard()
 
                 def gate() -> None:
-                    if not target_matches():
-                        raise FrameRefusal("target_mismatch")
+                    check_target()
                     guard()
                     if _identity(active()) != foreground:
                         raise FrameRefusal("foreground_changed")
@@ -302,6 +344,8 @@ class FocusRecovery:
                     raise FrameRefusal("foreground_changed")
                 if result.error != "foreground_request_refused":
                     return reply("not_confirmed", result.error or "focus_not_confirmed")
+                if "routing" in result.data:
+                    data["routing"] = result.data["routing"]
                 self.pending = _Pending(secrets.token_hex(16), generation, target, foreground,
                                         verify_prior, time.monotonic() + _TTL)
                 data.update(ticket=self.pending.ticket, expires_in_ms=_TTL * 1000)
@@ -317,14 +361,7 @@ class FocusRecovery:
                 state.dialog = factory(target, now_deadline, lambda: (
                     manager.operation_generation() == generation and manager.remaining_ms() > 0
                 ))
-                try:
-                    row = self._foreground_preview(state, active, guard, now_deadline, data)
-                except FrameRefusal as exc:
-                    if str(exc) == "task_view_unavailable":
-                        data["next_step"] = ("Check active_window. If it is the requested window, take a fresh "
-                                             "observe. Otherwise select the verified window through Windows. "
-                                             "Do not retry the original input.")
-                    raise
+                row = self._foreground_preview(state, active, guard, now_deadline, data)
                 if _identity(row) == target:
                     guard(idle=False)
                     self._wait_foreground(active, target, target, now_deadline)
@@ -348,8 +385,9 @@ class FocusRecovery:
             check = FrameTarget(self.context.backends, lambda r: _capture_frame(self.context, region=r.as_monitor()))
             region = state.dialog.region
             current = check.observe(foreground[0], region, actionable=False, visible_regions=(tile_bounds(region),))
-            if current.region != state.screen or current.window.generation != state.topology or not target_matches():
+            if current.region != state.screen or current.window.generation != state.topology:
                 raise FrameRefusal("focus_preview_changed")
+            check_target()
             guard()
             if _identity(active()) != foreground:
                 raise FrameRefusal("focus_preview_changed")

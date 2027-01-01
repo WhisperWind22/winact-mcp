@@ -8,7 +8,7 @@ from tests.integration.test_checked_tools import rect, run
 from tests.integration.test_frame_action_geometry import CounterDesktop
 from winact_mcp.core import frame_target
 from winact_mcp.state import frames
-from winact_mcp.tools import checked
+from winact_mcp.tools import checked, checked_images
 
 
 @pytest.mark.parametrize('mode', ['full', 'delta', 'id_only'])
@@ -16,7 +16,7 @@ def test_image_reference_is_not_an_action_id_and_read_does_not_reissue_or_spend_
     d = CounterDesktop()
     clock = SimpleNamespace(now=20.0)
     clock.monotonic = lambda: clock.now
-    for module in (checked, frames, frame_target):
+    for module in (checked, checked_images, frames, frame_target):
         monkeypatch.setattr(module, 'time', clock)
 
     async def scenario(_, call):

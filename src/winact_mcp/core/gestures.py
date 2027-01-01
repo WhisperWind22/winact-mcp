@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 import re
 from string import ascii_lowercase, digits
 from typing import Any
 
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.action_engine import ActionDeliveryError, ActionPlan, bounded_action_receipt
+from winact_mcp.core.action_engine import ActionBackendError, ActionDeliveryError, ActionPlan
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.frame_target import same_pixels
@@ -64,6 +65,7 @@ class _Delivery:
     held: OwnerScopedHeldInputRegistry
     cursor: Point
     points: tuple[Point, ...]
+    counts: dict[str, int]
 
     def check(self, regions: tuple[Rectangle, ...] = (), mode: GuardMode = "off",
               guard: Rectangle | None = None) -> None:
@@ -100,18 +102,32 @@ class _Delivery:
             inputs.sleep(self.op.context, min(ms - elapsed, 50) / 1000)
             self.check()
 
+    def send_event(self, operation: Callable[[], None], requested: int = 1, *, stage: str,
+                   undo_down: Callable[[], bool] | None = None) -> None:
+        data = self.op.data
+        already_sent = self.counts["inserted"]
+        if not already_sent:
+            data["input_sent"] = None
+        try:
+            inputs.deliver_counted(operation, requested=requested, aggregate=self.counts, stage=stage)
+        except ActionDeliveryError as exc:
+            if undo_down is not None and exc.inserted == already_sent:
+                undo_down()
+            data["input_sent"] = exc.inserted > 0
+            raise
+        except ActionBackendError as exc:
+            if exc.inserted or already_sent:
+                data["input_sent"] = True
+            raise
+        data["input_sent"] = True
+
     def press_key(self, key: str) -> None:
         self.held.key_down(key, self.name)
-        try:
-            self.backend.key_down(key)
-        except ActionDeliveryError as exc:
-            if not exc.inserted:
-                self.held.key_up(key, self.name)
-            raise
-        self.op.data["input_sent"] = True
+        self.send_event(partial(self.backend.key_down, key), stage="key",
+                        undo_down=partial(self.held.key_up, key, self.name))
 
     def release_key(self, key: str) -> None:
-        self.backend.key_up(key)
+        self.send_event(partial(self.backend.key_up, key), stage="key")
         self.held.key_up(key, self.name)
 
     def batch(self, keys: tuple[str, ...], send: Callable[[], None], *, wheel: bool = False) -> None:
@@ -119,12 +135,14 @@ class _Delivery:
         for key in keys:
             self.held.key_down(key, self.name)
         total = 2 * len(keys) + int(wheel)
+        already_sent = self.counts["inserted"]
         try:
-            send()
+            self.send_event(send, total, stage="wheel" if wheel else "key")
         except ActionDeliveryError as exc:
             # Only the still-held prefix needs engine recovery. Never synthesize
             # releases for keys that the native batch did not actually press.
-            pending = min(exc.inserted, total - exc.inserted)
+            inserted = exc.inserted - already_sent
+            pending = min(inserted, max(0, total - inserted))
             for key in keys[pending:]:
                 self.held.key_up(key, self.name)
             raise
@@ -173,6 +191,7 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
                       additional_coordinates=coordinates[1:], expected_hwnd=frame.window.hwnd,
                       fail_on_mismatch=True, verification_enabled=False, max_retries=0, idempotent=False)
     refusal: str | None = None
+    counts = {"requested": 0, "inserted": 0}
     hits = screen
     if not screen:
         # Keys go to the foreground window even when the mouse is elsewhere.
@@ -185,7 +204,7 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
 
     def deliver(_: Any, held: OwnerScopedHeldInputRegistry) -> None:
         nonlocal refusal
-        delivery = _Delivery(op, backend, name, held, frame.cursor, hits)
+        delivery = _Delivery(op, backend, name, held, frame.cursor, hits, counts)
         try:
             delivery.check(regions, mode, guard)
             op.data["last_confirmed_step"] = "preflight"
@@ -197,7 +216,7 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
             if op.before_gesture:
                 op.before_gesture()
                 delivery.check()
-            op.data["input_sent"] = None
+            op.check_landmarks(delivery.cursor, hits)
             # As with a held modified click, recheck after pressing the chord and
             # before pressing the mouse; modifiers can change the target's UI.
             if modifiers:
@@ -205,9 +224,11 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
                     if index:
                         delivery.check()
                     delivery.press_key(key)
+                    op.data["last_confirmed_step"] = "modifier_pressed"
                 # Leave the full chord stable across application polling frames.
                 delivery.wait(modifier_lead_ms)
                 delivery.check(regions, mode, guard)
+                op.check_landmarks(delivery.cursor, hits)
             send(delivery)
             if modifiers:
                 delivery.wait(modifier_tail_ms)
@@ -219,14 +240,14 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
             refusal = str(exc)
             op.record_target_change(exc, op.delivery_stage())
             raise
-        except ActionDeliveryError as exc:
-            op.data["input_sent"] = bool(op.data.get("input_sent") or exc.inserted)
-            raise
 
     result = inputs.execute_input_plan(context, plan, deliver_fn=deliver, backend_resolver=lambda _: backend)
-    op.data["action_receipt"] = bounded_action_receipt(result)
+    op.record_action_receipt(result, {**counts, "stage": tool} if counts["requested"] else None)
+    if tool == "drag" and "drag" in op.data and result.cleanup.get("remaining_count") == 0:
+        op.data["drag"]["released"] = True
     if result.status != "COMPLETED":
-        error = refusal or result.status.lower()
+        native = result.evidence.get("failed_batch")
+        error = refusal or (native["status"] if native is not None else result.status).lower()
         if refusal is None:
             op.diagnose_target_refusal(error, op.delivery_stage(), *hits)
         raise FrameRefusal(error)
@@ -250,7 +271,7 @@ def scroll(op: CheckedAction, point: Point, direction: str, steps: int, interval
                 else:
                     d.check()
             d.batch(modifiers, notch, wheel=True)
-            op.data.update(input_sent=True, steps_sent=index + 1)
+            op.data.update(steps_sent=index + 1, last_confirmed_step="wheel_step_sent")
 
     _execute(op, "scroll", {"x": x, "y": y, "clicks": steps, "direction": direction},
              guard, guard_mode, send, points=(point,), keys=modifiers)
@@ -314,7 +335,9 @@ def type_text(op: CheckedAction, text: str, method: str, clear_first: bool, guar
         if method == "clipboard":
             d.batch(("ctrl", "v"), lambda: d.backend.hotkey("ctrl", "v"))
         else:
-            d.backend.type_text(text)
+            # Win32 uses a down/up pair for every UTF-16 code unit.
+            d.send_event(partial(d.backend.type_text, text), 2 * (len(text) + sum(ord(char) > 0xFFFF for char in text)),
+                         stage="unicode")
 
     _execute(op, "type_text", {"text_length": len(text), "clear_first": clear_first, "method": method},
              guard, guard_mode, send, keys=keys)
@@ -322,6 +345,7 @@ def type_text(op: CheckedAction, text: str, method: str, clear_first: bool, guar
 
 def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: int,
          guard: Rectangle | None, guard_mode: GuardMode, *, modifiers: Sequence[str] = (),
+         motion: str = "absolute",
          modifier_lead_ms: int = DEFAULT_MODIFIER_DWELL_MS,
          modifier_tail_ms: int = DEFAULT_MODIFIER_DWELL_MS) -> None:
     if button not in {"left", "right", "middle"} or not 0 <= duration_ms <= 5000:
@@ -331,28 +355,49 @@ def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: 
     _validate_modifiers(modifiers)
     keys = tuple(key.lower() for key in modifiers)
     origin, dest = op.frame.screen(start), op.frame.screen(end)
+    relative = motion == "relative"
+    if motion not in ("absolute", "relative") or relative and (
+        guard_mode != "strict" or not guard or min(guard.width, guard.height) < 3
+        or not (guard.left <= start[0] < guard.left + guard.width
+                and guard.top <= start[1] < guard.top + guard.height)
+    ):
+        raise FrameRefusal("relative_drag_requires_strict_start_guard")
+    report: dict[str, Any] = {"motion": motion, "button": button, "sent_delta": [0, 0],
+                              "moves_sent": 0, "released": None}
+    op.data["drag"] = report
 
     def send(d: _Delivery) -> None:
+        if relative and (d.name != "sendinput" or not callable(getattr(d.backend, "move_rel", None))):
+            raise FrameRefusal("relative_drag_requires_sendinput")
         d.held.mouse_down(button, d.name)
-        try:
-            d.backend.mouse_down(button=button)
-        except ActionDeliveryError as exc:
-            if not exc.inserted:
-                d.held.mouse_up(button, d.name)
-            raise
+        d.send_event(partial(d.backend.mouse_down, button=button), stage="drag_down",
+                     undo_down=lambda: d.held.mouse_up(button, d.name))
+        report["released"] = False
         op.data.update(input_sent=True, last_confirmed_step="pressed")
-        moves = inputs._drag_steps(*origin, *dest, duration_ms / 1000, 0)
-        for x, y, delay in moves:
+        previous = origin
+        for x, y, delay in inputs._drag_steps(*origin, *dest, duration_ms / 1000, 0):
             if delay:
                 inputs.sleep(op.context, delay)
             d.points = (d.cursor, (x, y), dest)
             d.check()
-            d.backend.move_to(x, y, 0.0)
-            d.cursor = (x, y)
-        d.points = (dest,)
+            if relative:
+                dx, dy = x - previous[0], y - previous[1]
+                if not dx and not dy:
+                    continue
+                d.send_event(partial(d.backend.move_rel, dx, dy, 0.0), stage="drag_move")
+            else:
+                d.send_event(partial(d.backend.move_to, x, y, 0.0), stage="drag_move")
+            previous = (x, y)
+            report.update(sent_delta=[x-origin[0], y-origin[1]], moves_sent=report["moves_sent"] + 1)
+            # Relative counts are not physical pixels (acceleration, game cursor lock).
+            d.cursor = op.target.cursor() if relative else previous
+            if relative:
+                op.frame.screen((d.cursor[0]-op.frame.region.left, d.cursor[1]-op.frame.region.top))
+        d.points = (d.cursor,)
         d.check()
-        d.backend.mouse_up(button=button)
+        d.send_event(partial(d.backend.mouse_up, button=button), stage="drag_up")
         d.held.mouse_up(button, d.name)
+        report["released"] = True
         op.data["last_confirmed_step"] = "input_sent"
 
     _execute(op, "drag", {"button": button, "start_x": origin[0], "start_y": origin[1],

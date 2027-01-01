@@ -9,9 +9,9 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated, Any, cast
 
-from pydantic import Field
+from pydantic import Field, StrictInt
 
-from winact_mcp.backends.win32 import ForegroundRequestRefused
+from winact_mcp.backends.win32 import ForegroundRequestRefused, _WindowUnavailable
 from winact_mcp.config.settings import is_path_allowed, normalize_policy_mode
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import ActionPlan, InputSecurityError
@@ -28,7 +28,7 @@ from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FrameRefusal
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler, bind_tool_handler
-from winact_mcp.tools.focus import FocusRequest, recovery_state
+from winact_mcp.tools.focus import FocusRequest, focus_diagnostic, recovery_state
 
 
 def _json(data: dict[str, Any] | list[Any]) -> str:
@@ -353,7 +353,7 @@ def active_window(context: ToolContext) -> ToolResultEnvelope:
         window = _backend(context).active_window()
     except Exception as exc:
         reason = getattr(exc, "public_code", None)
-        if reason not in ("no_foreground", "foreground_changed", "process_unavailable"):
+        if reason not in ("no_foreground", "foreground_changed", "process_unavailable", "window_minimized"):
             reason = "foreground_unavailable"
     else:
         hwnd = window.get("hwnd") if isinstance(window, Mapping) else None
@@ -363,6 +363,8 @@ def active_window(context: ToolContext) -> ToolResultEnvelope:
             reason = "foreground_unavailable"
         elif not isinstance(window.get("process"), str) or not window["process"].strip():
             reason = "process_unavailable"
+        elif window.get("minimized") is True:
+            reason = "window_minimized"
         else:
             return _ok("active_window", {"status": "ok", "window": window})
     return public_envelope(
@@ -384,6 +386,30 @@ def hit_test(context: ToolContext, x: int, y: int) -> ToolResultEnvelope:
         return _ok("hit_test", data)
     except Exception as exc:
         return _error("hit_test", exc)
+
+
+_Pixel = Annotated[StrictInt, Field(ge=-(2**31), lt=2**31)]
+
+
+def window_routing(
+    context: ToolContext,
+    hwnd: Annotated[StrictInt, Field(gt=0, lt=2**64, description="Exact top-level window handle to inspect.")],
+    x: Annotated[_Pixel | None, Field(description="Physical screen X; omit both coordinates to use the cursor.")] = None,
+    y: Annotated[_Pixel | None, Field(description="Physical screen Y; omit both coordinates to use the cursor.")] = None,
+) -> ToolResultEnvelope:
+    """Read visual obstruction, keyboard focus and mouse routing without sending input."""
+    tool = "window_routing"
+    if hwnd == 0xFFFF:
+        return sanitized_error(tool, "invalid_hwnd")
+    if (x is None) != (y is None):
+        return sanitized_error(tool, "point_requires_both_coordinates")
+    try:
+        sample = getattr(_backend(context), "window_routing", None)
+        if not callable(sample):
+            return sanitized_error(tool, "routing_unavailable", status="unavailable")
+        return public_envelope(tool, {"status": "ok", **sample(hwnd, x, y)})
+    except Exception as exc:
+        return _error(tool, exc)
 
 
 def uia_snapshot(
@@ -533,6 +559,10 @@ def _window_action(
         except ForegroundRequestRefused:
             foreground_refused = True
             raise
+        except _WindowUnavailable as exc:
+            if op == "foreground":
+                activation_prevented = exc.public_code
+            raise
         if close_resources is not None:
             request_status = "delivered"
         if isinstance(result, Mapping):
@@ -562,13 +592,14 @@ def _window_action(
         first_after = False
         return observed or {"verification": "unavailable"}
 
-    def _foreground_refusal(receipt: dict[str, Any]) -> ToolResultEnvelope:
+    def _foreground_refusal(code: str, receipt: dict[str, Any]) -> ToolResultEnvelope:
         return public_envelope(tool, {
-            "status": "error", "error": "foreground_request_refused",
-            "action_status": "FOREGROUND_REQUEST_REFUSED",
+            "status": "error", "error": code,
+            "action_status": code.upper(),
             "target_state": _window_observation(context, hwnd),
+            **focus_diagnostic(_backend(context), hwnd, code),
             **receipt,
-        }, envelope_status="unavailable", error="foreground_request_refused")
+        }, envelope_status="unavailable", error=code)
 
     if engine is None:
         try:
@@ -578,11 +609,17 @@ def _window_action(
                 data.update(_close_details({}))
             return _ok(tool, data)
         except (FrameRefusal, ControlLeaseExpiredError) as exc:
+            if activation_prevented == "window_minimized":
+                return _foreground_refusal(activation_prevented, {})
             return sanitized_error(tool, str(exc))
         except InputSecurityError as exc:
             return sanitized_error(tool, exc.status)
         except ForegroundRequestRefused:
-            return _foreground_refusal({})
+            return _foreground_refusal("foreground_request_refused", {})
+        except _WindowUnavailable as exc:
+            if op == "foreground":
+                return _foreground_refusal(exc.public_code, {})
+            return _error(tool, exc)
         except Exception as exc:
             error = _error(tool, exc)
             if close_resources is None:
@@ -616,10 +653,14 @@ def _window_action(
         if close_resources is not None:
             receipt.update(_close_details(result.evidence))
         if foreground_refused:
-            return _foreground_refusal(receipt)
+            return _foreground_refusal("foreground_request_refused", receipt)
+        if activation_prevented == "window_minimized":
+            return _foreground_refusal(activation_prevented, receipt)
         if activation_prevented is not None:
             return sanitized_error(tool, activation_prevented)
         if status not in _SUCCESSFUL_ENGINE_STATUSES:
+            if op == "foreground" and status == "VERIFICATION_FAILED":
+                receipt.update(focus_diagnostic(_backend(context), hwnd, "focus_not_confirmed"))
             return _engine_failure(tool, status, receipt)
         data = {
             "status": status,
@@ -667,7 +708,13 @@ def _activate(context: ToolContext, hwnd: int, control_lease_token: str | None,
         if target is None:
             return _window_action(context, tool, hwnd, "foreground")
         if hwnd != target[0]:
-            return sanitized_error(tool, "target_mismatch")
+            return public_envelope(tool, {
+                "status": "error", "error": "target_mismatch",
+                "lease_target": {"hwnd": target[0], "process_id": target[1]},
+                "requested_hwnd": hwnd,
+                "next_step": "The lease is bound to its exact HWND/PID. For a replacement window, verify "
+                             "the new HWND/PID, release the old lease, acquire a new lease, and take a fresh observe.",
+            }, envelope_status="error", error="target_mismatch")
         if not context.check_policy(tool, {"hwnd": hwnd}):
             return policy_refusal(tool, "policy_denied")
         if any(inputs.registry(context).snapshot()["counts"].values()):
@@ -677,12 +724,14 @@ def _activate(context: ToolContext, hwnd: int, control_lease_token: str | None,
             # Window state has no PID; enumerate current HWND/PID pairs, not
             # cached discovery data, immediately before requesting activation.
             try:
-                owned = any((row.get("hwnd"), row.get("process_id")) == target
-                            for row in backend.list_windows(visible_only=False, limit=512))
+                owned = next((row for row in backend.list_windows(visible_only=False, limit=512)
+                              if (row.get("hwnd"), row.get("process_id")) == target), None)
             except Exception as exc:
                 raise FrameRefusal("target_mismatch") from exc
-            if not owned:
+            if owned is None or owned.get("visible") is False:
                 raise FrameRefusal("target_mismatch")
+            if owned.get("minimized") is True:
+                raise FrameRefusal("window_minimized")
             inputs.check_input_security(context)
             manager.check_expiry()
             if focus_gate is not None:
@@ -723,6 +772,7 @@ def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:
         "window_list": bind_tool_handler(window_list, context),
         "active_window": bind_tool_handler(active_window, context),
         "hit_test": bind_tool_handler(hit_test, context),
+        "window_routing": bind_tool_handler(window_routing, context),
         "uia_snapshot": bind_tool_handler(uia_snapshot, context),
         "launch_app": bind_tool_handler(launch_app, context),
         "window_activate": bind_tool_handler(window_activate, context),
@@ -739,6 +789,7 @@ __all__ = [
     "window_list",
     "active_window",
     "hit_test",
+    "window_routing",
     "uia_snapshot",
     "launch_app",
     "window_activate",

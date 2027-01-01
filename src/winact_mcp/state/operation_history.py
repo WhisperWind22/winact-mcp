@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 import time
@@ -14,6 +15,7 @@ class _Receipt:
     expires: float
     owner: bytes
     fields: dict[str, Any]
+    steps: tuple[dict[str, Any], ...]
 
 
 def _state(data: dict[str, Any], error: str | None) -> str:
@@ -55,14 +57,24 @@ class OperationHistory:
         if "processed" in data:
             fields.update(start_index=data["start_index"], processed=data["processed"],
                           next_index=data["next_index"], requested=data["requested"])
-        self._entries[frame_id] = _Receipt(now + 300, sha256(token.encode()).digest(), fields)
+        for key in ("confirmed_input_events", "stopped_step", "stopped_at", "retry_guidance"):
+            if key in data:
+                fields[key] = data[key]
+        steps: tuple[dict[str, Any], ...] = ()
+        if tool == "action_sequence":
+            steps = tuple({key: row[key] for key in (
+                "index", "type", "status", "stopped_at", "input_sent", "confirmed_input_events",
+                "last_confirmed_step", "effect_verified", "effect_status", "task_result", "transition_outcome",
+                "window_before", "window_after", "steps_sent", "clipboard_written",
+            ) if key in row} for row in data.get("steps", ()))
+        self._entries[frame_id] = _Receipt(now + 300, sha256(token.encode()).digest(), fields, deepcopy(steps))
 
-    def lookup(self, token: str, frame_id: str) -> dict[str, Any]:
+    def lookup(self, token: str, frame_id: str, *, include_steps: bool = False) -> dict[str, Any]:
         self._expire(time.monotonic())
         entry = self._entries.get(frame_id)
         if not entry or entry.owner != sha256(token.encode()).digest():
             return {"state": "unknown"}
-        return entry.fields.copy()
+        return {**entry.fields, "steps": list(deepcopy(entry.steps))} if include_steps and entry.steps else entry.fields.copy()
 
     def recent(self, token: str) -> list[dict[str, Any]]:
         self._expire(time.monotonic())

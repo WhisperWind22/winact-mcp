@@ -248,3 +248,31 @@ def test_invalid_effect_space_has_safe_action_path(location, field, profile):
         asyncio.run(scenario())
     finally:
         desktop.lease.close()
+
+
+def test_verified_panel_switch_does_not_authorize_a_click_from_the_previous_panel():
+    class Tabs(Buttons):
+        def modified_click(self, button, modifiers):
+            super().modified_click(button, modifiers)
+            self.pixels[:4, :4] = 155
+            self.pixels[8:12, 12:16] = 70
+
+    desktop = Tabs()
+
+    async def scenario(observe, call):
+        frame = await observe(guard_regions=[rect(0, 0)])
+        result, _ = await call("action_sequence", **desktop.args(frame, "strict"), stop_on_error=False, actions=[
+            {**CLICK, "verify_state": occupied()}, {"type": "click", "x": 32, "y": 18},
+        ])
+        assert result["error"] == "guard_changed"
+        data = result["data"]
+        assert data["input_sent"] and not data["effect_verified"]
+        assert data["task_result"] == "unknown"
+        assert data["last_confirmed_step"] == "step_0"
+        switch, stale = data["steps"]
+        assert switch["task_result"] == "verified" and switch["confirmation"] == "verified"
+        assert stale["input_sent"] is False and stale["confirmation"] == "not_sent"
+        assert stale["guard_check"]["source"] == "explicit_landmark"
+        assert desktop.events == [((-34, 8), "left", ())]
+
+    run(desktop, scenario)

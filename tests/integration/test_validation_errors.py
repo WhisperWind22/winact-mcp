@@ -1,11 +1,16 @@
 """Invalid tool arguments get safe, actionable errors before execution."""
 
 import asyncio
+import logging
+import traceback
+
+from mcp.server.fastmcp.exceptions import ToolError
 
 from mcp.shared.memory import create_connected_server_and_client_session
 import pytest
 
 from winact_mcp.server import AppConfig, create_app
+from winact_mcp.diagnostics.log_policy import private_transport_logs
 from winact_mcp.tools.checked import _Checked
 
 SECRET_FIELD = "private_parameter_123"  # pragma: allowlist secret -- Synthetic redaction sentinel.
@@ -102,5 +107,81 @@ def test_ambiguous_or_untrusted_validation_path_reports_only_the_parent():
             await assert_refusal(client, "server_info", {"known_schemas": {SECRET_FIELD: 123}},
                                  "known_schemas", "invalid_value")
             await assert_refusal(client, "screenshot", {"target": [SECRET_VALUE]}, "target", "invalid_value")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("profile", ["full", "poe2"])
+def test_keypress_duration_boundary_never_echoes_lease(profile, monkeypatch, caplog):
+    """Exercise the server transport, independently of client argument diagnostics."""
+    from winact_mcp.tools.checked_images import _image
+
+    calls = []
+
+    def range_accepted(*args, **kwargs):
+        calls.append(True)
+        return _image("keypress_checked", {"input_sent": False}, error="test_execution_stopped")
+
+    monkeypatch.setattr(_Checked, "_run", range_accepted)
+
+    async def scenario():
+        app = create_app(AppConfig(tool_profile=profile, enabled_extensions=frozenset({"checked"})))
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            args = {"frame_id": "unused", "control_lease_token": TOKEN, "key": "esc"}
+            rejected = await client.call_tool("keypress_checked", {**args, "duration_ms": 5001})
+            assert rejected.isError
+            assert rejected.structuredContent["error"] == "validation_failed"
+            assert rejected.structuredContent["data"] == {
+                "field": "duration_ms", "reason": "out_of_range",
+                "minimum": 0, "maximum": 5000, "input_sent": False,
+            }
+            assert "5000" in rejected.content[0].text
+            assert not calls
+            # Stop at the handler boundary; never construct a Windows backend.
+            accepted = await client.call_tool("keypress_checked", {**args, "duration_ms": 5000})
+            assert accepted.structuredContent["error"] != "validation_failed"
+            assert TOKEN not in rejected.model_dump_json() + accepted.model_dump_json()
+            tool = app._tool_manager.get_tool("keypress_checked")
+            assert tool.parameters["properties"]["duration_ms"]["maximum"] == 5000
+
+    # Match the CLI-owned logging scope, including SDK debug wire messages.
+    with caplog.at_level(logging.DEBUG), private_transport_logs():
+        asyncio.run(scenario())
+    assert calls == [True]
+    assert TOKEN not in caplog.text
+
+
+def test_sdk_validation_trace_omits_nested_arguments(execution_calls):
+    app = create_app(AppConfig(tool_profile="full", enabled_extensions=frozenset({"checked"})))
+    tool = app._tool_manager.get_tool("keypress_checked")
+    nested = {"original": {"control_lease_token": TOKEN}, "normalized": {"control_lease_token": SECRET_VALUE}}
+    with pytest.raises(ToolError) as caught:
+        asyncio.run(tool.run({"frame_id": "unused", "key": "esc", "control_lease_token": nested}))
+    trace = "".join(traceback.format_exception(caught.value))
+    assert "control_lease_token" in trace
+    assert "input_value=" not in trace
+    assert TOKEN not in trace and SECRET_VALUE not in trace
+    assert not execution_calls
+
+
+def test_handler_validation_error_does_not_claim_no_input(monkeypatch):
+    from pydantic import TypeAdapter
+
+    def fail_after_dispatch(*args, **kwargs):
+        TypeAdapter(int).validate_python(SECRET_VALUE)
+
+    monkeypatch.setattr(_Checked, "_run", fail_after_dispatch)
+
+    async def scenario():
+        app = create_app(AppConfig(tool_profile="full", enabled_extensions=frozenset({"checked"})))
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            result = await client.call_tool("keypress_checked", {
+                "frame_id": "unused", "key": "esc", "control_lease_token": TOKEN,
+            })
+            assert result.structuredContent["error"] == "tool_execution_failed"
+            assert "input_sent" not in result.structuredContent["data"]
+            assert SECRET_VALUE not in result.model_dump_json()
 
     asyncio.run(scenario())

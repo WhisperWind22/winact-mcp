@@ -81,7 +81,7 @@ do not enable input.
 
 With a newly built bundle, `-Extensions wow,poe2` is equivalent to
 `-EnableWow -EnablePoe2`. Use lowercase canonical names from the bundle's
-`desktop_extensions` list (`wow`, `checked`, `inventory`, `poe2`); the CLI
+`desktop_extensions` list (`wow`, `checked`, `inventory`, `poe2`, `gw2`); the CLI
 alias `game` and stdio-only `semantic` are not installer options. Unknown
 names are rejected before signing or changing tasks. Use the existing switches
 with older bundles that have no extension list.
@@ -121,10 +121,12 @@ verify `observe_regions` with two known visible HWND/PID pairs and confirm that
 an unavailable target returns a reason without contributing pixels or changing
 focus. A transport handshake is not a Windows Graphics Capture test.
 
-The installer leaves the new watchdog disabled until acceptance. Run the
-protected `windows_desktop_watchdog.ps1 -HealthOnly` first; it supports stateless
-HTTP initialization and checks repository build identity. Then enable
-`CodexMcpServerWatchdog`. It starts a stopped, verified task only when both
+After both listeners start, installation requires a new successful run of
+`CodexMcpServerWatchdog` for this installation. A stale task result is not a
+receipt. The check verifies the protected configuration, processes, build
+identity and HTTP MCP discovery, including the full `tool_help` contract for
+PoE 2. A failed switch restores the protected snapshot. Verify SSE separately.
+The watchdog starts a stopped, verified task only when both
 server ports are free. It does not terminate a running server on a busy or
 failed probe; inspect its logs and verify that no lease or input is active
 before manually restarting an unresponsive server.

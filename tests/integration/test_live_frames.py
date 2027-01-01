@@ -9,7 +9,7 @@ from tests.integration.test_checked_tools import Desktop, GUARD, MOVE, rect, run
 from winact_mcp.backends.capture import CaptureFrame
 from winact_mcp.core import frame_target
 from winact_mcp.state import frames
-from winact_mcp.tools import checked
+from winact_mcp.tools import checked_images
 
 
 async def press(call, desktop, observation, **options):
@@ -126,7 +126,7 @@ def test_image_encoding_failure_preserves_prior_evidence_but_focus_loss_does_not
 
     async def scenario(observe, call):
         first, second = await observe(), await observe()
-        monkeypatch.setattr(checked, "_MAX_BINARY_BYTES", 1)
+        monkeypatch.setattr(checked_images, "_MAX_BINARY_BYTES", 1)
         failed, _ = await call("observe", hwnd=10, image_format="jpeg")
         assert failed["error"] == "image_unavailable"
         assert (await press(call, desktop, first))["status"] == "ok"

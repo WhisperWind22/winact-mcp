@@ -12,6 +12,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
+from mcp.shared.exceptions import UrlElicitationRequiredError
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 from pydantic import ValidationError
 
@@ -61,7 +62,7 @@ def _schema(value: Any, *, brief: bool = False) -> Any:
             for key, item in value.items()
             if not (brief and key == "$defs")
             and not (isinstance(item, str) and (key == "title" or brief and key == "description"))
-            and not (brief and key == "default" and item is None)
+            and not (brief and key == "default" and (item is None or item is False))
             and not (brief and key == "type" and item == "string" and "enum" in value
                      and all(isinstance(v, str) for v in value["enum"]))}
 
@@ -302,9 +303,14 @@ class LeaseMCP(FastMCP):
 
         @wraps(handler)
         async def invoke(**kwargs: Any) -> Any:
-            result = handler(**kwargs)
-            if inspect.isawaitable(result):
-                result = await result
+            try:
+                result = handler(**kwargs)
+                if inspect.isawaitable(result):
+                    result = await result
+            except ValidationError:
+                # Handler validation can fail after input. Never classify that
+                # as a pre-dispatch refusal or expose the invalid payload.
+                raise ToolError("tool_execution_failed") from None
             remaining = self._lease.remaining_ms()
             if self._compact:
                 # Preserve image blocks without duplicating structured data as text.
@@ -324,13 +330,15 @@ class LeaseMCP(FastMCP):
             setattr(invoke, "__signature__", signature.replace(return_annotation=CompactResult))
         return invoke
 
-    def _tool_error(self, name: str, reason: str, *, data: dict[str, Any] | None = None) -> CallToolResult:
+    def _tool_error(self, name: str, reason: str, *, data: dict[str, Any] | None = None,
+                    message: str | None = None) -> CallToolResult:
         # The SDK's raw validation message can include the entire argument map.
         payload = {"tool": name, "status": "error", "error": reason, "data": data or {},
                    "lease_remaining_ms": self._lease.remaining_ms()}
+        message = message or reason
         if not self._compact:
-            payload["text"] = reason
-        return CallToolResult(isError=True, content=[TextContent(type="text", text=reason)],
+            payload["text"] = message
+        return CallToolResult(isError=True, content=[TextContent(type="text", text=message)],
                               structuredContent=payload)
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
@@ -388,33 +396,53 @@ class LeaseMCP(FastMCP):
         })
 
     async def _dispatch(self, name: str, arguments: dict[str, Any]) -> Any:
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:
+            return self._tool_error(name, "unknown_tool")
+        metadata = tool.fn_metadata
+        # Use the SDK's generated argument model and normalization, but catch
+        # validation here, before Tool.run interpolates raw inputs into ToolError.
         try:
-            return await super().call_tool(name, arguments)
-        except ToolError as exc:
-            if isinstance(exc.__cause__, ValidationError):
-                errors = exc.__cause__.errors(include_input=False, include_context=False, include_url=False)
-                if name == "action_sequence":
-                    for error in errors:
-                        loc = error["loc"]
-                        if (len(loc) in (3, 4) and loc[0] == "actions" and isinstance(loc[1], int)
-                                and loc[-1] == "effect_space"):
-                            return self._effect_space_error("validation_failed", loc[1])
-                tool = self._tool_manager.get_tool(name)
-                if tool is not None and errors:
-                    first = errors[0]
-                    code = first["type"]
-                    options = self._catalog.get(name, {}).get("options", ())
-                    data = _validation_details(tool.parameters, first["loc"], code, options)
-                    return self._tool_error(name, "validation_failed", data=data)
+            validated = metadata.arg_model.model_validate(metadata.pre_parse_json(arguments))
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False, include_context=False, include_url=False)
+            if name == "action_sequence":
+                for error in errors:
+                    loc = error["loc"]
+                    if (len(loc) in (3, 4) and loc[0] == "actions" and isinstance(loc[1], int)
+                            and loc[-1] == "effect_space"):
+                        return self._effect_space_error("validation_failed", loc[1])
+            if not errors:
                 return self._tool_error(name, "validation_failed")
-            if exc.__cause__ is None:
-                return self._tool_error(name, "unknown_tool")
-            # Keep direct Python exception semantics; never expose SDK exception
-            # details or imply a failed handler is safe to replay over MCP.
+            first = errors[0]
+            options = self._catalog.get(name, {}).get("options", ())
+            data: dict[str, Any] = _validation_details(tool.parameters, first["loc"], first["type"], options)
+            if (name == "keypress_checked" and data["field"] == "duration_ms"
+                    and data["reason"] == "out_of_range"):
+                duration = tool.parameters["properties"]["duration_ms"]
+                data.update(minimum=duration["minimum"], maximum=duration["maximum"], input_sent=False)
+                return self._tool_error(name, "validation_failed", data=data, message=(
+                    f"validation_failed: {name}.duration_ms "
+                    f"({duration['minimum']}..{duration['maximum']} ms, input_sent=false)"
+                ))
+            return self._tool_error(name, "validation_failed", data=data)
+        context = self.get_context()
+        try:
+            kwargs = validated.model_dump_one_level()
+            if tool.context_kwarg is not None:
+                kwargs[tool.context_kwarg] = context
+            result = await tool.fn(**kwargs) if tool.is_async else tool.fn(**kwargs)
+            return metadata.convert_result(result)
+        except UrlElicitationRequiredError:
+            raise
+        except Exception:
+            # A handler or response validation failure can happen after input.
+            # Preserve direct-call exception semantics without formatting either
+            # the original exception or any of its potentially private inputs.
             try:
-                self.get_context().request_context
+                context.request_context
             except ValueError:
-                raise exc from None
+                raise ToolError("tool_execution_failed") from None
             return self._tool_error(name, "tool_execution_failed")
 
 

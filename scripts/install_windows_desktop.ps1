@@ -195,6 +195,45 @@ function Stop-VerifiedServer($Manifest) {
         foreach ($owned in $ownedProcesses) { $owned.Dispose() }
     }
 }
+function Wait-FreshWatchdog([string]$ReceiptPath, [string]$InstallId) {
+    $watchdogName = 'CodexMcpServerWatchdog'
+    $startup = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $listeners = @(Get-NetTCPConnection -LocalPort 8766,8767 -State Listen -ErrorAction SilentlyContinue)
+        if (($listeners.LocalPort -contains 8766) -and ($listeners.LocalPort -contains 8767)) { break }
+        if ($startup.Elapsed.TotalSeconds -ge 20) { throw 'Installed server did not open both service ports' }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
+
+    $previousRun = (Get-ScheduledTaskInfo -TaskName $watchdogName).LastRunTime
+    # Scheduler records its last run at whole-second resolution.
+    $requested = (Get-Date).AddMilliseconds(-999)
+    Enable-ScheduledTask -TaskName $watchdogName | Out-Null
+    Start-ScheduledTask -TaskName $watchdogName
+    $probe = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 500
+        $info = Get-ScheduledTaskInfo -TaskName $watchdogName
+        if ($info.LastRunTime -gt $previousRun -and $info.LastRunTime -ge $requested -and
+            (Get-ScheduledTask -TaskName $watchdogName).State -eq 'Ready') {
+            if ($info.LastTaskResult -ne 0) { throw "Fresh watchdog check failed (task result $($info.LastTaskResult))" }
+            if (-not (Test-Path -LiteralPath $ReceiptPath -PathType Leaf) -or
+                (Get-Content -LiteralPath $ReceiptPath -Raw).Trim() -cne $InstallId) { throw 'Fresh watchdog did not verify this installation' }
+            return
+        }
+    } while ($probe.Elapsed.TotalSeconds -lt 125)
+    throw 'Fresh watchdog check did not complete'
+}
+
+function Stop-InstalledWatchdog {
+    $name = 'CodexMcpServerWatchdog'
+    $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+    if ($task) {
+        Disable-ScheduledTask -TaskName $name | Out-Null
+        Stop-ScheduledTask -TaskName $name
+    }
+}
+
 function Restore-Installation([string]$Backup, $Candidate = $null) {
     # Restore only installer-owned snapshots under the protected state directory.
     if ([IO.Path]::GetFullPath($Backup).TrimEnd('\') -notlike "$stateRoot\backups\*") { throw 'Backup must be in the protected backup directory' }
@@ -203,8 +242,9 @@ function Restore-Installation([string]$Backup, $Candidate = $null) {
     $active = Read-Manifest
     $activeTask = Get-ScheduledTask -TaskName CodexMcpServer -ErrorAction SilentlyContinue
     if ($Candidate -and $activeTask -and $activeTask.Actions[0].Execute -eq $Candidate.installed_exe) { $active = $Candidate }
+    Stop-InstalledWatchdog
     Stop-VerifiedServer $active
-    foreach ($name in $taskNames) {
+    foreach ($name in @('CodexMcpServer','CodexMcpUacBroker')) {
         $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
         if ($task) { Disable-ScheduledTask -TaskName $name | Out-Null; Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue }
     }
@@ -236,8 +276,18 @@ if ($ProductVersion -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$' -or $SourceCommit -
 Assert-NoLinks $DistRoot
 Assert-NoLinks $ConfigPath
 $sourceExe = Join-Path $DistRoot 'WinAct.exe'
-$extensionArguments = Get-DesktopExtensionArguments $Extensions (Join-Path $DistRoot '_internal\winact_mcp\data\deployment-build.json')
+$stampPath = Join-Path $DistRoot '_internal\winact_mcp\data\deployment-build.json'
+$extensionArguments = Get-DesktopExtensionArguments $Extensions $stampPath
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf) -or -not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) { throw 'Executable or private config missing' }
+if (Test-Path -LiteralPath $stampPath -PathType Leaf) {
+    $build = Get-Content -LiteralPath $stampPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($build.source_commit -ne $SourceCommit -or $build.source_sha256 -ne $SourceSha256 -or
+        ($build.product_version -and $build.product_version -cne $ProductVersion)) { throw 'Bundle provenance or version mismatch' }
+    if ($null -ne $build.native_window_capture -and
+        ([bool]$build.native_window_capture -ne (Test-Path -LiteralPath (Join-Path $DistRoot 'winact-native.exe') -PathType Leaf))) {
+        throw 'Native capture helper does not match bundle declaration'
+    }
+}
 Assert-WindowlessExecutable $sourceExe
 $cert = Get-Item "Cert:\LocalMachine\My\$SigningThumbprint" -ErrorAction Stop
 if (-not $cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date)) { throw 'Existing signing certificate unavailable or expired' }
@@ -292,8 +342,7 @@ $candidate = [pscustomobject]@{ installed_exe=$installedExe; sha256=$hash }
 $switched = $false
 $script:serverStopIssued = $false
 try {
-    $watchdog = Get-ScheduledTask -TaskName CodexMcpServerWatchdog -ErrorAction SilentlyContinue
-    if ($watchdog) { Disable-ScheduledTask -TaskName CodexMcpServerWatchdog | Out-Null; Stop-ScheduledTask -TaskName CodexMcpServerWatchdog -ErrorAction SilentlyContinue }
+    Stop-InstalledWatchdog
     Stop-VerifiedServer $previous
     $switched = $true
     New-Item -ItemType Directory -Path $configRoot -Force | Out-Null
@@ -341,28 +390,36 @@ try {
     Register-ScheduledTask -TaskName CodexMcpUacBroker -Action $brokerAction -Principal $brokerPrincipal -Settings $brokerSettings -Force | Out-Null
     $watchdogAction = New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\wscript.exe') -Argument ('//B //Nologo "' + $watchdogLauncherPath + '"')
     $watchdogTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
-    $watchdogSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+    $watchdogSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName CodexMcpServerWatchdog -Action $watchdogAction -Trigger $watchdogTrigger -Principal $serverPrincipal -Settings $watchdogSettings -Force | Out-Null
     Disable-ScheduledTask -TaskName CodexMcpServerWatchdog | Out-Null
     $signature = Get-AuthenticodeSignature -LiteralPath $installedExe
     $manifest = [ordered]@{
-        schema_version=2; owner_sid=$ownerSid; version=$version; product_version=$ProductVersion; installed_exe=$installedExe
+        schema_version=3; install_id=[guid]::NewGuid().ToString('N')
+        owner_sid=$ownerSid; version=$version; product_version=$ProductVersion; installed_exe=$installedExe
         sha256=$hash; bundle_sha256=$bundleHash; signer=$signature.SignerCertificate.Subject
         signer_thumbprint=$SigningThumbprint; signature_status=[string]$signature.Status
         timestamp_signer=$signature.TimeStamperCertificate.Subject; installed_at=(Get-Date).ToString('o')
         child_process_trust=$false; source_commit=$SourceCommit; source_sha256=$SourceSha256
-        config_path=$runtimeConfigPath; normal_arguments=$arguments; rollback_backup=$backup; watchdog_enabled=$false
+        config_path=$runtimeConfigPath; config_sha256=(Get-FileHash -LiteralPath $runtimeConfigPath -Algorithm SHA256).Hash
+        tool_profile=$ToolProfile.ToLowerInvariant(); normal_arguments=$arguments; rollback_backup=$backup; watchdog_enabled=$true
     }
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
     Protect-Path $manifestPath
+    $rollback = "powershell.exe -NoProfile -File `"$PSCommandPath`" -RollbackBackup `"$backup`""
     Start-ScheduledTask -TaskName CodexMcpServer
-    Write-Output "Installed $version; verify HTTP 8767 and SSE 8766 before accepting deployment."
-    Write-Output "Rollback: powershell.exe -NoProfile -File `"$PSCommandPath`" -RollbackBackup `"$backup`""
+    Wait-FreshWatchdog (Join-Path $logsRoot 'watchdog-accepted') $manifest.install_id
+    Write-Output "Installed $version; fresh watchdog check passed (HTTP MCP, both service listeners)."
+    Write-Output "Rollback: $rollback"
 } catch {
     $failure = $_
-    if ($switched -or $script:serverStopIssued) { Restore-Installation $backup $candidate }
-    else {
-        foreach ($name in $present) { Register-ScheduledTask -TaskName $name -Xml (Get-Content -LiteralPath (Join-Path $backup "$name.xml") -Raw) -Force | Out-Null }
+    try {
+        if ($switched -or $script:serverStopIssued) { Restore-Installation $backup $candidate }
+        else {
+            foreach ($name in $present) { Register-ScheduledTask -TaskName $name -Xml (Get-Content -LiteralPath (Join-Path $backup "$name.xml") -Raw) -Force | Out-Null }
+        }
+    } catch {
+        throw "Installation failed: $failure. Rollback failed: $_. Protected backup: $backup"
     }
     throw $failure
 }

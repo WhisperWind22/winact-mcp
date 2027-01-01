@@ -311,12 +311,14 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
 
 def read_confirmed(op: CheckedAction, point: Point, guard: Rectangle, *, footprint: Rectangle | None = None,
                    locked_hover: tuple[Rectangle, ...] = (), expected_fingerprint: str | None = None,
-                   locked_item: Callable[[Any], None] | None = None) -> str:
+                   locked_item: Callable[[Any], None] | None = None, inventory_source: bool = False) -> str:
     """Return a verified description; a locked hover must be restored by its caller."""
     if (expected_fingerprint is not None and not locked_hover
             or locked_item is not None and expected_fingerprint is None):
         raise ValueError("Known descriptions require a locked hover")
     tracker = ScanGuard(op, guard, locked_hover=locked_hover, locked_item=locked_item)
+    if inventory_source:
+        tracker.bind_inventory_source(point, footprint=footprint)
     tracker.inventory_footprint = footprint
     row, _ = inspect_point(op, point, tracker, images=False, delay=0,
                            allow_ownerless=not op.context.config.get("poe2_require_clipboard_owner", False),

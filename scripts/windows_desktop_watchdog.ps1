@@ -2,12 +2,13 @@ param(
     [string]$ManifestPath = "$env:ProgramData\WinAct\install-manifest.json",
     [string]$Endpoint = "http://127.0.0.1:8767/mcp",
     [string]$TaskName = "CodexMcpServer",
-    [string]$LogPath = "$env:LOCALAPPDATA\WinAct\logs\watchdog.log",
+    [string]$LogPath = (Join-Path (Split-Path -Parent $ManifestPath) 'logs\watchdog.log'),
     [switch]$HealthOnly
 )
 
 $ErrorActionPreference = "Stop"
 $script:LastMcpError = "none"
+$script:RuntimePid = 0
 
 function ConvertFrom-McpResponse {
     param([string]$Content)
@@ -31,8 +32,10 @@ function Invoke-McpPost {
 
 function Test-McpProtocolHealth {
     $sessionId = ""
-    $stage = "initialize"
+    $stage = "manifest"
     try {
+        $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
+        $stage = "initialize"
         $initialize = Invoke-McpPost -Payload @{
             jsonrpc = "2.0"; id = 1; method = "initialize"
             params = @{
@@ -43,7 +46,7 @@ function Test-McpProtocolHealth {
         $sessionId = [string]$initialize.Headers["mcp-session-id"]
         # Package HTTP is stateless; a session header is optional.
         $initializeJson = ConvertFrom-McpResponse -Content $initialize.Content
-        if (-not $initializeJson.result.serverInfo) { throw "MCP initialize did not return serverInfo" }
+        if ($initializeJson.error -or -not $initializeJson.result.serverInfo) { throw "MCP initialize did not return serverInfo" }
 
         $stage = "initialized-notification"
         [void](Invoke-McpPost -SessionId $sessionId -Payload @{
@@ -55,7 +58,7 @@ function Test-McpProtocolHealth {
         }
         $toolsJson = ConvertFrom-McpResponse -Content $tools.Content
         $toolNames = @($toolsJson.result.tools | ForEach-Object { $_.name })
-        if ($toolNames -notcontains "server_info") { throw "MCP tool registry did not contain server_info" }
+        if ($toolsJson.error -or $toolNames -notcontains "server_info") { throw "MCP tool registry did not contain server_info" }
 
         $stage = "server-info"
         $serverInfo = Invoke-McpPost -SessionId $sessionId -Payload @{
@@ -64,15 +67,34 @@ function Test-McpProtocolHealth {
         }
         $serverInfoJson = ConvertFrom-McpResponse -Content $serverInfo.Content
         if ($serverInfoJson.result.structuredContent.error -eq "desktop_busy") { throw "desktop_busy" }
-        $text = [string](@($serverInfoJson.result.content | Where-Object { $_.type -eq "text" })[0].text)
+        if ($serverInfoJson.error -or $serverInfoJson.result.isError) { throw "server_info failed" }
         $info = $serverInfoJson.result.structuredContent.data
-        if (-not $info -and $text) { $info = $text | ConvertFrom-Json }
-        $manifest = Get-Content -LiteralPath $ManifestPath -Raw | ConvertFrom-Json
-        if (-not $info.server_version -or $info.server_version -ne $manifest.product_version -or
+        if (-not $info) {
+            $text = $serverInfoJson.result.content | Where-Object { $_.type -eq "text" } | Select-Object -First 1
+            if ($text.text) { $info = $text.text | ConvertFrom-Json }
+        }
+        if (-not $info.server_version -or $info.server_version -cne $manifest.product_version -or
             $info.build_identity.source_commit -ne $manifest.source_commit -or
             $info.build_identity.source_sha256 -ne $manifest.source_sha256) {
             throw "server_info repository build identity mismatch"
         }
+        if ($info.pid -ne $script:RuntimePid) { throw "server_info listener PID mismatch" }
+        if ($manifest.tool_profile -and $info.manifest.profile -cne $manifest.tool_profile) { throw "server_info tool profile mismatch" }
+        if ($manifest.tool_profile -eq "poe2") {
+            $stage = "tool-help"
+            if ($toolNames -notcontains "tool_help" -or $toolNames -notcontains "inspect_many" -or $toolNames -contains "play_script") {
+                throw "PoE2 tool registry mismatch"
+            }
+            $help = Invoke-McpPost -SessionId $sessionId -Payload @{
+                jsonrpc = "2.0"; id = 4; method = "tools/call"
+                params = @{ name = "tool_help"; arguments = @{ name = "inspect_many" } }
+            }
+            $helpJson = ConvertFrom-McpResponse -Content $help.Content
+            $details = $helpJson.result.structuredContent.data
+            if ($helpJson.error -or $helpJson.result.isError -or $details.name -ne "inspect_many" -or
+                -not $details.inputSchema.properties.options.properties.limit) { throw "PoE2 full inspect_many schema unavailable" }
+        }
+        $script:VerifiedInstallId = $manifest.install_id
         $script:LastMcpError = "none"
         return $true
     } catch {
@@ -125,12 +147,24 @@ function Test-SignedRuntimeIdentity {
             $broker.Principal.RunLevel -ne 'Highest' -or @($broker.Triggers | Where-Object { $null -ne $_ }).Count -ne 0 -or
             $broker.Settings.ExecutionTimeLimit -ne 'PT30S' -or
             $broker.Settings.MultipleInstances -ne 'IgnoreNew') { throw "broker task identity mismatch" }
+        if ($manifest.schema_version -ge 3 -and
+            (-not $manifest.config_path -or -not $manifest.config_sha256 -or -not $manifest.tool_profile -or
+            (Get-FileHash -LiteralPath $manifest.config_path -Algorithm SHA256).Hash -ne [string]$manifest.config_sha256)) {
+            throw "installed configuration identity mismatch"
+        }
         if (-not $TaskOnly) {
-            $pids = @(Get-NetTCPConnection -LocalPort 8766,8767 -State Listen -ErrorAction Stop |
-                Select-Object -ExpandProperty OwningProcess -Unique)
-            if ($pids.Count -ne 1) { throw "listener identity mismatch" }
+            $listeners = @(Get-NetTCPConnection -LocalPort 8766,8767 -State Listen -ErrorAction Stop)
+            $pids = @($listeners | Select-Object -ExpandProperty OwningProcess -Unique)
+            if ($pids.Count -ne 1 -or $listeners.Count -ne 2 -or
+                $listeners.LocalPort -notcontains 8766 -or $listeners.LocalPort -notcontains 8767 -or
+                @($listeners | Where-Object { $_.LocalAddress -ne '127.0.0.1' }).Count) {
+                throw "dual loopback listener identity mismatch"
+            }
             $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($pids[0])"
             if ($process.ExecutablePath -ne $expected) { throw "listener executable mismatch" }
+            if ($manifest.schema_version -ge 3 -and -not ([string]$process.CommandLine).EndsWith(
+                " $($manifest.normal_arguments)", [StringComparison]::Ordinal)) { throw "listener command line mismatch" }
+            $script:RuntimePid = $pids[0]
         }
         $signature = Get-AuthenticodeSignature $expected
         if ($signature.Status -ne "Valid" -or
@@ -143,7 +177,7 @@ function Test-SignedRuntimeIdentity {
         $installRoot = Split-Path -Parent $expected
         $bundleLines = Get-ChildItem -LiteralPath $installRoot -File -Recurse |
             Sort-Object FullName | ForEach-Object {
-                $relative = $_.FullName.Substring($installRoot.TrimEnd('\').Length).TrimStart('\')
+                $relative = $_.FullName.Substring($installRoot.Length + 1)
                 "$relative`:$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)"
             }
         $hasher = [System.Security.Cryptography.SHA256]::Create()
@@ -159,6 +193,16 @@ function Test-SignedRuntimeIdentity {
     }
 }
 
+function Write-AcceptanceReceipt {
+    # This directory is provisioned and protected alongside the installed manifest.
+    if (-not $script:VerifiedInstallId) { return }
+    $receipt = Join-Path (Split-Path -Parent $ManifestPath) 'logs\watchdog-accepted'
+    if (-not (Test-Path -LiteralPath $receipt -PathType Leaf) -or
+        (Get-Content -LiteralPath $receipt -Raw).Trim() -cne $script:VerifiedInstallId) {
+        Set-Content -LiteralPath $receipt -Value $script:VerifiedInstallId -Encoding ASCII
+    }
+}
+
 function Write-WatchdogLog {
     param([string]$Message)
     $directory = Split-Path -Parent $LogPath
@@ -169,14 +213,14 @@ function Write-WatchdogLog {
     Add-Content -LiteralPath $LogPath -Encoding UTF8 -Value ("{0:o} {1}" -f (Get-Date), $Message)
 }
 
-# Installation verifies the candidate signature/hash itself before publishing its manifest.
 if ($HealthOnly) {
-    if (Test-McpProtocolHealth) { exit 0 }
+    if ((Test-SignedRuntimeIdentity) -and (Test-McpProtocolHealth)) { exit 0 }
     Write-WatchdogLog "candidate unhealthy ($script:LastMcpError)"
     exit 1
 }
 if ((Test-SignedRuntimeIdentity) -and (Test-McpProtocolHealth)) {
     Write-WatchdogLog "healthy"
+    Write-AcceptanceReceipt
     exit 0
 }
 
@@ -214,6 +258,7 @@ foreach ($attempt in 1..5) {
     Start-Sleep -Seconds 2
     if ((Test-SignedRuntimeIdentity) -and (Test-McpProtocolHealth)) {
         Write-WatchdogLog "recovered on attempt $attempt"
+        Write-AcceptanceReceipt
         exit 0
     }
 }

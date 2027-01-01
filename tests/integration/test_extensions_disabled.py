@@ -165,7 +165,8 @@ def test_checked_is_game_free_in_discovery_direct_calls_and_batch() -> None:
         inventory_tools = {"move_verified", "plan_inventory", "grid_scan", "inventory_diff"}
         poe2_tools = {"inspect_item", "compare_items", "compare_loadouts", "inspect_many",
                       "cursor_state", "execute_inventory_plan", "inventory_move_journal",
-                      "poe2_character_snapshot", "poe2_skills_snapshot", "poe2_passive_snapshot", "poe2_try_equipment"}
+                      "poe2_character_snapshot", "poe2_skills_snapshot", "poe2_passive_snapshot", "poe2_try_equipment",
+                      "poe2_currency_status"}
         games = {"wow_drag_drop", "play_script"} | inventory_tools | poe2_tools
         checked_names = await _listed_names(checked)
         general = set(checked_names)
@@ -181,6 +182,7 @@ def test_checked_is_game_free_in_discovery_direct_calls_and_batch() -> None:
             "inspect_item", "move_verified", "plan_inventory", "compare_items", "compare_loadouts", "inspect_many", "grid_scan",
             "cursor_state", "execute_inventory_plan", "inventory_move_journal", "inventory_diff",
             "poe2_character_snapshot", "poe2_skills_snapshot", "poe2_passive_snapshot", "poe2_try_equipment",
+            "poe2_currency_status",
         ]
         combined = frozenset({"poe2", "inventory", "wow", "checked"})
         names = await _listed_names(AppConfig(enabled_extensions=combined))

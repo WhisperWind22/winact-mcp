@@ -159,6 +159,52 @@ def test_delayed_guild_pickup_waits_for_empty_source_without_another_click():
     run(desktop, scenario, "poe2")
 
 
+@pytest.mark.parametrize("timeout_ms", [0, 1, 49, 50, 500])
+@pytest.mark.parametrize("settles", [False, True])
+def test_placement_requires_consecutive_unobscured_probe_observations(settles, timeout_ms):
+    desktop = _ItemDesktop(None)
+    capture = desktop.capture
+    observed = []
+    timestamps = []
+    has_retries = timeout_ms == 500
+
+    def capture_with_occlusion(*, region, **kwargs):
+        if not (desktop.held and desktop.cursor == _DESTINATION and region.width == 40 and region.height == 24):
+            return capture(region=region, **kwargs)
+        clear = len(observed) % 2 == 0 or settles and (not has_retries or len(observed) >= 2)
+        observed.append(clear)
+        timestamps.append(desktop.now)
+        desktop.pixels[8, 28] = 0 if clear else 62
+        try:
+            return capture(region=region, **kwargs)
+        finally:
+            desktop.pixels[8, 28] = 0
+
+    desktop.capture = capture_with_occlusion
+
+    async def scenario(observe, call):
+        args = dict(MOVE, frame_id=(await observe())["frame_id"], mode="poe2", cursor_probe=_PROBE,
+                    timeout_ms=timeout_ms)
+        result, _ = await call("move_verified", **args)
+        if settles:
+            assert result["status"] == "ok", result
+            assert observed == ([True, False, True, True] if has_retries else [True, True])
+            assert desktop.mouse_events == _CLICKS and result["data"]["cursor_verified"]
+        else:
+            assert not result["data"]["effect_verified"], result
+            assert desktop.mouse_events == _CLICKS[:1]
+            if has_retries:
+                assert observed[:3] == [True, False, True]
+            else:
+                assert observed == [True, False]
+            replay, _ = await call("move_verified", **args)
+            assert replay["error"] == "stale_frame" and desktop.mouse_events == _CLICKS[:1]
+        if timeout_ms < 50:
+            assert timestamps[0] == timestamps[1]
+
+    run(desktop, scenario, "poe2")
+
+
 @pytest.mark.parametrize("failure", [
     None, "source_not_cleared", "missing_sprite", "different_sprite",
     "different_item", "stale_destination", "held_after_copy", "refilled_after_copy",

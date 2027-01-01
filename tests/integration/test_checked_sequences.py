@@ -84,6 +84,42 @@ def test_unmet_click_effect_is_never_replayed(stop):
     run(d, scenario)
 
 
+@pytest.mark.parametrize('mode', ['strict', 'relaxed', 'off'])
+@pytest.mark.parametrize('changed', [True, False])
+@pytest.mark.parametrize('profile', ['full', 'poe2'])
+def test_sequence_rechecks_observed_panel_landmark_before_next_input(mode, changed, profile):
+    class Panels(Buttons):
+        def modified_click(self, button, modifiers):
+            super().modified_click(button, modifiers)
+            if changed:
+                # The new panel has the same pixels at the next click point,
+                # but the explicitly observed panel landmark has disappeared.
+                self.pixels[0:4, 0:4] = 91
+
+    d = Panels()
+    d.tool_profile = profile
+
+    async def scenario(observe, call):
+        options = {'guard_regions': [rect(0, 0)]}
+        frame = await observe(**({'options': options} if profile == 'poe2' else options))
+        result, _ = await call('action_sequence', **d.args(frame, mode), stop_on_error=False,
+                               actions=[dict(type='click', x=6, y=8), dict(type='click', x=34, y=18)])
+        if changed:
+            assert result['error'] == 'guard_changed'
+            assert d.events == [((-34, 8), 'left', ())]
+            assert result['data']['input_sent'] is True
+            assert result['data']['effect_verified'] is False
+            assert result['data']['steps'][1]['input_sent'] is False
+            assert result['data']['last_confirmed_step'] == 'step_0'
+            assert result['data']['steps'][1]['guard_check']['source'] == 'explicit_landmark'
+            assert 'frame_id' not in result['data']
+        else:
+            assert result['status'] == 'ok'
+            assert len(d.events) == 2
+
+    run(d, scenario)
+
+
 def test_jpeg_does_not_replace_guard_pixels_or_change_observed_origin():
     d = Buttons()
     d.tool_profile = 'poe2'
@@ -131,3 +167,75 @@ def test_fifty_points_and_one_bad_copy_preserve_later_refs_and_sheet():
         assert len(d.events) == 50 and blocks[0].type == 'image'
 
     run(d, scenario, 'poe2')
+
+
+@pytest.mark.parametrize("fault", ["child", "capture", "unavailable", "same_pid_hwnd"])
+@pytest.mark.parametrize("after_first", [False, True])
+def test_recipient_change_stops_sequence_without_replay(fault, after_first):
+    class Routed(Buttons):
+        def mouse_capture_window(self, expected_hwnd):
+            assert expected_hwnd == self.window["hwnd"]
+            if self.events or not after_first:
+                if fault == "unavailable":
+                    raise RuntimeError("query failed")
+                if fault == "capture":
+                    return 99
+            return 0
+
+        def hit_test(self, x, y):
+            if self.events or not after_first:
+                if fault == "child":
+                    return {"window": dict(self.window, hwnd=99, process_id=999), "root_window": self.window}
+                if fault == "same_pid_hwnd":
+                    return {"window": dict(self.window, hwnd=99)}
+            return super().hit_test(x, y)
+
+    d = Routed("normal")
+
+    async def scenario(observe, call):
+        result, _ = await call("action_sequence", **d.args(await observe()), stop_on_error=False,
+                               actions=[dict(type="click", x=7, y=8), dict(type="click", x=21, y=9)])
+        if fault == "unavailable":
+            assert result["error"] == "ownership_unavailable"
+        else:
+            assert result["error"] == "target_mismatch"
+            detail = result["data"]["target_transition"]
+            assert detail["recipient_issue"] == {
+                "capture": "mouse_capture_mismatch", "child": "child_identity_mismatch",
+                "same_pid_hwnd": "point_window_mismatch",
+            }[fault]
+        assert result["data"]["input_sent"] is after_first
+        assert not result["data"]["effect_verified"]
+        assert d.events == ([((-33, 8), "left", ())] if after_first else [])
+
+    run(d, scenario)
+
+
+@pytest.mark.parametrize("mode", ["strict", "relaxed", "off"])
+@pytest.mark.parametrize("gesture", ["click", "scroll", "drag"])
+def test_hover_replaces_panel_before_first_press_even_when_point_is_unchanged(mode, gesture):
+    class HoverPanel(Buttons):
+        def move_to(self, x, y, duration):
+            super().move_to(x, y, duration)
+            self.pixels[0:4, 0:4] = 155  # Only the explicitly observed tab changes.
+
+    desktop = HoverPanel()
+
+    async def scenario(observe, call):
+        frame = await observe(guard_regions=[rect(0, 0)])
+        step = dict(type=gesture, x=30, y=18)
+        if gesture == "scroll":
+            step["direction"] = "down"
+        elif gesture == "drag":
+            step = dict(type="drag", start=dict(x=30, y=18), end=dict(x=16, y=10))
+        result, _ = await call("action_sequence", **desktop.args(frame, mode),
+                               actions=[step, dict(type="keypress", key="esc")], stop_on_error=False)
+        assert desktop.moves == [(-10, 18)]
+        assert not desktop.events
+        assert result["error"] == "guard_changed"
+        data = result["data"]
+        assert data["pointer_moved"] and data["input_sent"] is False
+        assert len(data["steps"]) == 1
+        assert data["steps"][0]["guard_check"]["source"] == "explicit_landmark"
+
+    run(desktop, scenario)

@@ -173,7 +173,7 @@ winact-mcp --serve \
 | `--host` | host string | Defaults to `127.0.0.1`. Non-loopback binds fail closed. |
 | `--port` | TCP port | Defaults to `8767`. Used for Streamable HTTP and default SSE port. |
 | `--config` | path | Optional TOML path. Use an external private path for real values. |
-| `--extension` | `wow`, `ufo`, `native`, `semantic`, `checked`, `inventory`, `poe2`, `game` | May be repeated. `game` aliases to `wow` only. `semantic` requires `--transport stdio --tool-profile observe`. In `full`, `poe2` includes `inventory`, which includes [checked operations](usage.md#checked-operations). |
+| `--extension` | `wow`, `ufo`, `native`, `semantic`, `checked`, `inventory`, `poe2`, `gw2`, `game` | May be repeated. `game` aliases to `wow` only. `semantic` requires `--transport stdio --tool-profile observe`. In `full`, `poe2` includes `inventory`; both `inventory` and [gw2](usage.md#guild-wars-2) include [checked operations](usage.md#checked-operations). |
 
 `full`, `desktop`, `poe2` and `wow` CLI servers reserve one controller slot for the Windows
 user/session/desktop even when input is disabled. `observe` and `diagnostics` do not reserve it.

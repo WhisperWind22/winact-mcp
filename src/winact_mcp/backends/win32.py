@@ -769,9 +769,7 @@ class PyWin32WindowBackend:
                 row = self._row(int(handle))
             except Exception:
                 return True
-            if visible_only and not row.get("visible"):
-                return True
-            if not row.get("title") and visible_only:
+            if visible_only and (not row.get("visible") or row.get("minimized") or not row.get("title")):
                 return True
             if self._matches(row, app_name=app_name, window_title=window_title):
                 rows.append(row)
@@ -795,6 +793,8 @@ class PyWin32WindowBackend:
             raise _WindowUnavailable("process_unavailable")
         if self._process_id(hwnd) != row["process_id"]:
             raise _WindowUnavailable("foreground_changed")
+        if row.get("minimized"):
+            raise _WindowUnavailable("window_minimized")
         return row
 
     @contextmanager
@@ -849,6 +849,40 @@ class PyWin32WindowBackend:
             foreground=self.active_window_handle() == hwnd,
         )
         return state
+
+    @cached_property
+    def _foreground_thread_info(self) -> Callable[[], Any]:
+        """WindowFromPoint ignores mouse capture on the foreground input queue."""
+        import ctypes
+        from ctypes import wintypes as wt
+
+        class GuiThreadInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wt.DWORD), ("flags", wt.DWORD),
+                ("hwndActive", wt.HWND), ("hwndFocus", wt.HWND), ("hwndCapture", wt.HWND),
+                ("hwndMenuOwner", wt.HWND), ("hwndMoveSize", wt.HWND), ("hwndCaret", wt.HWND),
+                ("rcCaret", wt.RECT),
+            ]
+
+        query = getattr(ctypes, "WinDLL")("user32").GetGUIThreadInfo
+        query.argtypes = [wt.DWORD, ctypes.POINTER(GuiThreadInfo)]
+        query.restype = wt.BOOL
+
+        def read() -> GuiThreadInfo:
+            info = GuiThreadInfo()
+            info.cbSize = ctypes.sizeof(info)
+            if not query(0, ctypes.byref(info)):
+                raise RuntimeError("mouse_capture_unavailable")
+            return info
+
+        return read
+
+    def mouse_capture_window(self, expected_hwnd: int) -> int:
+        """Verify the input queue still belongs to the sampled foreground."""
+        info = self._foreground_thread_info()
+        if info.hwndActive != expected_hwnd or self.active_window_handle() != expected_hwnd:
+            raise RuntimeError("foreground_changed")
+        return int(info.hwndCapture or 0)
 
     def hit_test(self, x: int, y: int) -> dict[str, Any]:
         """Return metadata for the window at a screen point."""
@@ -942,8 +976,33 @@ class PyWin32WindowBackend:
             "visible_bounds": (visible.left, visible.top, visible.right, visible.bottom),
         }
 
+    def _transparent_overlay(self, hwnd: int) -> bool:
+        # WS_EX_TRANSPARENT alone says nothing about pixels. Only allow a
+        # layered, click-through window with explicit global alpha zero.
+        try:
+            style = self._gui.GetWindowLong(hwnd, -20)
+            if style & 0x80020 != 0x80020:
+                return False
+            _, alpha, flags = self._gui.GetLayeredWindowAttributes(hwnd)
+            return bool(flags & 2) and alpha == 0  # LWA_ALPHA
+        except Exception:
+            return False
+
     def regions_unoccluded(self, hwnd: int, regions: tuple[CaptureRegion, ...]) -> bool:
         """Bound visible top-level occlusion in the same pixel space as GetWindowRect."""
+        return self._blocking_window(hwnd, regions) is None
+
+    def point_obstruction(self, hwnd: int, *points: tuple[int, int]) -> dict[str, Any] | None:
+        """Return the first possible visual blocker across the checked points."""
+        blocker = self._blocking_window(hwnd, tuple(CaptureRegion(x, y, 1, 1) for x, y in points))
+        if blocker is None:
+            return None
+        pid = self._process_id(blocker)
+        if pid is None:
+            raise RuntimeError("window_identity_unavailable")
+        return {"hwnd": blocker, "process_id": pid}
+
+    def _blocking_window(self, hwnd: int, regions: tuple[CaptureRegion, ...]) -> int | None:
         gui = self._gui
         top = int(gui.GetWindow(hwnd, 0))  # GW_HWNDFIRST
         handle = top
@@ -955,17 +1014,114 @@ class PyWin32WindowBackend:
             if handle == hwnd:
                 if int(gui.GetWindow(hwnd, 0)) != top:
                     raise RuntimeError("window_order_unavailable")
-                return True
+                return None
             if gui.IsWindowVisible(handle) and not gui.IsIconic(handle):
                 left, upper, right, lower = gui.GetWindowRect(handle)
                 if right <= left or lower <= upper:
                     raise RuntimeError("window_bounds_unavailable")
-                if any(left < r.left + r.width and r.left < right
-                       and upper < r.top + r.height and r.top < lower for r in regions):
-                    return False
+                overlaps = any(left < r.left + r.width and r.left < right
+                               and upper < r.top + r.height and r.top < lower for r in regions)
+                if overlaps and not self._transparent_overlay(handle):
+                    return handle
             seen.add(handle)
             previous, handle = handle, int(gui.GetWindow(handle, 2))  # GW_HWNDNEXT
         raise RuntimeError("window_order_unavailable")
+
+    def window_routing(self, hwnd: int, x: int | None = None, y: int | None = None) -> dict[str, Any]:
+        """Sample screen occlusion and input routing independently; never send input."""
+        gui = self._gui
+        if (x is None) != (y is None):
+            raise ValueError("point_requires_both_coordinates")
+        point = (x, y) if x is not None and y is not None else self.cursor_position()
+        x, y = point
+        foreground = self.active_window_handle()
+        rows: dict[int, dict[str, Any]] = {}
+
+        def row(handle: int) -> dict[str, Any] | None:
+            if not handle:
+                return None
+            if handle not in rows:
+                rows[handle] = self._row(handle)
+            return rows[handle]
+
+        target = row(hwnd) if gui.IsWindow(hwnd) else None
+        parent = int(gui.GetAncestor(hwnd, 2)) if target is not None else 0  # GA_ROOT
+        foreground_row = row(foreground)
+        hit = int(gui.WindowFromPoint(point) or 0)
+        hit_row = row(hit)
+        hit_root = row(int(gui.GetAncestor(hit, 2))) if hit else None
+        visual: dict[str, Any] = {"status": "unavailable", "blocker": None}
+        target_status = "unavailable"
+        if target is not None and parent != hwnd:
+            target_status = "not_top_level"
+        elif target is not None and target.get("minimized"):
+            target_status = "minimized"
+        elif target is not None and not target.get("visible"):
+            target_status = "hidden"
+        elif (target is not None and target.get("process_id") and target.get("rect")
+              and target.get("minimized") is False):
+            target_status = "visible"
+            rect = target["rect"]
+            if not (rect["left"] <= x < rect["right"] and rect["top"] <= y < rect["bottom"]):
+                visual["status"] = "outside_target"
+            else:
+                try:
+                    blocker = self._blocking_window(hwnd, (CaptureRegion(x, y, 1, 1),))
+                    if blocker is None:
+                        visual["status"] = "clear"
+                    else:
+                        visual = {"status": "possibly_obscured", "blocker": row(blocker)}
+                except Exception:
+                    # A failed Z-order probe does not erase independent input evidence.
+                    pass
+
+        mouse: dict[str, Any] = {"source": "unknown", "recipient": None, "root": None, "targets_window": None}
+        keyboard = None
+        if foreground:
+            try:
+                info = self._foreground_thread_info()
+                if info.hwndActive != foreground:
+                    raise RuntimeError("foreground_changed")
+                focused = row(int(info.hwndFocus or 0))
+                captured = int(info.hwndCapture or 0)
+                recipient = row(captured) if captured else hit_row
+                root = row(int(gui.GetAncestor(captured, 2))) if captured else hit_root
+                current = self._foreground_thread_info()
+                if (current.hwndActive, current.hwndFocus, current.hwndCapture) != (
+                    info.hwndActive, info.hwndFocus, info.hwndCapture
+                ):
+                    raise RuntimeError("routing_changed")
+                keyboard = focused if focused and focused.get("process_id") else None
+                if (recipient and root and recipient.get("process_id") and root.get("process_id")
+                        and root.get("visible") and root.get("minimized") is False):
+                    mouse = {
+                        "source": "mouse_capture" if captured else "point_hit",
+                        "recipient": recipient,
+                        "root": root,
+                        "targets_window": target is not None and target_status == "visible" and root["hwnd"] == hwnd
+                        and root["process_id"] == target["process_id"] == recipient["process_id"],
+                    }
+            except Exception:
+                # Do not guess a receiver if the foreground queue is unavailable.
+                pass
+        if (self.active_window_handle() != foreground or int(gui.WindowFromPoint(point) or 0) != hit
+                or any(self._process_id(handle) != value["process_id"] for handle, value in rows.items())):
+            raise _WindowUnavailable("routing_changed")
+        return {
+            "point": {"x": x, "y": y},
+            "target": target,
+            "target_status": target_status,
+            "foreground": foreground_row,
+            "keyboard_focus": keyboard,
+            "point_hit": hit_row,
+            "point_root": hit_root,
+            "mouse": mouse,
+            "visual": visual,
+            "same_pid_different_hwnd": bool(
+                target and foreground_row and target.get("process_id")
+                and target["process_id"] == foreground_row["process_id"] and hwnd != foreground
+            ),
+        }
 
     def _uia_target_handle(
         self, *, app_name: str | None, window_title: str | None
@@ -1041,6 +1197,8 @@ class PyWin32WindowBackend:
         elif normalized == "maximize":
             show_window_fn(hwnd, 3)
         elif normalized in {"foreground", "activate"}:
+            if self._gui.IsIconic(hwnd):
+                raise _WindowUnavailable("window_minimized")
             try:
                 self._gui.SetForegroundWindow(hwnd)
             except Exception as exc:

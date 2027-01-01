@@ -15,6 +15,7 @@ from winact_mcp.core import frame_target, region_capture
 from winact_mcp.deployment import _close_context
 from winact_mcp.state.frames import FrameRefusal
 from winact_mcp.tools.checked import _Checked
+from winact_mcp.tools.checked_observation import ObservationTools
 
 
 REGIONS = [{"id": "tab", **rect(8, 4, 8, 4)}, {"id": "left", **rect(4, 8)},
@@ -170,14 +171,14 @@ def test_waiting_comparison_cannot_revive_reference_after_window_recovers():
 
     def failed():
         with desktop.lease.operation():
-            result = first.observe_regions(hwnd=10, compare_to=key)
+            result = ObservationTools(first).observe_regions(hwnd=10, compare_to=key)
             desktop.after_capture = None
             desktop.window["rect"]["top"] = 0
             return result
 
     def subsequent():
         waiting.set()
-        return second.observe_regions(hwnd=10, compare_to=key)
+        return ObservationTools(second).observe_regions(hwnd=10, compare_to=key)
 
     desktop.after_capture = geometry_change
     try:
@@ -229,6 +230,36 @@ def test_idle_expiry_and_shutdown_clear_metadata_and_cancel_timers(monkeypatch):
             store.remember("late", baseline)
     finally:
         _close_context(context)
+
+
+@pytest.mark.parametrize("error", ["baseline_expired", "observation_unavailable"])
+def test_changed_crops_are_not_delivered_if_sheet_building_loses_evidence(error, monkeypatch):
+    desktop = ComparisonDesktop()
+    clock = SimpleNamespace(now=0.0)
+    for module in (frame_target, region_capture):
+        monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: 0))
+    original_sheet = region_capture._sheet
+
+    def build_sheet(frame, pairs):
+        if error == "observation_unavailable":
+            raise RuntimeError("Cannot build the crop sheet")
+        result = original_sheet(frame, pairs)
+        clock.now = frame_target.FRAME_TTL
+        return result
+
+    async def scenario(_, call):
+        key = await baseline(call)
+        desktop.pixels[8, 24] = 1
+        monkeypatch.setattr(region_capture, "_sheet", build_sheet)
+
+        result, blocks = await call("observe_regions", hwnd=10, compare_to=key)
+        assert result["error"] == error and result["data"]["comparison"] == "unknown"
+        assert result["data"]["visual_required"] and not blocks
+        retry, blocks = await call("observe_regions", hwnd=10, compare_to=key)
+        assert retry["error"] == "baseline_unavailable" and not blocks
+        assert len(desktop.grabs) == 2
+
+    run(desktop, scenario, "poe2")
 
 
 def test_landmark_change_requires_new_visual_baseline():

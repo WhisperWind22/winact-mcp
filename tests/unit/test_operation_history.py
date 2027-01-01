@@ -9,6 +9,7 @@ from winact_mcp.state.control_state import ControlLeaseManager
 from winact_mcp.state.frames import Frame, FrameWindow, Rectangle
 from winact_mcp.state.operation_history import OperationHistory
 from winact_mcp.tools.checked import _Checked
+from winact_mcp.tools.checked_operations import OperationTools
 from winact_mcp.tools.context import ToolContext
 
 
@@ -76,10 +77,11 @@ def test_replayed_frame_never_replaces_original_receipt():
         assert lease.acquire(owner="other", ttl_ms=60_000, renew_token=token)["renewed"]
         replay = checked.inspect_item(frame_id, 0, 0, guard, token)
         assert replay.error == "stale_frame"
-        saved = checked.operation_status(frame_id, token).data
+        operations = OperationTools(checked)
+        saved = operations.operation_status(frame_id, token).data
         assert saved["operation_id"] == original.data["operation_id"]
         assert saved["state"] == "not_sent"
-        assert checked.operation_history(token).data["operations"] == [saved]
+        assert operations.operation_history(token).data["operations"] == [saved]
     finally:
         checked.frames.discard()
         lease.close()

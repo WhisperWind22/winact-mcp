@@ -324,6 +324,7 @@ class ControlLeaseManager:
     def frame_error(self, hwnd: int, pid: int, captured_at: float) -> str | None:
         with self._lock:
             target = self.target()
+            # A new HWND in the same process needs a new acquisition, not just a fresh frame.
             if target is not None and target != (hwnd, pid):
                 return "target_mismatch"
             return "stale_frame" if captured_at <= self._frame_cutoff else None

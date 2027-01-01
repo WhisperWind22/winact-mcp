@@ -7,7 +7,7 @@ provided through ``ToolContext`` at call time.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from functools import wraps
 import inspect
 import re
@@ -24,10 +24,6 @@ from winact_mcp.core.action_engine import (
     ActionPlan,
     ActionResult,
     InputSecurityError,
-    compact_play_trace_entry,
-    play_condition_from_assert_step,
-    play_script_needs_stop_all_cleanup,
-    validate_play_step,
 )
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.safe_output import (
@@ -52,34 +48,24 @@ from winact_mcp.state.input_state import (
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler, bind_tool_handler
 
-_MAX_SCRIPT_STEPS = 100
-_MAX_SCRIPT_EXPANDED_STEPS = 250
-_MAX_NESTING = 8
-_MAX_SLEEP_MS = 60_000
-_MAX_TOTAL_MS = 600_000
-_MAX_TICK_MS = 60_000
-_MAX_STEP_DURATION_MS = 60_000
+from ._script import (
+    MAX_NESTING,
+    MAX_SCRIPT_EXPANDED_STEPS,
+    MAX_SCRIPT_STEPS,
+    MAX_STEP_DURATION_MS,
+    MAX_TOTAL_MS,
+    compact_trace_entry,
+    condition_from_assert_step,
+    needs_stop_all_cleanup,
+    step_op,
+    validate_script,
+)
+
 _MAX_DRAG_SECONDS = 30.0
 _MAX_DRAG_STEPS = 240
 _MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
 _DEFAULT_PROFILE = "wow"
 _SAFE_TAG = re.compile(r"[^A-Za-z0-9_.-]+")
-_ALLOWED_SCRIPT_OPS = frozenset({
-    "click",
-    "move_to",
-    "move_rel",
-    "down",
-    "up",
-    "tap",
-    "sleep",
-    "wait_region_change",
-    "assert",
-    "assert_color",
-    "if",
-    "if_else",
-    "repeat_until",
-    "stop_all",
-})
 
 
 def _json(payload: Mapping[str, Any]) -> str:
@@ -420,98 +406,6 @@ def wow_drag_drop(
     return _envelope("wow_drag_drop", payload)
 
 
-def _count_steps(steps: Sequence[Any], depth: int = 0) -> tuple[int, str | None]:
-    if depth > _MAX_NESTING:
-        return 0, "nested_steps_too_deep"
-    count = 0
-    for step in steps:
-        if not isinstance(step, Mapping):
-            return count, "step_not_dict"
-        count += 1
-        op = step.get("op") or step.get("tool")
-        if op not in _ALLOWED_SCRIPT_OPS:
-            return count, f"unsafe_or_unknown_op:{op}"
-        children: list[Any] = []
-        if op == "repeat_until" and isinstance(step.get("steps"), list):
-            children.extend(cast(list[Any], step["steps"]))
-        if op in {"if", "if_else"}:
-            for key in ("then", "then_steps", "else", "else_steps"):
-                value = step.get(key)
-                if isinstance(value, list):
-                    children.extend(value)
-        if children:
-            child_count, error = _count_steps(children, depth + 1)
-            count += child_count
-            if error:
-                return count, error
-    return count, None
-
-
-def _validate_script(steps: Any, max_total_ms: int | None, tick_ms: int | None) -> tuple[list[dict[str, Any]] | None, str | None, dict[str, Any]]:
-    if not isinstance(steps, list):
-        return None, "steps_not_list", {}
-    total, error = _count_steps(steps)
-    if error:
-        return None, error, {"steps_counted": total}
-    if total > _MAX_SCRIPT_STEPS:
-        return None, "too_many_steps", {"steps_requested": total, "max_steps": _MAX_SCRIPT_STEPS}
-    if max_total_ms is not None and not (0 <= int(max_total_ms) <= _MAX_TOTAL_MS):
-        return None, "max_total_ms_out_of_bounds", {"max_total_ms": max_total_ms}
-    if tick_ms is not None and not (0 <= int(tick_ms) <= _MAX_TICK_MS):
-        return None, "tick_ms_out_of_bounds", {"tick_ms": tick_ms}
-    for index, step in enumerate(steps):
-        op, step_error = validate_play_step(step)
-        if step_error:
-            return None, "invalid_step", {"index": index, "op": op, "detail": step_error}
-        duration_error = _validate_step_durations(step)
-        if duration_error:
-            return None, duration_error, {"index": index, "op": op}
-    return cast(list[dict[str, Any]], steps), None, {"steps_counted": total}
-
-
-def _coerce_duration_ms(value: Any, key: str) -> tuple[int, str | None]:
-    try:
-        duration = int(value)
-    except (TypeError, ValueError):
-        return 0, f"{key}_invalid"
-    if duration < 0:
-        return duration, f"{key}_negative"
-    if duration > _MAX_STEP_DURATION_MS:
-        return duration, f"{key}_out_of_bounds"
-    return duration, None
-
-
-def _validate_step_durations(step: Mapping[str, Any]) -> str | None:
-    op = step.get("op") or step.get("tool")
-    for key in ("ms", "duration_ms", "timeout_ms", "poll_ms", "max_ms"):
-        if step.get(key) is not None:
-            duration, error = _coerce_duration_ms(step[key], key)
-            if error and (duration < 0 or "invalid" in error or key in {"timeout_ms", "poll_ms", "max_ms"}):
-                return error
-    if op == "sleep" and int(step.get("ms", step.get("duration_ms", 0))) > _MAX_SLEEP_MS:
-        return "sleep_ms_out_of_bounds"
-    if op == "tap" and int(step.get("duration_ms", 0)) > _MAX_STEP_DURATION_MS:
-        return "tap_duration_ms_out_of_bounds"
-    if op == "repeat_until":
-        if int(step.get("max_repeats", 1)) > _MAX_SCRIPT_EXPANDED_STEPS:
-            return "max_repeats_out_of_bounds"
-        for child in cast(list[Any], step.get("steps", [])):
-            if isinstance(child, Mapping):
-                child_error = _validate_step_durations(child)
-                if child_error:
-                    return child_error
-    if op in {"if", "if_else"}:
-        for key in ("then", "then_steps", "else", "else_steps"):
-            value = step.get(key)
-            if isinstance(value, list):
-                for child in value:
-                    if isinstance(child, Mapping):
-                        child_error = _validate_step_durations(child)
-                        if child_error:
-                            return child_error
-    return None
-
-
 def _lease_error(context: ToolContext, required: bool | None, token: str | None, owner: str | None) -> dict[str, Any] | None:
     # An extension-level requirement can only strengthen the global input policy.
     return inputs.check_lease(
@@ -559,7 +453,7 @@ def _eval_condition(context: ToolContext, condition: Mapping[str, Any], *, diff_
     if kind in {"changed", "unchanged"}:
         region = _condition_region(condition)
         before = _frame_array(context, region)
-        inputs.sleep(context, min(_MAX_STEP_DURATION_MS, max(0, int(condition.get("poll_ms", 60)))) / 1000.0)
+        inputs.sleep(context, min(MAX_STEP_DURATION_MS, max(0, int(condition.get("poll_ms", 60)))) / 1000.0)
         after = _frame_array(context, region)
         return evaluate_condition(kind, before=before, after=after, change_threshold=diff_threshold)
     if kind == "color":
@@ -603,11 +497,11 @@ def play_script(
     control_lease_owner: str | None = None,
 ) -> ToolResultEnvelope:
     """Execute a bounded macro over safe injected input/capture operations."""
-    effective_max_total_ms = _MAX_TOTAL_MS if max_total_ms is None else int(max_total_ms)
+    effective_max_total_ms = MAX_TOTAL_MS if max_total_ms is None else int(max_total_ms)
     arguments = {"steps_count": len(steps) if isinstance(steps, list) else None, "profile": profile, "input_backend": input_backend, "max_total_ms": effective_max_total_ms}
     if not _policy_allowed(context, "play_script", arguments):
         return _policy_denied("play_script")
-    script, validation_error, validation_extra = _validate_script(steps, effective_max_total_ms, tick_ms)
+    script, validation_error, validation_extra = validate_script(steps, effective_max_total_ms, tick_ms)
     if validation_error:
         return _error("play_script", validation_error, **validation_extra)
     lease_problem = _lease_error(context, require_control_lease, control_lease_token, control_lease_owner)
@@ -678,7 +572,7 @@ def play_script(
         inputs.lease(context).check_expiry()
 
     def sleep_ms(ms: int, path: list[Any]) -> None:
-        wanted = max(0, min(int(ms), _MAX_STEP_DURATION_MS))
+        wanted = max(0, min(int(ms), MAX_STEP_DURATION_MS))
         remaining = remaining_ms()
         if remaining <= 0:
             raise _Abort("TIMEOUT", "timeout:max_total_ms", path)
@@ -687,7 +581,7 @@ def play_script(
         check_timeout(path)
 
     def record(path: list[Any], op: str, ok: bool, **detail: Any) -> None:
-        trace.append(compact_play_trace_entry(path, op, ok, detail))
+        trace.append(compact_trace_entry(path, op, ok, detail))
 
     def mutate(
         path: list[Any], op: str, deliver: Callable[[Any], Any],
@@ -745,15 +639,15 @@ def play_script(
 
     def execute(step_list: list[dict[str, Any]], prefix: list[Any], depth: int = 0) -> None:
         nonlocal completed, executed_steps
-        if depth > _MAX_NESTING:
+        if depth > MAX_NESTING:
             raise _Abort("error", "nested_steps_too_deep", prefix)
         for index, step in enumerate(step_list):
             path = prefix + [index]
             check_timeout(path)
             executed_steps += 1
-            if executed_steps > _MAX_SCRIPT_EXPANDED_STEPS:
+            if executed_steps > MAX_SCRIPT_EXPANDED_STEPS:
                 raise _Abort("error", "too_many_executed_steps", path)
-            op = str(step.get("op") or step.get("tool"))
+            op = cast(str, step_op(step))
             detail: dict[str, Any] = {}
             if op == "click":
                 mutate(path, op, lambda _registry: backend.click(int(step["x"]), int(step["y"]), clicks=max(1, int(step.get("clicks", 1))), interval=max(0.0, float(step.get("interval", 0.0))), button=normalize_button(cast(str | None, step.get("button")))), point=step)
@@ -813,7 +707,7 @@ def play_script(
                 ratio = float(pixel_diff_ratio_arrays(before, after))
                 detail = {"changed": ratio > threshold, "diff_ratio": ratio}
             elif op in {"assert", "assert_color"}:
-                detail = _eval_condition(context, play_condition_from_assert_step(step), diff_threshold=threshold)
+                detail = _eval_condition(context, condition_from_assert_step(step, op), diff_threshold=threshold)
                 if not detail.get("matched"):
                     record(path, op, False, **detail)
                     raise _Abort("error", f"assert_failed:{detail.get('kind')}", path)
@@ -829,7 +723,7 @@ def play_script(
                     sleep_ms(int(tick_ms), path)
                 continue
             elif op == "repeat_until":
-                max_repeats = max(1, min(int(step.get("max_repeats", 3)), _MAX_SCRIPT_STEPS))
+                max_repeats = max(1, min(int(step.get("max_repeats", 3)), MAX_SCRIPT_STEPS))
                 matched = False
                 iterations = 0
                 for repeat_index in range(max_repeats):
@@ -871,7 +765,7 @@ def play_script(
     held_at_error = {"keys": sorted(held_keys), "buttons": sorted(held_buttons)}
     cleanup = {"called": False, "release_error_count": 0, "released": [], "errors": []}
     lease_expired = error in {"control_lease_expired", "child_action_failed:CONTROL_LEASE_EXPIRED"}
-    if lease_expired or play_script_needs_stop_all_cleanup(status, release_on_error):
+    if lease_expired or needs_stop_all_cleanup(status, release_on_error):
         cleanup_result = _release_tracked(context, backend, backend_name, held_keys, held_buttons, release_common=False, owner=script_owner)
         cleanup = {"called": True, **cleanup_result}
 
@@ -884,7 +778,7 @@ def play_script(
         "stopped_path": stopped_path,
         "total_steps": len(script or []),
         "executed_steps": executed_steps,
-        "max_executed_steps": _MAX_SCRIPT_EXPANDED_STEPS,
+        "max_executed_steps": MAX_SCRIPT_EXPANDED_STEPS,
         "cleanup": cleanup,
         "release_on_error": bool(release_on_error),
         "held_at_error": held_at_error,

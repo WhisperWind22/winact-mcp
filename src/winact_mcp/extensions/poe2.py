@@ -393,6 +393,7 @@ def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_owner
     if not matches_process(op.frame.window.process):
         raise FrameRefusal("unsupported_process")
     tracker = ScanGuard(op, guard, guards, guard_mode=guard_mode, require_tooltip_match=require_tooltip_match)
+    tracker.bind_inventory_source(point)
     row, image = inspect_point(op, point, tracker, allow_ownerless=allow_ownerless,
                                images=False, delay=0, ref="text:item")
     op.data.update(row, effect_verified=row["usable"], text_status=row["status"])

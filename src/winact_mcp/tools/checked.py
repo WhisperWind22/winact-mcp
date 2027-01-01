@@ -3,24 +3,21 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 from collections.abc import Callable
 from dataclasses import replace
 import secrets
 import time
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
-from mcp.types import CallToolResult, ImageContent
 from pydantic import Field, StrictBool, StrictInt
 
 from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core import gestures, input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.effect import EffectSpace, EffectWatch
-from winact_mcp.core.frame_images import comparison_sheet, crop_sheet, delta_regions, overview, validate_named_regions
-from winact_mcp.core.frame_target import FrameTarget, GuardChanged, same_pixels
-from winact_mcp.core.multi_window_capture import WindowTargets, capture_window_targets
-from winact_mcp.core.region_capture import NamedRegion, RegionComparisons, capture_regions
+from winact_mcp.core.frame_images import comparison_sheet, crop_sheet, validate_named_regions
+from winact_mcp.core.frame_target import GuardChanged, same_pixels
+from winact_mcp.core.region_capture import NamedRegion
 from winact_mcp.core.scan import (
     ScanPoint, clear_hover, hover_layout, layout_digest, revalidate_hover, revalidate_series, scan_point, validate_scan,
 )
@@ -32,52 +29,31 @@ from winact_mcp.extensions.cursor import EquipmentCursorMotion, GemMotion
 from winact_mcp.extensions.cursor_calibration import CursorCalibrations, EmptyCursorCalibration, EmptyCursorCheck
 from winact_mcp.extensions.gem_socket import SupportSocket, skill_reader, support_socket_evidence
 from winact_mcp.extensions.equipment_motion import EquipmentMotion, RecoveryIdentity
+from winact_mcp.extensions.inventory_panel import StashBinding, StashCell, bind_stash, recheck_stash
 from winact_mcp.extensions.transfer_background import EmptyPositions
-from winact_mcp.schemas import ImagePayload, ImageToolResultEnvelope, ToolResultEnvelope, full_response
+from winact_mcp.schemas import ImageToolResultEnvelope, ToolResultEnvelope, full_response
 from winact_mcp.state.control_state import ControlLeaseExpiredError, LeaseActivity
-from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, FrameStore, Rectangle
+from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, Rectangle
 from winact_mcp.state.move_journal import MoveJournal
-from winact_mcp.state.operation_history import OperationHistory
-from winact_mcp.state.scan_archive import ScanArchive
-from winact_mcp.state.scan_results import Checkpoint, Scan, ScanResults
+from winact_mcp.state.scan_results import Checkpoint, Scan
+from winact_mcp.tools.checked_images import (
+    ImageFormat, Quality, _TARGET_FAILURES, _capture_metadata, _frame_remaining_ms, _image, _whole_frame,
+)
+from winact_mcp.tools.checked_observation import ObservationTools
+from winact_mcp.tools.checked_operations import OperationTools
+from winact_mcp.tools.checked_session import CheckedSession
 from winact_mcp.tools.context import ToolContext
-from winact_mcp.tools.focus import tile_bounds
 from winact_mcp.tools.contracts import ToolHandler
 from winact_mcp.tools.inventory_diff import InventoryDiff
-from winact_mcp.tools.observe import _MAX_BINARY_BYTES, _MAX_FRAME_PIXELS, _capture_frame, _json, _region_in_window
+from winact_mcp.tools.observe import _json
 
 ModifierDwell = Annotated[StrictInt, Field(ge=0, le=gestures.MAX_MODIFIER_DWELL_MS)]
-Lifetime = Annotated[StrictInt, Field(ge=1, le=120)]
-Quality = Annotated[StrictInt, Field(ge=1, le=100)]
 PageLimit = Annotated[StrictInt, Field(ge=1, le=50)]
 AutoLease = Annotated[StrictBool, Field(description=(
     "Renew this lease while the checked scan remains active, and release it on success, cancellation or refusal."
 ))]
 ResumeHover = Annotated[str, Field(description="Resume a hover scan with a fresh frame from the same unchanged layout.")]
 RetryHover = Annotated[StrictBool, Field(description="With resume_id, hover only previously unconfirmed points.")]
-HistoryId = Annotated[str, Field(description="Opaque operation ID; stored results are available without a control lease.")]
-ExportScan = Annotated[StrictBool, Field(description="Return the approved archival results as one checksummed JSON export.")]
-ImageFormat = Annotated[Literal["png", "jpeg", "webp"], Field(description=(
-    "PNG preserves text and fine detail; select JPEG or WebP for overviews only when the client supports it."
-))]
-CaptureMode = Annotated[Literal["full", "overview", "delta", "id_only"], Field(description=(
-    "Full native pixels, a read-only downscaled overview, changed native crops, or just an action frame ID."
-))]
-BaselineFrame = Annotated[str, Field(description=(
-    "Image reference to compare in delta mode; defaults to the latest matching capture."
-))]
-Deduplicate = Annotated[StrictBool, Field(description=(
-    "Skip an exactly repeated full image. Overview and delta modes already skip duplicate imagery."
-))]
-Padding = Annotated[StrictInt, Field(ge=0, le=128, description="Native pixels of context around each delta crop.")]
-MaxRegions = Annotated[StrictInt, Field(ge=1, le=16, description="Above this many delta crops, return the original region.")]
-GuardRegions = Annotated[list[Rectangle], Field(max_length=16, description=(
-    "Frame-relative landmarks that must still match before input. ID-only defaults to guarding the captured area."
-))]
-IgnoreRegions = Annotated[list[Rectangle], Field(max_length=16, description=(
-    "Frame-relative animated or cursor-art areas excluded from delta detection, not from action guards."
-))]
-OriginalRef = Annotated[str, Field(description="Retrieve native PNG by image_ref without capturing or issuing another action ID.")]
 ReturnRegions = Annotated[list[NamedRegion], Field(min_length=1, max_length=16, description=(
     "Named window-relative result crops to transmit after input. Implies return_frame."
 ))]
@@ -88,69 +64,6 @@ Settle = Annotated[StrictInt, Field(ge=0, le=5000, description=(
     "Milliseconds to wait after input before collecting a result frame; the target and cursor must remain stable."
 ))]
 IdOnly = Annotated[StrictBool, Field(description="Issue a fresh guarded result frame ID without transmitting pixels.")]
-
-_TARGET_FAILURES = frozenset({"target_mismatch", "window_or_display_changed", "display_topology_unavailable"})
-
-
-def _frame_remaining_ms(frame: Frame) -> int:
-    return max(0, int((frame.expires - time.monotonic()) * 1000))
-
-
-def _capture_metadata(frame: Frame) -> dict[str, Any]:
-    window, scope = frame.window, frame.region
-    return {
-        "expires_in_ms": _frame_remaining_ms(frame),
-        "hwnd": window.hwnd, "process_id": window.pid, "process": window.process,
-        "title": window.title, "window_rect": window.bounds.as_monitor(), "region": scope.as_monitor(),
-        "region_in_window": _region_in_window(scope, window.bounds),
-        "topology_generation": window.generation, "scale": 1,
-        "coordinate_space": "virtual_physical_px", "origin": [scope.left, scope.top],
-    }
-
-
-def _whole_frame(frame: Frame) -> Rectangle:
-    return Rectangle(left=0, top=0, width=frame.region.width, height=frame.region.height)
-
-
-def _image(tool: str, data: dict[str, Any], pixels: Any = None,
-           error: str | None = None, *, image_format: ImageFormat = "png",
-           jpeg_quality: int = 85) -> ImageToolResultEnvelope:
-    result = ImageToolResultEnvelope(tool=tool, data=data, text=_json(data),
-                                     status="error" if error else "ok", error=error)
-    if pixels is None:
-        return result
-    height, width = pixels.shape[:2]
-    try:
-        from io import BytesIO
-        from PIL import Image
-
-        if width * height > _MAX_FRAME_PIXELS:
-            raise ValueError("frame_dimensions_too_large")
-        buffer = BytesIO()
-        image = Image.fromarray(pixels)
-        if image_format == "png":
-            image.save(buffer, "PNG")
-        else:
-            image.save(buffer, image_format.upper(), quality=jpeg_quality)
-        if buffer.tell() > _MAX_BINARY_BYTES:
-            raise ValueError("payload_too_large")
-        media, payload = f"image/{image_format}", buffer.getvalue()
-    except (ImportError, ValueError, OSError):
-        if tool in {"observe", "observe_regions"}:
-            raise FrameRefusal("image_unavailable") from None
-        # Never lose the delivery receipt because a diagnostic image was too large.
-        result.data["image_unavailable"] = True
-        if result.data.get("evidence_pair", {}).get("status") == "captured":
-            result.data["evidence_pair"] = {
-                "operation_id": result.data["operation_id"], "status": "unavailable", "reason": "image_unavailable",
-            }
-        result.text = _json(result.data)
-        return result
-    result.image = ImagePayload(media_type=media, width=width, height=height, bytes=len(payload))
-    return cast(ImageToolResultEnvelope, CallToolResult(
-        content=[ImageContent(type="image", data=base64.b64encode(payload).decode("ascii"), mimeType=media)],
-        structuredContent=result.model_dump(mode="json"),
-    ))
 
 
 def _summary(row: dict[str, Any], *, omit_text: bool) -> dict[str, Any]:
@@ -176,333 +89,16 @@ def _save_details(scan: Scan, data: dict[str, Any], error: str | None) -> None:
             del data["action_receipt"]["cadence"]
 
 
-class _Checked:
+class _Checked(CheckedSession):
     def __init__(self, context: ToolContext, *, compact: bool, poe2: bool = False) -> None:
+        super().__init__(context)
         self.poe2 = poe2
         self.compact = compact
-        self.context = context
         self._poe2_allow_ownerless = not context.config.get("poe2_require_clipboard_owner", False)
-        self.lease = inputs.lease(context)
-        self.frames = FrameStore(self.lease)
-        if "_region_comparisons" not in context.backends:
-            context.backends["_region_comparisons"] = RegionComparisons()
-        self.region_comparisons: RegionComparisons = context.backends["_region_comparisons"]
         self.grid_changes: Any = None
-        self.history = OperationHistory()
         self.move_journal = MoveJournal()
-        self.scans = ScanResults(self.lease)
-        self.archive = ScanArchive(context.config)
         self.inventory = InventoryDiff()
-        self.target = FrameTarget(context.backends, lambda region: _capture_frame(context, region=region.as_monitor()))
         self.cursor_calibrations = CursorCalibrations(self.frames, self.target, self.lease)
-
-    def observe(self, hwnd: StrictInt, region: Rectangle | None = None, ttl_seconds: Lifetime = FRAME_TTL,
-                image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
-                compact: StrictBool = False, capture_mode: CaptureMode = "full",
-                baseline_frame_id: BaselineFrame | None = None, padding: Padding = 24, max_regions: MaxRegions = 6,
-                ignore_regions: IgnoreRegions | None = None, guard_regions: GuardRegions | None = None,
-                original_ref: OriginalRef | None = None, deduplicate: Deduplicate = False) -> ImageToolResultEnvelope:
-        with self.lease.operation():
-            key = None
-            recovery = self.context.backends.get("_focus_recovery")
-            scope = recovery.preview_for(hwnd) if recovery is not None else None
-            if scope is None:
-                recovery = None
-            try:
-                if recovery is not None and (
-                    capture_mode != "overview" or region != scope or original_ref or image_format != "png"
-                ):
-                    return _image("observe", {}, error="focus_preview_requires_exact_png")
-                if not self.context.check_policy("observe", {}) or not self.context.check_policy("screenshot", {}):
-                    raise FrameRefusal("policy_denied")
-                self.scans.require_idle()
-                if original_ref is not None:
-                    frame = self.frames.image_reference(original_ref)
-                    if hwnd != frame.window.hwnd:
-                        raise FrameRefusal("image_reference_mismatch")
-                    self.target.check(replace(frame, foreground_generation=None))
-                    data = _capture_metadata(frame)
-                    del data["expires_in_ms"]
-                    return _image("observe", {**data, "image_ref": original_ref, "historical": True,
-                                              "actionable": False}, frame.pixels)
-                if capture_mode != "delta" and (baseline_frame_id is not None or ignore_regions):
-                    raise FrameRefusal("delta_options_require_delta")
-                actionable = capture_mode != "overview"
-                capture_lease = self.lease.active_generation() if actionable else None
-                visible = (tile_bounds(scope),) if scope is not None else ()
-                if recovery is not None:
-                    recovery.verify_preview()
-                frame = self.target.observe(hwnd, region, ttl_seconds=ttl_seconds, actionable=actionable,
-                                            visible_regions=visible)
-                if recovery is not None:
-                    recovery.verify_preview(frame)
-                pixels = frame.pixels
-                delta_data: dict[str, Any] = {}
-                view = None
-                if capture_mode == "delta":
-                    pixels, frame, delta_data = self._delta(frame, ttl_seconds, baseline_frame_id, padding,
-                                                            max_regions, ignore_regions or [])
-                    # Pixel evidence, particularly text, must not be degraded by a lossy change crop.
-                    image_format = "png"
-                elif capture_mode == "id_only" or (capture_mode == "full" and compact):
-                    pixels = None
-                guards = tuple(guard_regions or ())
-                if capture_mode == "id_only" and not guards:
-                    guards = (_whole_frame(frame),)
-                for guard in guards:
-                    guard.crop(frame.pixels)
-                if guards:
-                    frame = replace(frame, guards=guards, required_guard_count=len(guard_regions or ()))
-                if capture_mode in {"full", "overview"} and pixels is not None:
-                    view = (capture_mode, image_format, jpeg_quality if image_format != "png" else 0)
-                    previous = self.frames.latest(frame, view=view) if (
-                        recovery is None and (deduplicate or capture_mode == "overview")
-                    ) else None
-                    if previous is not None and same_pixels(previous[1].pixels, frame.pixels):
-                        pixels = None
-                        view = None
-                        delta_data["same_as"] = previous[0]
-                if capture_lease is not None and capture_lease != self.lease.active_generation():
-                    capture_lease = None
-                key = self.frames.issue(frame, retain_image=True, actionable=actionable,
-                                        capture_lease_generation=capture_lease)
-                data = {**_capture_metadata(frame), "image_ref": self.frames.image_ref(key), **delta_data}
-                if capture_mode == "overview":
-                    # Evidence only, including when another HWND owns the lease.
-                    data["actionable"] = False
-                    if pixels is not None:
-                        pixels = overview(pixels)
-                        data.update(image_scale_x=pixels.shape[1] / frame.region.width,
-                                    image_scale_y=pixels.shape[0] / frame.region.height)
-                else:
-                    data["frame_id"] = key
-                result = _image("observe", data, pixels, image_format=image_format, jpeg_quality=jpeg_quality)
-                if view is not None:
-                    self.frames.mark_view(key, view)
-                if recovery is not None and pixels is not None:
-                    recovery.remember_preview(frame, data["image_ref"])
-                return result
-            except Exception as exc:
-                if recovery is not None:
-                    recovery.close()
-                code = str(exc) if isinstance(exc, FrameRefusal) else "observation_unavailable"
-                if code in _TARGET_FAILURES or key is not None:
-                    self.frames.discard(None if code in _TARGET_FAILURES else key, reason=code)
-                return _image("observe", {}, error=code)
-
-    def _delta(self, frame: Frame, ttl: int, baseline_id: str | None, padding: int, max_regions: int,
-               ignore: list[Rectangle]) -> tuple[Any, Frame, dict[str, Any]]:
-        for region in ignore:
-            region.crop(frame.pixels)
-        if baseline_id is None:
-            prior = self.frames.latest(frame)
-            if prior is None:
-                return frame.pixels, frame, {"delta_status": "baseline_unavailable"}
-            baseline_id, baseline = prior
-        else:
-            try:
-                if baseline_id.startswith("image:"):
-                    baseline = self.frames.image_reference(baseline_id)
-                else:
-                    baseline = self.frames.reference(baseline_id)
-                    baseline_id = self.frames.image_ref(baseline_id)
-            except FrameRefusal:
-                return frame.pixels, frame, {"delta_status": "baseline_unavailable"}
-            if baseline.window != frame.window or baseline.region != frame.region:
-                return frame.pixels, frame, {"delta_status": "baseline_mismatch"}
-        # DWM/GDI screen captures do not include the hardware cursor. A second
-        # sample filters brief flicker and software animation; callers can mask
-        # persistent animated areas explicitly.
-        inputs.sleep(self.context, 0.05)
-        current = self.target.refresh(frame, frame.region, self.target.cursor(), ttl_seconds=ttl)
-        change = delta_regions(baseline, frame, current, padding=padding, max_regions=max_regions, ignore=ignore)
-        data: dict[str, Any] = {"delta_status": change.status, "baseline_frame_id": baseline_id}
-        if change.motion_filtered:
-            data["motion_filtered"] = True
-        if change.cursor_filtered:
-            data["cursor_filtered"] = True
-        if change.regions:
-            data["regions"], pixels = crop_sheet(current, [(str(i), r) for i, r in enumerate(change.regions, 1)])
-        else:
-            pixels = current.pixels if change.status.startswith("ambiguous_") else None
-        return pixels, current, data
-
-    def observe_regions(self, hwnd: StrictInt | None = None, regions: list[NamedRegion] | None = None,
-                        targets: WindowTargets | None = None,
-                        landmarks: Annotated[list[str], Field(min_length=1, max_length=16)] | None = None,
-                        compare_to: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
-                        ) -> ImageToolResultEnvelope:
-        tracked = landmarks is not None or compare_to is not None
-        with self.lease.operation():
-            try:
-                if not all(self.context.check_policy(name, {}) for name in ("observe_regions", "observe", "screenshot")):
-                    raise FrameRefusal("policy_denied")
-                if targets is not None:
-                    if hwnd is not None or regions is not None or tracked:
-                        raise FrameRefusal("conflicting_capture_targets")
-                    self.scans.require_idle()
-                    data, sheet = capture_window_targets(self.context.backends, targets)
-                elif hwnd is None or (regions is None and compare_to is None):
-                    raise FrameRefusal("hwnd_and_regions_required")
-                elif compare_to is not None:
-                    if landmarks is not None:
-                        raise FrameRefusal("conflicting_comparison_options")
-                    self.scans.require_idle()
-                    data, sheet = self.region_comparisons.compare(self.target, hwnd, compare_to, regions)
-                elif landmarks is not None:
-                    assert regions is not None
-                    self.scans.require_idle()
-                    data, sheet, baseline = self.region_comparisons.prepare(self.target, hwnd, regions, landmarks)
-                    result = _image("observe_regions", data, sheet)
-                    self.region_comparisons.remember(data["capture_id"], baseline)
-                    return result
-                else:
-                    assert regions is not None
-                    data, sheet = capture_regions(self.target, hwnd, regions)
-                return _image("observe_regions", data, sheet)
-            except Exception as exc:
-                if compare_to is not None and isinstance(exc, FrameRefusal) and str(exc) == "image_unavailable":
-                    self.region_comparisons.discard(compare_to)
-                code = str(exc) if isinstance(exc, FrameRefusal) else "observation_unavailable"
-                data = {"comparison": "unknown", "visual_required": True, "actionable": False} if tracked else {}
-                return _image("observe_regions", data, error=code)
-
-    def _receipts(self, tool: str, token: str, frame_id: str | None = None) -> ToolResultEnvelope:
-        with self.lease.operation():
-            if not self.context.check_policy(tool, {}):
-                return ToolResultEnvelope(tool=tool, status="policy_denied", error="policy_denied", text="{}")
-            if not token.isascii() or not self.lease.validate(token=token)["ok"]:
-                return ToolResultEnvelope(tool=tool, status="error", error="control_lease_required", text="{}")
-            scan = self.scans.find(frame_id, token) if frame_id is not None else None
-            if scan and scan.running:
-                data = {**scan.progress(), "state": "sending"}
-            elif frame_id is not None:
-                data = self.history.lookup(token, frame_id)
-            else:
-                data = {"operations": self.history.recent(token)}
-        return ToolResultEnvelope(tool=tool, status="ok", data=data, text=_json(data))
-
-    def operation_status(self, frame_id: str, control_lease_token: str) -> ToolResultEnvelope:
-        return self._receipts("operation_status", control_lease_token, frame_id)
-
-    def operation_history(self, control_lease_token: str) -> ToolResultEnvelope:
-        return self._receipts("operation_history", control_lease_token)
-
-    def _authorize(self, tool: str, token: str) -> None:
-        if not self.context.check_policy(tool, {}):
-            raise FrameRefusal("policy_denied")
-        if not token.isascii() or not self.lease.validate(token=token)["ok"]:
-            raise FrameRefusal("control_lease_required")
-
-    def operation_cancel(self, frame_id: str, control_lease_token: str) -> ToolResultEnvelope:
-        tool = "operation_cancel"
-        with self.lease.operation():
-            try:
-                self._authorize(tool, control_lease_token)
-                scan = self.scans.find(frame_id, control_lease_token)
-                if not scan or not scan.running:
-                    raise FrameRefusal("scan_not_running")
-                scan.cancelled = True
-                data = {**scan.progress(), "cancel_requested": True}
-                return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
-            except FrameRefusal as exc:
-                return ToolResultEnvelope(tool=tool, status="error", error=str(exc), text="{}")
-
-    def operation_results(self, frame_id: str | None = None, control_lease_token: str | None = None,
-                          offset: StrictInt = 0, ref: str | None = None, refs: list[str] | None = None,
-                          operation_id: HistoryId | None = None,
-                          export_json: ExportScan = False) -> ImageToolResultEnvelope:
-        tool = "operation_results"
-        if not self.context.check_policy(tool, {}):
-            return _image(tool, {}, error="policy_denied")
-        if (frame_id is None) == (operation_id is None):
-            return _image(tool, {}, error="invalid_result_identifier")
-        key = frame_id if frame_id is not None else cast(str, operation_id)
-        with self.lease.operation():
-            try:
-                scan = None
-                if not export_json and control_lease_token is not None and self.lease.validate(
-                    token=control_lease_token
-                )["ok"]:
-                    scan = self.scans.find(key, control_lease_token)
-                if scan is None:
-                    if operation_id is None:
-                        self._authorize(tool, control_lease_token or "")
-                        raise FrameRefusal("scan_not_available")
-                    return self._archived_results(operation_id, offset, ref, refs, export_json)
-                assert control_lease_token is not None
-                if refs is not None:
-                    if ref is not None or offset or not 1 <= len(refs) <= 20 or len(set(refs)) != len(refs):
-                        raise FrameRefusal("invalid_references")
-                    if scan.tool == "hover_scan":
-                        self._authorize("screenshot", control_lease_token)
-                        if any(key not in scan.observations for key in refs):
-                            raise FrameRefusal("unknown_reference")
-                        return _image(tool, {"historical": False, "results": [scan.observations[key] for key in refs]})
-                    self._authorize("get_clipboard", control_lease_token)
-                    if any(key not in scan.texts for key in refs):
-                        raise FrameRefusal("unknown_reference")
-                    return _image(tool, {"historical": False,
-                                         "results": [{"text_ref": key, "text": scan.texts[key]} for key in refs]})
-                if ref is not None:
-                    if ref in scan.images:
-                        self._authorize("screenshot", control_lease_token)
-                        return _image(tool, {"image_ref": ref}, scan.images[ref])
-                    if ref in scan.texts:
-                        self._authorize("get_clipboard", control_lease_token)
-                        return _image(tool, {"historical": False, "text_ref": ref, "text": scan.texts[ref]})
-                    if ref in scan.observations:
-                        self._authorize("screenshot", control_lease_token)
-                        return _image(tool, {"historical": False, **scan.observations[ref]})
-                    raise FrameRefusal("unknown_reference")
-                if not 0 <= offset <= len(scan.rows):
-                    raise FrameRefusal("invalid_offset")
-                if scan.tool in {"inspect_item", "inspect_many"}:
-                    self._authorize("get_clipboard", control_lease_token)
-                else:
-                    self._authorize("screenshot", control_lease_token)
-                if scan.details is not None and scan.tool == "inspect_item":
-                    return _image(tool, {**scan.details, "historical": False})
-                end = min(len(scan.rows), offset + 5)
-                details = scan.details or {**scan.progress(), **scan.series()}
-                return _image(tool, {**details, "running": scan.running, "historical": False,
-                                    "results": scan.rows[offset:end],
-                                    "next_offset": end if end < len(scan.rows) else None})
-            except FrameRefusal as exc:
-                return _image(tool, {}, error=str(exc))
-
-    def _archived_results(self, operation_id: str, offset: int, ref: str | None,
-                          refs: list[str] | None, export_json: bool) -> ImageToolResultEnvelope:
-        from hashlib import sha256
-        import json
-
-        def allowed(source: str) -> bool:
-            primitive = "screenshot" if source == "hover_scan" else "get_clipboard"
-            return self.context.check_policy(source, {}) and self.context.check_policy(primitive, {})
-
-        data = self.archive.get(operation_id, allowed)
-        results = data["results"]
-        if export_json:
-            if offset or ref is not None or refs is not None:
-                raise FrameRefusal("invalid_references")
-            exported = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            return _image("operation_results", {"operation_id": operation_id, "historical": True, "fresh": False,
-                                                "json": exported,
-                                                "export_sha256": sha256(exported.encode()).hexdigest()})
-        if ref is not None or refs is not None:
-            selected = [ref] if refs is None else refs
-            if offset or (ref is not None and refs is not None) or not 1 <= len(selected) <= 20:
-                raise FrameRefusal("invalid_references")
-            by_ref = {row["ref"]: row for row in results}
-            if len(set(selected)) != len(selected) or any(key not in by_ref for key in selected):
-                raise FrameRefusal("unknown_reference")
-            data["results"] = [by_ref[key] for key in selected]
-        else:
-            if not 0 <= offset <= len(results):
-                raise FrameRefusal("invalid_offset")
-            data["results"] = results[offset:offset+5]
-            data["next_offset"] = offset + 5 if offset + 5 < len(results) else None
-        return _image("operation_results", data)
 
     async def _scan(self, tool: str, frame_id: str, token: str, points: list[ScanPoint],
                     guard: Rectangle, timeout: int, delay: int, columns: int, images: bool,
@@ -525,7 +121,7 @@ class _Checked:
                 frame = self.frames.consume(frame_id, continuation=False)
                 self._authorize("screenshot", token)
                 op = CheckedAction(self.context, self.target, frame, token, timeout, data)
-                self.target.check_state(frame, pixel_guards=guard_mode != "off")
+                op.check_frame_state()
                 if reuse_points:
                     if points or not resume_id or guard_mode != "strict":
                         raise FrameRefusal("invalid_scan_options")
@@ -913,15 +509,14 @@ class _Checked:
                     raise FrameRefusal("invalid_timeout")
                 if any(inputs.registry(self.context).snapshot()["counts"].values()):
                     raise FrameRefusal("held_input")
-                pixel_guards = data.get("guard_mode") != "off"
                 resuming = continuation is not None and candidate is not None and candidate.pending is not None
                 if resuming and candidate is not None:
                     # Recover re-establishes present cursor evidence. Explicit
                     # place still requires the pointer saved at pickup.
                     checked = replace(candidate, cursor=self.target.cursor()) if continuation == "recover" else candidate
                     op = CheckedAction(self.context, self.target, checked, token, timeout, data)
-                    self.target.check_state(checked, pixel_guards=pixel_guards)
-                if tool == "inspect_item" and pixel_guards:
+                    op.check_frame_state()
+                if tool == "inspect_item" and data.get("guard_mode") != "off":
                     generation = self.lease.active_generation(token)
                     if generation is not None:
                         try:
@@ -945,7 +540,7 @@ class _Checked:
                     self._authorize("screenshot", token)
                     scope, crops = self._result_scope(frame, return_regions, paired=compare_regions)
                 if not resuming:
-                    self.target.check_state(frame, pixel_guards=pixel_guards)
+                    op.check_frame_state()
                 before_failure = self._pair_before(frame, scope, crops) if compare_regions else None
                 action(op)
                 if expected_transition is not None:
@@ -965,8 +560,18 @@ class _Checked:
                 expected_transition.verify(op)
                 data["task_result"] = (data["transition_verification"]["status"]
                                        if data["input_sent"] is not False else "not_checked")
-            if return_frame and error is not None:
-                data["result_frame_status"] = "not_captured"
+                if data["task_result"] == "verified":
+                    data["transition_outcome"] = "expected_destination_verified"
+            if error is not None:
+                if data.get("target_transition", {}).get("focus_lost"):
+                    data.setdefault("transition_outcome", "focus_lost")
+                data.setdefault("stopped_at", op.delivery_stage() if op is not None else "preflight")
+                if data["input_sent"] is not False or data.get("clipboard_written"):
+                    data["retry_guidance"] = "observe_outcome_before_any_further_input"
+                else:
+                    data["retry_guidance"] = "reobserve_and_revalidate_target"
+                if return_frame:
+                    data["result_frame_status"] = "not_captured"
             if error == "stale_frame" and "frame_invalid_reason" not in data:
                 data["frame_invalid_reason"] = "expired" if consumed else self.frames.invalid_reason(frame_id)
                 if data["frame_invalid_reason"] == "expired":
@@ -1001,8 +606,11 @@ class _Checked:
             data.pop("action_receipt", None)
             for step in data.get("steps", []):
                 step.pop("action_receipt", None)
-        return _image(tool, data, op.last if op and show_evidence else None, error,
-                      image_format="png" if return_regions else image_format, jpeg_quality=jpeg_quality)
+        thumbnail = op.guard_image() if op and error == "guard_changed" else None
+        pixels = thumbnail if thumbnail is not None else op.last if op and show_evidence else None
+        return _image(tool, data, pixels, error,
+                      image_format="png" if thumbnail is not None or return_regions else image_format,
+                      jpeg_quality=jpeg_quality)
 
     def _result_scope(self, frame: Frame, regions: list[NamedRegion] | None, *, paired: bool
                       ) -> tuple[CaptureRegion, list[tuple[str, Rectangle]]]:
@@ -1122,8 +730,24 @@ class _Checked:
                     return_regions: ReturnRegions | None = None, settle_ms: Settle = 0,
                     id_only: IdOnly = False,
                     verify_transition: ExpectedTransition | None = None,
-                    compare_regions: CompareRegions = False) -> ImageToolResultEnvelope:
+                    compare_regions: CompareRegions = False,
+                    poe2_stash_source: Annotated[StashCell | None, Field(description=(
+                        "Strict PoE2 Ctrl-left transfer from a fresh, identified stash. This logical footprint "
+                        "replaces the supplied x, y, guard and effect coordinates."
+                    ))] = None) -> ImageToolResultEnvelope:
         def click(op: CheckedAction) -> None:
+            if poe2_stash_source is not None:
+                if not self.poe2:
+                    raise FrameRefusal("poe2_extension_required")
+                if (not ctrl or button != "left" or shift or alt or duration_ms or guard_mode != "strict"
+                        or effect_space != "frame" or rgb is not None or verify_transition is not None):
+                    raise FrameRefusal("invalid_stash_source_action")
+                binding = bind_stash(op, poe2_stash_source)
+                point = binding.cell.center
+                cursor = op.frame.screen(point)
+                op.point_input(point, binding.title, "strict", effect=binding.cell, ctrl=True, click=True,
+                               before_press=lambda: recheck_stash(op, binding, cursor))
+                return
             watch = EffectWatch(op, effect, effect_space, rgb) if effect_space == "window" else None
             cursor = op.frame.screen((x, y))
             op.point_input((x, y), guard, guard_mode, effect=None if watch else effect, rgb=rgb, ctrl=ctrl,
@@ -1134,10 +758,12 @@ class _Checked:
 
         return self._run(
             "act_checked", frame_id, control_lease_token, timeout_ms, click,
+            require_lease_observation=poe2_stash_source is not None,
             expected_transition=verify_transition, compare_regions=compare_regions, guard_mode=guard_mode, ctrl=ctrl,
             button=button, shift=shift, alt=alt,
             return_frame=return_frame, compact=compact, image_format=image_format, jpeg_quality=jpeg_quality,
-            return_regions=return_regions, settle_ms=settle_ms, id_only=id_only, panel_guard=guard,
+            return_regions=return_regions, settle_ms=settle_ms, id_only=id_only,
+            panel_guard=guard if poe2_stash_source is None else None,
         )
 
     def scroll_checked(self, frame_id: str, x: StrictInt, y: StrictInt, direction: Direction,
@@ -1194,6 +820,7 @@ class _Checked:
 
     def drag_checked(self, frame_id: str, start: Position, end: Position, control_lease_token: str,
                      button: Button = "left", duration_ms: Duration = 400,
+                     motion: Literal["absolute", "relative"] = "absolute",
                      guard: Rectangle | None = None, guard_mode: GuardMode = "strict",
                      return_frame: StrictBool = False, compact: StrictBool = False,
                      image_format: ImageFormat = "png", jpeg_quality: Quality = 85,
@@ -1204,6 +831,7 @@ class _Checked:
         def drag(op: CheckedAction) -> None:
             op.record_point_geometry(start.point, endpoint=end.point)
             gestures.drag(op, start.point, end.point, button, duration_ms, guard, guard_mode,
+                          motion=motion,
                           modifiers=modifiers or (), modifier_lead_ms=modifier_lead_ms,
                           modifier_tail_ms=modifier_tail_ms)
 
@@ -1285,6 +913,7 @@ class _Checked:
                      gem_support_socket: Annotated[SupportSocket | None, Field(description=(
                          "Read-only check of one unlocked empty support socket in a named PoE2 skill row."
                      ))] = None,
+                     keep_socket_diagnostic: StrictBool = False,
                      recovery_operation_id: Annotated[str | None, Field(pattern=r"^[0-9a-f]{32}$", description=(
                          "Read-only diagnostics for an owned pending inventory transfer, with a fresh observe. "
                          "A candidate at one probe does not establish holding or authorize input."
@@ -1299,6 +928,8 @@ class _Checked:
             try:
                 baseline = None
                 generation = None
+                if keep_socket_diagnostic and gem_support_socket is None:
+                    raise FrameRefusal("socket_diagnostic_requires_socket")
                 if recovery_operation_id is not None and any(value is not None for value in
                         (source, empty_reference, calibrate_empty, verify_empty, gem_motion, gem_empty_row,
                          gem_support_socket, equipment_cursor_motion)):
@@ -1376,6 +1007,16 @@ class _Checked:
                             CheckedAction(self.context, self.target, frame, control_lease_token, 0, {}),
                             gem_support_socket,
                         )
+                        if keep_socket_diagnostic and data.get("socket_effect_region"):
+                            self._authorize("screenshot", control_lease_token)
+                            interior = Rectangle.model_validate(data["socket_effect_region"])
+                            ref = secrets.token_hex(16)
+                            scan = self.scans.begin(frame_id, control_lease_token, tool, 1)
+                            try:
+                                if scan.keep_image(ref, interior.crop(frame.pixels)):
+                                    data.update(diagnostic_ref=ref, diagnostic_ttl_seconds=60)
+                            finally:
+                                self.scans.finish(scan)
                     else:
                         assert gem_empty_row is not None
                         data = gem_empty_row_evidence(self.target, frame, gem_empty_row)
@@ -1432,6 +1073,10 @@ class _Checked:
                       timeout_ms: StrictInt = 1000, cursor_probe: Rectangle | None = None,
                       expected_fingerprint: str | None = None,
                       empty_positions: EmptyPositions | None = None,
+                      stash_binding: Annotated[StashBinding | None, Field(description=(
+                          "Rebind one endpoint to a logical cell footprint in the current PoE2 stash. "
+                          "Requires mode=poe2, expected_fingerprint and cursor_probe."
+                      ))] = None,
                       equipment_endpoint: Annotated[Literal["source", "destination"] | None, Field(description=(
                           "Declare an equipment endpoint with mode=poe2. Supply exact empty_positions or the "
                           "separate equipment_motion protocol. Omit on recovery."
@@ -1471,6 +1116,12 @@ class _Checked:
             or empty_positions is not None or cursor_probe is not None
         ):
             argument_error = "invalid_equipment_motion_arguments"
+        elif stash_binding is not None and (
+            mode != "poe2" or expected_fingerprint is None or cursor_probe is None
+            or any(value is not None for value in (equipment_endpoint, equipment_motion, empty_positions,
+                                                   inventory_recovery_identity))
+        ):
+            argument_error = "invalid_stash_binding_arguments"
         elif mode == "recover":
             argument_error = transfer_option_error(mode, equipment_endpoint, empty_positions, expected_fingerprint)
 
@@ -1502,16 +1153,27 @@ class _Checked:
                                    equipment_motion, expected_fingerprint, recover=mode == "recover",
                                    cursor_probe=cursor_probe)
                 return
-            transfer(op, self.frames, mode, source, destination, empty_reference, guard, cursor_probe,
+            bound_source, bound_destination = source, destination
+            witnesses: tuple[Rectangle, ...] = ()
+            if stash_binding is not None:
+                binding = bind_stash(op, stash_binding)
+                if stash_binding.endpoint == "source":
+                    bound_source = binding.cell
+                else:
+                    bound_destination = binding.cell
+                witnesses = binding.witnesses
+            transfer(op, self.frames, mode, bound_source, bound_destination, empty_reference, guard, cursor_probe,
                      expected_fingerprint, empty_positions, equipment_endpoint=equipment_endpoint,
-                     recovery_identity=inventory_recovery_identity)
+                     recovery_identity=inventory_recovery_identity, unchanged=witnesses,
+                     require_visibility=stash_binding is not None)
 
         return self._run(
             "move_verified", frame_id, control_lease_token, timeout_ms, move,
             continuation=mode if mode in ("place", "recover") else None, cursor_state="unknown",
             require_lease_observation=(mode == "recover_pending" or
                                        mode == "poe2" and (empty_positions is not None or equipment_motion is not None
-                                                           or inventory_recovery_identity is not None)),
+                                                           or inventory_recovery_identity is not None
+                                                           or stash_binding is not None)),
             argument_error=argument_error,
             before_consume=check_continuation if mode in ("place", "recover") else None,
         )
@@ -1519,22 +1181,26 @@ class _Checked:
 
 def tool_handlers(context: ToolContext, *, compact: bool = False, poe2: bool = False) -> dict[str, ToolHandler]:
     app = _Checked(context, compact=compact, poe2=poe2)
+    observations = ObservationTools(app)
+    operations = OperationTools(app)
     handlers: dict[str, ToolHandler] = {fn.__name__: fn for fn in (
-        app.observe, app.act_checked, app.inspect_item, app.move_verified, app.cursor_state,
+        observations.observe, app.act_checked, app.inspect_item, app.move_verified, app.cursor_state,
         app.scroll_checked, app.keypress_checked, app.type_text_checked, app.drag_checked, app.action_sequence,
-        app.observe_regions, app.operation_status, app.operation_history,
-        app.inspect_many, app.hover_scan, app.operation_cancel, app.operation_results, app.pan_checked, app.grid_scan,
+        observations.observe_regions, operations.operation_status, operations.operation_history,
+        app.inspect_many, app.hover_scan, operations.operation_cancel, operations.operation_results, app.pan_checked, app.grid_scan,
         app.inventory_diff,
     )}
     if poe2:
         from winact_mcp.extensions.plan_execution import PlanExecutor
         from winact_mcp.extensions.poe2_listing import COMPOSITION_KEY
         from winact_mcp.tools.poe2_snapshots import tool_handlers as snapshot_handlers
+        from winact_mcp.tools.poe2_currency import CurrencyReview
 
         listing = context.backends.pop(COMPOSITION_KEY, None)
         if listing is not None:
             listing.checked = app
         handlers.update(snapshot_handlers(context, checked=app))
+        handlers["poe2_currency_status"] = CurrencyReview(app).poe2_currency_status
         executor = PlanExecutor(app)
         handlers.update(execute_inventory_plan=executor.execute_inventory_plan,
                         inventory_move_journal=executor.inventory_move_journal)

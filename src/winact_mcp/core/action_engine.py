@@ -1,4 +1,4 @@
-"""Pure guarded-action and script-validation primitives.
+"""Pure guarded-action primitives.
 
 The live server supplies platform adapters to :class:`TargetGuard`; this module
 contains no GUI imports and is safe to use on every supported Python platform.
@@ -117,21 +117,11 @@ def _bounded_integrity_evidence(value: dict[str, Any]) -> dict[str, str] | None:
     return {"injector": injector, "target": target, "verdict": verdict}
 
 
-def _delivery_status(error: ActionDeliveryError) -> tuple[str, dict[str, Any]]:
-    """Map a typed delivery exception to an allowlisted public-safe receipt."""
-    delivery = {
-        "requested": error.requested,
-        "inserted": error.inserted,
-        "stage": error.stage,
-    }
-    evidence: dict[str, Any] = {"delivery": delivery}
-    integrity = _bounded_integrity_evidence(error.integrity)
-    if integrity is not None:
-        evidence["integrity"] = integrity
+def _delivery_failure_code(error: ActionDeliveryError, integrity: dict[str, str] | None) -> str:
     if error.status in {"BACKEND_UNAVAILABLE", "VERIFICATION_FAILED"}:
-        return error.status, evidence
-    if error.inserted < error.requested and error.inserted > 0:
-        return "INPUT_PARTIAL", evidence
+        return error.status
+    if 0 < error.inserted < error.requested:
+        return "INPUT_PARTIAL"
     target_higher = (
         integrity is not None
         and integrity["verdict"] == "proven"
@@ -141,8 +131,27 @@ def _delivery_status(error: ActionDeliveryError) -> tuple[str, dict[str, Any]]:
         > _INTEGRITY_RANKS[integrity["injector"]]
     )
     if error.inserted == 0 and target_higher:
-        return "UIPI_DENIED", evidence
-    return "INPUT_BLOCKED_OR_UIPI", evidence
+        return "UIPI_DENIED"
+    return "INPUT_BLOCKED_OR_UIPI"
+
+
+def _delivery_status(error: ActionDeliveryError) -> tuple[str, dict[str, Any]]:
+    """Distinguish a failed native batch from the input already inserted by this action."""
+    evidence: dict[str, Any] = {"delivery": {
+        "requested": error.requested, "inserted": error.inserted, "stage": error.stage,
+    }}
+    integrity = _bounded_integrity_evidence(error.integrity)
+    if integrity is not None:
+        evidence["integrity"] = integrity
+    batch = error.__cause__
+    if isinstance(batch, ActionDeliveryError) and batch.requested != error.requested:
+        evidence["failed_batch"] = {
+            "status": _delivery_failure_code(batch, integrity),
+            "requested": batch.requested,
+            "inserted": batch.inserted,
+            "stage": batch.stage,
+        }
+    return _delivery_failure_code(error, integrity), evidence
 
 
 def _bounded_delivery_result(value: Any) -> dict[str, Any]:
@@ -416,6 +425,9 @@ def bounded_action_receipt(result: ActionResult) -> dict[str, Any]:
     delivery = result.evidence.get("delivery")
     if isinstance(delivery, dict):
         receipt["delivery"] = dict(delivery)
+    failed_batch = result.evidence.get("failed_batch")
+    if isinstance(failed_batch, dict):
+        receipt["failed_batch"] = dict(failed_batch)
     integrity = result.evidence.get("integrity")
     if isinstance(integrity, dict) and integrity.get("verdict") == "proven":
         receipt["integrity"] = dict(integrity)
@@ -860,220 +872,6 @@ def compact_batch_entry(
     return entry
 
 
-PLAY_SCRIPT_OPS = frozenset(
-    {
-        "click",
-        "move_to",
-        "move_rel",
-        "down",
-        "up",
-        "tap",
-        "sleep",
-        "wait_region_change",
-        "assert",
-        "stop_all",
-        "repeat_until",
-        "if",
-        "if_else",
-        "assert_color",
-        "assert_template",
-        "assert_ocr",
-    }
-)
-
-PLAY_SCRIPT_VERIFY_CONDITION_KINDS = frozenset(
-    {
-        "changed",
-        "unchanged",
-        "color",
-        "template_present",
-        "template_absent",
-        "ocr",
-    }
-)
-
-
-def play_condition_from_assert_step(step: dict[str, Any]) -> dict[str, Any]:
-    """Normalize assert shorthand to a verification condition dictionary."""
-    op = step.get("op") or step.get("tool")
-    if isinstance(step.get("condition"), dict):
-        return dict(step["condition"])
-    if op == "assert_color":
-        return {"kind": "color", **_without(step, "op", "tool")}
-    if op == "assert_template":
-        kind = step.get("kind") or "template_present"
-        return {"kind": kind, **_without(step, "op", "tool", "kind")}
-    if op == "assert_ocr":
-        return {"kind": "ocr", **_without(step, "op", "tool")}
-    return {
-        "kind": step.get("kind", "changed"),
-        **_without(step, "op", "tool", "kind"),
-    }
-
-
-def _without(step: dict[str, Any], *keys: str) -> dict[str, Any]:
-    excluded = set(keys)
-    return {key: value for key, value in step.items() if key not in excluded}
-
-
-def validate_play_condition(condition: Any) -> str | None:
-    """Validate one script verification condition without platform access."""
-    if not isinstance(condition, dict):
-        return "condition_not_dict"
-    kind = condition.get("kind", "changed")
-    if kind not in PLAY_SCRIPT_VERIFY_CONDITION_KINDS:
-        return f"condition_unknown_kind:{kind}"
-    if kind in {"changed", "unchanged"} and condition.get("region") is None:
-        return f"condition_{kind}_requires_region"
-    if kind == "color" and condition.get("rgb") is None:
-        return "condition_color_requires_rgb"
-    if kind in {"template_present", "template_absent"} and not any(
-        condition.get(key)
-        for key in ("template_id", "template_png_path", "template_png_b64")
-    ):
-        return f"condition_{kind}_requires_template"
-    if kind == "ocr" and not any(
-        condition.get(key) is not None
-        for key in ("contains", "text", "equals", "regex")
-    ):
-        return "condition_ocr_requires_text_match"
-    return None
-
-
-def compact_play_trace_entry(
-    path: list[Any],
-    op: str,
-    ok: bool,
-    detail: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Shape a nested script operation into a compact trace record."""
-    detail = detail or {}
-    entry: dict[str, Any] = {
-        "index": path[0] if path else 0,
-        "path": list(path),
-        "op": op,
-        "ok": bool(ok),
-    }
-    for key in (
-        "changed",
-        "matched",
-        "branch",
-        "iterations",
-        "timeout",
-        "release_error_count",
-        "error",
-    ):
-        if key in detail:
-            entry[key] = detail[key]
-    return entry
-
-
-def play_script_needs_stop_all_cleanup(status: str, release_on_error: bool) -> bool:
-    """Return whether an aborted script requires held-input cleanup."""
-    return bool(release_on_error) and status in {"error", "TIMEOUT"}
-
-
-def validate_play_step(step: Any, *, _depth: int = 0) -> tuple[str | None, str | None]:
-    """Validate one script step and recursively validate nested branches."""
-    if not isinstance(step, dict):
-        return None, "step_not_dict"
-    if _depth > 8:
-        return step.get("op") or step.get("tool"), "nested_steps_too_deep"
-    op = step.get("op") or step.get("tool")
-    if op not in PLAY_SCRIPT_OPS:
-        return op, f"unknown_op:{op}"
-
-    def has(*keys: str) -> bool:
-        return all(step.get(key) is not None for key in keys)
-
-    if op in {"click", "move_to"} and not has("x", "y"):
-        return op, f"{op}_requires_x_y"
-    if op == "move_rel" and not has("dx", "dy"):
-        return op, "move_rel_requires_dx_dy"
-    if op in {"down", "up"}:
-        has_key = step.get("key") is not None
-        has_button = step.get("button") is not None
-        if has_key == has_button:
-            return op, f"{op}_requires_one_of_key_or_button"
-    if op == "tap" and step.get("key") is None:
-        return op, "tap_requires_key"
-    if op == "sleep" and step.get("ms") is None and step.get("duration_ms") is None:
-        return op, "sleep_requires_ms"
-    if op == "wait_region_change" and step.get("region") is None:
-        return op, "wait_region_change_requires_region"
-    if op in {"assert", "assert_color", "assert_template", "assert_ocr"}:
-        error = validate_play_condition(play_condition_from_assert_step(step))
-        if error:
-            return op, error
-    if op == "repeat_until":
-        children = step.get("steps")
-        if not isinstance(children, list):
-            return op, "repeat_until_requires_steps"
-        error = validate_play_condition(step.get("condition"))
-        if error:
-            return op, error
-        child_error = _validate_children(children, _depth, "repeat_until.steps")
-        if child_error:
-            return op, child_error
-    if op in {"if", "if_else"}:
-        error = validate_play_condition(step.get("condition"))
-        if error:
-            return op, error
-        then_steps = step.get("then", step.get("then_steps", []))
-        else_steps = step.get("else", step.get("else_steps", []))
-        if not isinstance(then_steps, list):
-            return op, "if_requires_then_list"
-        if else_steps is not None and not isinstance(else_steps, list):
-            return op, "if_requires_else_list"
-        child_error = _validate_children(then_steps, _depth, "if.then")
-        if child_error:
-            return op, child_error
-        child_error = _validate_children(else_steps or [], _depth, "if.else")
-        if child_error:
-            return op, child_error
-    return op, None
-
-
-def _validate_children(children: list[Any], depth: int, label: str) -> str | None:
-    for index, child in enumerate(children):
-        _, error = validate_play_step(child, _depth=depth + 1)
-        if error:
-            return f"{label}[{index}]:{error}"
-    return None
-
-
-def apply_held(
-    op: str,
-    step: dict[str, Any],
-    held_keys: set[str],
-    held_buttons: set[str],
-) -> tuple[set[str], set[str]]:
-    """Return copied held-input sets after applying a down/up operation."""
-    keys = set(held_keys)
-    buttons = set(held_buttons)
-    if op == "down":
-        if step.get("key") is not None:
-            keys.add(str(step["key"]))
-        elif step.get("button") is not None:
-            buttons.add(str(step["button"]))
-    elif op == "up":
-        if step.get("key") is not None:
-            keys.discard(str(step["key"]))
-        elif step.get("button") is not None:
-            buttons.discard(str(step["button"]))
-    return keys, buttons
-
-
-def play_script_release_ops(
-    held_keys: set[str],
-    held_buttons: set[str],
-) -> list[tuple[str, str]]:
-    """Return a stable key-first release plan for an aborted script."""
-    operations = [("key_up", key) for key in sorted(held_keys)]
-    operations.extend(("mouse_up", button) for button in sorted(held_buttons))
-    return operations
-
-
 __all__ = [
     "ActionBackendError",
     "InputSecurityError",
@@ -1082,20 +880,11 @@ __all__ = [
     "ActionPlan",
     "ActionResult",
     "ActionTargetMismatchError",
-    "PLAY_SCRIPT_OPS",
-    "PLAY_SCRIPT_VERIFY_CONDITION_KINDS",
     "TargetGuard",
     "VerifiedActionEngine",
-    "apply_held",
     "bounded_action_receipt",
     "compact_batch_entry",
-    "compact_play_trace_entry",
     "evaluate_mismatch",
     "expected_mismatches",
     "is_target_mismatch",
-    "play_condition_from_assert_step",
-    "play_script_needs_stop_all_cleanup",
-    "play_script_release_ops",
-    "validate_play_condition",
-    "validate_play_step",
 ]

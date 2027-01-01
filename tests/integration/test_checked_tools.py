@@ -1261,6 +1261,9 @@ def test_hover_ocr_retries_only_uncertain_card_and_archives_after_auto_release(t
         details, _ = await call("operation_results", operation_id=result["data"]["operation_id"],
                                 control_lease_token=desktop.token, ref=first["result_ref"])
         assert details["data"]["value"] == 15 and not details["data"]["historical"]
+        invalid, _ = await call("operation_results", operation_id=result["data"]["operation_id"],
+                                control_lease_token=desktop.token, ref=first["result_ref"], offset=1)
+        assert invalid["error"] == "invalid_references" and not invalid.get("data")
         move(-38, 2, 0)
         retry = True
         desktop.lease.release(token=desktop.token)
@@ -1278,6 +1281,10 @@ def test_hover_ocr_retries_only_uncertain_card_and_archives_after_auto_release(t
                                  ref=row["history_ref"])
         stored, = historic["data"]["results"]
         assert historic["data"]["historical"] and stored["name"] == "Mana Regeneration"
+        for options in ({"ref": row["history_ref"], "offset": 1},
+                        {"refs": [row["history_ref"]] * 2}, {"export_json": True, "offset": 1}):
+            invalid, _ = await call("operation_results", operation_id=second_scan["data"]["operation_id"], **options)
+            assert invalid["error"] == "invalid_references" and not invalid.get("data")
 
     run(desktop, scenario)
 
@@ -1292,6 +1299,12 @@ def test_cancel_scan_between_points_and_refuse_other_owner():
         task = asyncio.create_task(call("inspect_many", frame_id=key, points=points))
         while not desktop.events and not task.done():
             await asyncio.sleep(0)
+        regions = [{"id": "tab", **rect(2, 2)}]
+        view, blocks = await call("observe_regions", hwnd=10, regions=regions)
+        assert view["status"] == "ok" and view["data"]["actionable"] is False
+        assert any(b.type == "image" for b in blocks) and "frame_id" not in view["data"]
+        busy, _ = await call("observe_regions", hwnd=10, regions=regions, landmarks=["tab"])
+        assert busy["error"] == "scan_in_progress"
         cancel, _ = await call("operation_cancel", frame_id=key, control_lease_token=desktop.token)
         assert cancel["data"]["cancel_requested"]
         result, _ = await task

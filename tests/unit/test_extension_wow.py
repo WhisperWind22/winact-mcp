@@ -722,6 +722,82 @@ def test_play_script_validates_bounds_before_input(tmp_path: Path) -> None:
     assert backend.calls == []
 
 
+@pytest.mark.parametrize(
+    "step, error, detail",
+    [
+        pytest.param(
+            {"op": ["private-script-data"]},
+            "unsafe_or_unknown_op", None, id="list-op",
+        ),
+        pytest.param(
+            {"op": [], "tool": "tap", "key": "q"},
+            "unsafe_or_unknown_op", None, id="falsey-op-cannot-fall-back",
+        ),
+        pytest.param(
+            {"op": 1},
+            "unsafe_or_unknown_op", None, id="integer-op",
+        ),
+        pytest.param(
+            {
+                "op": "repeat_until",
+                "condition": {"kind": "color", "rgb": [0, 0, 0]},
+                "steps": [{"tool": {"private-script-data": []}}],
+            },
+            "unsafe_or_unknown_op", None, id="nested-dict-tool-alias",
+        ),
+        pytest.param(
+            {"op": "assert", "kind": ["private-script-data"]},
+            "invalid_step", "condition_kind_not_string", id="list-kind-in-shorthand",
+        ),
+        pytest.param(
+            {
+                "op": "if",
+                "condition": {"kind": "color", "rgb": [1, 0, 0]},
+                "then": [{"op": "tap", "key": "q"}],
+                "else": [{"op": "assert_color", "condition": {"kind": {"private-script-data": []}}}],
+            },
+            "invalid_step", "if.else[0]:condition_kind_not_string", id="dict-kind-in-branch",
+        ),
+        pytest.param(
+            {"op": "if_else", "condition": {"kind": False}},
+            "invalid_step", "condition_kind_not_string", id="boolean-kind",
+        ),
+        pytest.param(
+            {"op": "click", "x": 1},
+            "invalid_step", "click_requires_x_y", id="missing-click-coordinate",
+        ),
+        pytest.param(
+            {
+                "op": "repeat_until",
+                "condition": {"kind": "changed", "region": [0, 0, 2, 2]},
+                "steps": [{"op": "down", "key": "ctrl", "button": "left"}],
+            },
+            "invalid_step", "repeat_until.steps[0]:down_requires_one_of_key_or_button",
+            id="nested-down-with-two-targets",
+        ),
+    ],
+)
+def test_play_script_rejects_invalid_steps_before_dispatch(
+    step: dict[str, Any], error: str, detail: str | None,
+) -> None:
+    from winact_mcp.extensions.wow import tool_handlers
+
+    backend = FakeInput()
+    ctx = context(policy=AllowPolicy(), backend=backend)
+    result = tool_handlers(ctx)["play_script"]([{"tool": "tap", "key": "w"}, step])
+
+    assert result.status == "error"
+    data = payload(result)
+    assert data["error"] == error
+    assert data.get("detail") == detail
+    if detail is not None:
+        assert data["index"] == 1
+        assert data["op"] == step["op"]
+    assert "private-script-data" not in result.text
+    assert backend.calls == []
+    assert ctx.backends["capture"].count == 0
+
+
 def test_script_without_explicit_registry_can_be_recovered_by_stop_all() -> None:
     from winact_mcp.extensions.wow import tool_handlers
     from winact_mcp.tools.input import stop_all_input
@@ -966,7 +1042,7 @@ def test_play_script_uses_injected_backend_for_safe_subset(tmp_path: Path) -> No
 
     backend = FakeInput()
     out = payload(tool_handlers(context(tmp_path, policy=AllowPolicy(), backend=backend))["play_script"]([
-        {"op": "move_to", "x": 1, "y": 2},
+        {"tool": "move_to", "x": 1, "y": 2},
         {"op": "click", "x": 3, "y": 4},
         {"op": "tap", "key": "space", "duration_ms": 1},
     ]))

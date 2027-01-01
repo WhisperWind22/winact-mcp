@@ -512,3 +512,40 @@ def test_unicode_unavailable_raises_typed_unavailable_without_fallback() -> None
         "unicode",
     )
     assert "sensitive text" not in repr(exc_info.value)
+
+
+@pytest.mark.parametrize(("style", "attributes", "clear"), [
+    (0x80020, (0, 0, 2), True),
+    (0x80020, (0, 1, 2), False),
+    (0x80020, (0, 0, 1), False),
+    (0x80000, (0, 0, 2), False),
+    (0x20, (0, 0, 2), False),
+    (0x80020, None, False),
+])
+def test_overlay_requires_both_click_through_and_proven_invisibility(style, attributes, clear):
+    class Gui:
+        def GetWindowLong(self, hwnd, index):
+            assert index == -20
+            return style
+
+        def GetLayeredWindowAttributes(self, hwnd):
+            if attributes is None:
+                raise OSError("per-pixel alpha unavailable")
+            return attributes
+
+    backend = PyWin32WindowBackend(module_loader=lambda name: Gui())
+    assert backend._transparent_overlay(20) is clear
+
+
+@pytest.mark.parametrize("active,foreground,owner", [(10, 10, None), (10, 10, 99), (20, 10, None), (10, 20, None)])
+def test_capture_query_binds_foreground_queue_to_observed_window(active, foreground, owner):
+    from types import SimpleNamespace
+
+    gui = SimpleNamespace(GetForegroundWindow=lambda: foreground)
+    backend = PyWin32WindowBackend(module_loader=lambda name: gui)
+    backend.__dict__["_foreground_thread_info"] = lambda: SimpleNamespace(hwndActive=active, hwndCapture=owner)
+    if active != 10 or foreground != 10:
+        with pytest.raises(RuntimeError, match="foreground_changed"):
+            backend.mouse_capture_window(10)
+    else:
+        assert backend.mouse_capture_window(10) == (owner or 0)

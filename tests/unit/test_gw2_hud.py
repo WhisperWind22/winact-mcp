@@ -1,0 +1,197 @@
+from types import SimpleNamespace
+import time
+
+import numpy as np
+import pytest
+
+from winact_mcp.backends.capture import CaptureFrame
+from winact_mcp.extensions.gw2_hud import Destination, HudLayout, Signature
+from winact_mcp.tools.context import ToolContext
+from winact_mcp.tools import gw2_hud
+
+
+_HWND, _PID, _WIDTH, _HEIGHT = 42, 123, 64, 48
+
+
+def _rect(left, top, width, height):
+    return {"left": left, "top": top, "width": width, "height": height}
+
+
+def _signature(x, y, code):
+    return {"region": _rect(x, y, 2, 1), "samples": [
+        {"x": 0, "y": 0, "rgb": [code, 42, 11]},
+        {"x": 1, "y": 0, "rgb": [245, code, 52]},
+    ]}
+
+
+def _paint(pixels, signature):
+    region = signature["region"]
+    for p in signature["samples"]:
+        pixels[region["top"] + p["y"], region["left"] + p["x"]] = p["rgb"]
+
+
+_HUD = _signature(10, 40, 12)
+_MINIMAP = _signature(50, 38, 27)
+_LOADING = _signature(28, 9, 80)
+_READY = _signature(30, 12, 90)
+_COVERED = _signature(30, 12, 101)
+_NO_TARGET = _signature(29, 5, 33)
+_TARGET_OCCLUDED = _signature(29, 5, 34)
+_ZERO_HP = _signature(4, 41, 55)
+_SKILL = _signature(13, 40, 97)
+_BAR = {"kind": "bar", "panel": _HUD, "region": _rect(18, 34, 12, 4),
+        "filled": [222, 175, 25], "empty": [40, 40, 40], "tolerance": 0}
+
+
+def _layout(**patch):
+    values = dict(name="normal", width=_WIDTH, height=_HEIGHT, ui_size=1, hud=_HUD, minimap=_MINIMAP,
+                  loading=[_LOADING], health={"kind": "number", "panel": _HUD, "region": _rect(3, 38, 5, 2),
+                                              "zero": _ZERO_HP},
+                  target=[{"value": "none", "signature": _NO_TARGET},
+                          {"value": "occluded", "signature": _TARGET_OCCLUDED}],
+                  skills=[{"slot": "F1", "states": [{"value": "ready", "signature": _SKILL}]}],
+                  endurance=_BAR)
+    return HudLayout.model_validate(values | patch)
+
+
+def _screen(*signatures):
+    pixels = np.zeros((_HEIGHT, _WIDTH, 3), dtype=np.uint8)
+    for signature in signatures:
+        _paint(pixels, signature)
+    return pixels
+
+
+def _data(result):
+    return result.structuredContent["data"] if hasattr(result, "structuredContent") else result.data
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    desktop = SimpleNamespace(hwnd=_HWND, pixels=_screen(), capture_count=0, now=time.monotonic(),
+                              on_sleep=lambda: None,
+                              state=dict(status="ok", process_id=_PID, map_id=42, tick=1, map_open=False,
+                                         profession=3, spec=70, ui_size=1, mount_index=0, in_combat=True))
+
+    def active():
+        return dict(hwnd=desktop.hwnd, process_id=_PID, visible=True, title="GW2",
+                    process=r"C:\Games\GW2\Gw2-64.exe", rect=_rect(10, 20, _WIDTH, _HEIGHT))
+
+    def capture(*, region, target, monitor):
+        desktop.capture_count += 1
+        return CaptureFrame("mss", region.width, region.height, region.width * 3, "RGB8", desktop.pixels.tobytes())
+
+    def sleep(seconds):
+        desktop.now += seconds
+        desktop.on_sleep()
+
+    def ocr(pixels, *, language, kind):
+        return {"available": True, "confidence": .99, "text": str(int(pixels[0, 0, 0]))} if pixels.any() else None
+
+    topology = SimpleNamespace(generation=3, virtual_bounds=(0, 0, 1920, 1080))
+    ctx = ToolContext(backends={"active_window": active, "capture": SimpleNamespace(capture=capture),
+                                "display_topology": SimpleNamespace(snapshot=lambda: topology), "region_ocr": ocr,
+                                "hit_test": lambda *_: {"window": active()},
+                                "windows": SimpleNamespace(cursor_position=lambda: (0, 0),
+                                                           regions_unoccluded=lambda *_: True)})
+    monkeypatch.setattr(gw2_hud, "time", SimpleNamespace(monotonic=lambda: desktop.now, sleep=sleep))
+    monkeypatch.setattr(gw2_hud, "read_state", lambda *_args, **_kw: desktop.state | {"observed_at": time.monotonic()})
+    desktop.tools = gw2_hud.handlers(ctx)
+    return desktop
+
+
+def test_no_target_covered_panel_and_zero_hp_are_independent(desktop):
+    desktop.pixels = _screen(_HUD, _MINIMAP, _NO_TARGET, _ZERO_HP, _SKILL)
+    desktop.pixels[34:38, 18:22] = _BAR["filled"]
+    desktop.pixels[34:38, 22:30] = _BAR["empty"]
+    tool = desktop.tools["gw2_hud"]
+    data = _data(tool(_HWND, _PID, [_layout()]))
+    assert data["in_combat"]["value"] is True
+    fields = data["fields"]
+    assert fields["target"]["value"] == "none"
+    assert fields["health"]["value"] == 0
+    assert fields["endurance"]["value"] == 33.33
+    assert fields["skills"]["value"] == {"F1": "ready"}
+    assert fields["defiance_bar"]["reason"] == "no_target"
+    assert desktop.capture_count == 1
+
+    desktop.pixels = _screen(_HUD, _MINIMAP, _TARGET_OCCLUDED)
+    desktop.pixels[38, 3] = (185, 1, 1)
+    fields = _data(tool(_HWND, _PID, [_layout()]))["fields"]
+    assert fields["health"]["value"] == 185
+    assert fields["health"]["source"] == "ocr"
+    assert fields["target"]["value"] == "occluded"
+    assert fields["defiance_bar"]["reason"] == "target_panel_occluded"
+    assert fields["endurance"]["status"] == "unknown"
+
+
+def test_scale_is_reidentified_and_mount_skills_never_fill_the_profession_slots(desktop):
+    large_hud, large_map = _signature(6, 30, 123), _signature(48, 30, 150)
+    large = _layout(name="large", ui_size=2, hud=large_hud, minimap=large_map)
+    desktop.pixels = _screen(_HUD, _MINIMAP, _SKILL)
+    desktop.state.update(ui_size=2)
+    tool = desktop.tools["gw2_hud"]
+    data = _data(tool(_HWND, _PID, [_layout(), large]))
+    assert data["phase_reason"] == "layout_unverified"
+    assert data["fields"]["skills"]["value"] is None
+
+    desktop.pixels = _screen(large_hud, large_map, _SKILL)
+    desktop.state.update(mount_index=5)
+    data = _data(tool(_HWND, _PID, [_layout(), large]))
+    assert data["layout"] == "large"
+    assert data["fields"]["skills"]["reason"] == "mounted"
+
+    desktop.state.update(map_open=True)
+    data = _data(tool(_HWND, _PID, [_layout(), large]))
+    assert data["phase_reason"] == "map_open"
+    assert data["fields"]["skills"]["status"] == "unknown"
+
+
+def test_loading_map_title_cannot_be_ready_and_timeout_returns_the_last_frame(desktop):
+    desktop.pixels = _screen(_LOADING, _READY)
+    destination = Destination.model_validate(dict(ready=_READY, expected_map_id=42))
+    result = desktop.tools["gw2_wait_transition"](_HWND, _PID, [_layout()], destination, timeout_ms=200, poll_ms=50)
+    data = _data(result)
+    assert data["outcome"] == "timeout" and data["phase"] == "loading"
+    assert result.content[0].type == "image"
+
+
+@pytest.mark.parametrize(("next_pixels", "next_hwnd", "expected", "captures"), [
+    ((_READY, _HUD, _MINIMAP), _HWND, "ready", 3),
+    ((_COVERED,), _HWND, "occluded", 2),
+    ((_READY, _HUD, _MINIMAP), _HWND + 1, "focus_lost", 1),
+])
+def test_loading_exits_only_on_checked_result_or_focus_stop(desktop, next_pixels, next_hwnd, expected, captures):
+    desktop.pixels = _screen(_LOADING, _READY)
+
+    def advance():
+        desktop.hwnd = next_hwnd
+        desktop.pixels = _screen(*next_pixels)
+        desktop.state["tick"] += 1
+
+    desktop.on_sleep = advance
+    destination = Destination.model_validate(dict(ready=_READY, occluded=_COVERED, expected_map_id=42))
+    result = desktop.tools["gw2_wait_transition"](_HWND, _PID, [_layout()], destination, timeout_ms=200, poll_ms=50)
+    assert _data(result)["outcome"] == expected
+    assert desktop.capture_count == captures
+    assert result.content[0].type == "image"
+
+
+def test_ready_pixels_with_one_telemetry_tick_never_complete_wait(desktop):
+    desktop.pixels = _screen(_HUD, _MINIMAP, _READY)
+    destination = Destination.model_validate(dict(ready=_READY))
+    result = desktop.tools["gw2_wait_transition"](_HWND, _PID, [_layout()], destination, timeout_ms=200, poll_ms=50)
+    data = _data(result)
+    assert data["outcome"] == "timeout"
+    assert data["phase"] == "confirming_ready"
+
+
+def test_rejects_flat_signature_and_ambiguous_bar(desktop):
+    invalid = _signature(2, 2, 0)
+    invalid["samples"][1]["rgb"] = invalid["samples"][0]["rgb"]
+    with pytest.raises(ValueError, match="distinguish at least two colors"):
+        Signature.model_validate(invalid)
+    desktop.pixels = _screen(_HUD, _MINIMAP)
+    desktop.pixels[34:38, 18:30:2] = _BAR["filled"]
+    desktop.pixels[34:38, 19:30:2] = _BAR["empty"]
+    result = desktop.tools["gw2_hud"](_HWND, _PID, [_layout()])
+    assert _data(result)["fields"]["endurance"]["reason"] == "unreadable"

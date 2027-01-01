@@ -91,6 +91,30 @@ def test_implicit_id_only_refusal_identifies_whole_capture_and_exact_delta():
     run(desktop, scenario)
 
 
+def test_relaxed_id_only_warns_on_animation_but_still_enforces_landmarks_and_cursor():
+    desktop = GestureDesktop()
+
+    async def scenario(_, call):
+        for change in ("animation", "landmark", "cursor"):
+            guards = [GUARD] if change == "landmark" else None
+            frame, _ = await call("observe", hwnd=10, capture_mode="id_only", guard_regions=guards)
+            desktop.pixels[1, 1] ^= 255
+            if change == "cursor":
+                desktop.cursor = (-38, 2)
+            result, _ = await call("keypress_checked", **desktop.args(frame["data"], "relaxed"),
+                                   key="esc", duration_ms=0)
+            if change == "animation":
+                assert result["status"] == "ok"
+                warning, = result["data"]["warnings"]
+                assert warning["source"] == "whole_capture" and warning["changed_pixels"] == 1
+            else:
+                assert result["error"] == ("guard_changed" if change == "landmark" else "cursor_moved")
+                assert not result["data"]["input_sent"]
+            assert desktop.events == [("key_down", "esc"), ("key_up", "esc")]
+
+    run(desktop, scenario)
+
+
 def test_explicit_landmark_suggestion_requires_a_fresh_frame_and_stays_exact():
     desktop = GestureDesktop()
     landmark = rect(4, 2, 20, 20)

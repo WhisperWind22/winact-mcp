@@ -326,7 +326,8 @@ def _added_extension_specs() -> tuple[ToolSpec, ...]:
             specs.append(ToolSpec(
                 name=tool.name, category=tool.category, module=policy.handler_module,
                 handler_module=policy.handler_module, source_line=tool.order,
-                default_exposure=policy.default_exposure, exposure="extension",
+                default_exposure=policy.default_exposure,
+                exposure="guarded" if tool.name == "gw2_launch" else "extension",
                 extension_gate=ext.name, extension_behavior_gate=None,
                 output_mode="MCP Image" if tool.image else "json string",
                 output_schema_status="mcp_image_explicit" if tool.image else "structured_content_v1",

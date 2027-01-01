@@ -15,7 +15,7 @@ from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import FrameTarget, same_pixels
 from winact_mcp.extensions.equipment_motion import RecoveryIdentity, _Columns, _Rows
-from winact_mcp.extensions.gem_socket import SkillReader, SupportSocket, verify_support_target
+from winact_mcp.extensions.gem_socket import SkillReader, SupportSocket, same_held_support_row, socket_regions, verify_support_target
 from winact_mcp.extensions.grid_calibration import calibrate
 from winact_mcp.extensions.slot_vision import (
     held_evidence, inventory_cell_art_score, locate_sprite, placement_tint, slot_match, sprite_matches, tiled_slot_match,
@@ -198,58 +198,6 @@ def _gem_row_stable_pixels(*, fringe: bool = False) -> Any:
     return ~glow
 
 
-# Native-scale panel anchors: row button, right frame and header/socket divider.
-# Values are 8×8 RGB block means, not screenshots or position-dependent digests.
-_GEM_ROW_ANCHORS = (
-    ((8, 12, 32, 60), (15, 20, 21, 33, 37, 39, 29, 19, 50, 42, 67, 98, 27, 46, 98, 30, 49, 50)),
-    ((680, 60, 728, 92), (20, 24, 22, 16, 12, 16, 18, 19, 17, 14, 12, 13, 7, 4, 4, 4, 4, 4, 4, 7, 5, 10, 11, 8)),
-    ((158, 62, 222, 78), (35, 35, 35, 34, 33, 38, 38, 37, 22, 25, 25, 21, 21, 23, 22, 21)),
-)
-_GEM_ROW_CONTENT = (
-    # Header icon, name/level, weapon selector and the main socket's dark centre.
-    (75, 13, 119, 55, 65, 28), (140, 15, 505, 51, 61, 45),
-    (546, 23, 662, 43, 32, 21), (76, 106, 109, 141, 53, 24),
-    # The left flank inside the aperture is dark in both held and idle phases.
-    (67, 116, 76, 134, 41, 25),
-    # Five distinct support sockets must also be vacant.
-    *((x - 22, 101, x + 22, 145, 23, 14) for x in (214, 322, 430, 537, 643)),
-)
-
-
-def _empty_gem_row_layout(pixels: Any) -> bool:
-    import numpy as np
-
-    if pixels.shape != (170, 751, 3):
-        return False
-    # The caller's ROI must include all significant features. Allow a small
-    # vertical error after scrolling, with a shared alignment across anchors.
-    aligned = []
-    for dy in range(-8, 9):
-        for (x, y, right, bottom), signature in _GEM_ROW_ANCHORS:
-            tile = pixels[y+dy:bottom+dy, x:right]
-            means = tile.reshape((bottom-y)//8, 8, (right-x)//8, 8, 3).mean(axis=(1, 3, 4)).ravel()
-            delta = np.abs(means - signature)
-            if delta.max() > 8 or delta.mean() > 3:
-                break
-        else:
-            aligned.append(dy)
-    if not aligned:
-        return False
-    # Require empty contents at every supported alignment, not just the one
-    # that makes an obstructed socket look the darkest.
-    for dy in aligned:
-        # Cover the entire 50×50 art footprint. The metallic lip can light
-        # up, so bound its bright area independently from the dark centre.
-        socket = pixels[101+dy:151+dy, 67:117].max(axis=2)
-        if np.count_nonzero(socket > 70) > 90 or socket.mean() > 31:
-            return False
-        for x, y, right, bottom, maximum, average in _GEM_ROW_CONTENT:
-            content = pixels[y+dy:bottom+dy, x:right].max(axis=2)
-            if np.count_nonzero(content > maximum) > 3 or content.mean() > average:
-                return False
-    return True
-
-
 def gem_empty_row_evidence(target: FrameTarget, frame: Frame, row: Rectangle) -> dict[str, Any]:
     from winact_mcp.extensions.poe2 import matches_process
 
@@ -278,7 +226,6 @@ def _empty_gem_row(pixels: Any, *, settle: bool) -> bool:
     return settle and (
         sha256(pixels[_gem_row_stable_pixels()].tobytes()).hexdigest() in _GEM_ROW_WITHOUT_GLOW
         or sha256(pixels[_gem_row_stable_pixels(fringe=True)].tobytes()).hexdigest() == _GEM_ROW_FRINGE_CONTENT
-        or _empty_gem_row_layout(pixels)
     )
 
 
@@ -359,11 +306,39 @@ def gem_motion_evidence(target: FrameTarget, first: Frame, second: Frame, source
         return _empty_gem_row(row.crop(frame.pixels), settle=spec.settle)
 
     settle_reads = 0
-    if any(not same_pixels(box.crop(current.pixels), box.crop(second.pixels)) for box in (*scopes, *search)):
+    support_refresh_changed = False
+    pose_regions = (source, a, b, *search)
+    if any(not same_pixels(box.crop(current.pixels), box.crop(second.pixels)) for box in (row, *pose_regions)):
         if not spec.settle or pause is None:
             raise GemMotionUnsettled(0)
         previous_art = locate(current, 1)
+        if support is None:
+            if not target_candidate(second):
+                raise GemMotionUnsettled(0, "gem_motion_target_not_proved_empty")
+
+            def check_main_pose(frame: Frame, sprite: Rectangle | None, seen: bool, reads: int) -> None:
+                if not empty_backpack_cell(source.crop(frame.pixels)):
+                    raise GemMotionUnsettled(reads, "gem_motion_source_not_empty")
+                # A late sprite may follow positively empty frames, but not
+                # another object, unknown pixels, or a disappearance.
+                if sprite is None and (seen or not empty_backpack_cell(b.crop(frame.pixels))
+                                       or not same_pixels(search[1].crop(first.pixels),
+                                                          search[1].crop(frame.pixels))):
+                    raise GemMotionUnsettled(reads, "gem_motion_art_unverified")
+
+            initial_art = locate(second, 1)
+            check_main_pose(second, initial_art, False, 0)
+            check_main_pose(current, previous_art, initial_art is not None, 0)
+        # Held-support resampling may settle row decoration, not reacquire
+        # a previously missing/replaced sprite or a changed source/probe.
+        outside_row = pose_regions if support is not None else ()
+        if outside_row and any(not same_pixels(box.crop(second.pixels), box.crop(current.pixels))
+                               for box in outside_row):
+            raise GemMotionUnsettled(0, "gem_motion_held_pose_changed")
         row_empty = support is not None or target_candidate(current)
+        if support is not None:
+            support_refresh_changed = not same_held_support_row(row.crop(second.pixels), row.crop(current.pixels),
+                                                               support)
         for settle_reads in range(1, 4):
             pause()
             first.check_age()
@@ -373,11 +348,19 @@ def gem_motion_evidence(target: FrameTarget, first: Frame, second: Frame, source
             follow = target.refresh(second, second.region, second.cursor)
             if reason := target.regions_unoccluded(second, checked):
                 raise FrameRefusal(reason)
+            if any(not same_pixels(box.crop(second.pixels), box.crop(follow.pixels)) for box in outside_row):
+                raise GemMotionUnsettled(settle_reads, "gem_motion_held_pose_changed")
+            if support is not None and not support_refresh_changed:
+                support_refresh_changed = not same_held_support_row(row.crop(second.pixels), row.crop(follow.pixels),
+                                                                   support)
             new_art = locate(follow, 1)
+            if support is None:
+                check_main_pose(follow, new_art, previous_art is not None, settle_reads)
             new_row_empty = support is not None or target_candidate(follow)
             if new_art is None or new_art != previous_art:
                 unsettled_reason = "gem_motion_art_unverified"
-            elif not all(empty_backpack_cell(source.crop(frame.pixels)) for frame in (current, follow)):
+            elif support is not None and not all(empty_backpack_cell(source.crop(frame.pixels))
+                                                 for frame in (current, follow)):
                 unsettled_reason = "gem_motion_source_not_empty"
             elif not all(empty_backpack_cell(a.crop(frame.pixels)) for frame in (current, follow)):
                 unsettled_reason = "gem_motion_probe_background_unverified"
@@ -386,7 +369,7 @@ def gem_motion_evidence(target: FrameTarget, first: Frame, second: Frame, source
             else:
                 current = follow
                 break
-            previous_art, row_empty, current = new_art, new_row_empty, follow
+            previous_art, row_empty, current = new_art, row_empty and new_row_empty, follow
         else:
             raise GemMotionUnsettled(settle_reads, unsettled_reason)
     first.check_age()
@@ -421,18 +404,22 @@ def gem_motion_evidence(target: FrameTarget, first: Frame, second: Frame, source
     result["sprite_following"] = True
     clear_row = not (row.overlaps(p) or row.overlaps(q))
     if support is None:
-        target_empty = clear_row and target_candidate(first) and target_candidate(current)
+        target_empty = clear_row and all(target_candidate(frame) for frame in (first, second, current))
     else:
-        socket, problem = (verify_support_target(first, current, support, read_skill, second=second)
+        socket, problem = (verify_support_target(first, current, support, read_skill, second=second,
+                                                 refresh_changed=support_refresh_changed, pose_regions=pose_regions)
                            if clear_row else (None, "gem_support_sprite_overlaps_row"))
         first.check_age()
         if reason := target.regions_unoccluded(second, checked):
             raise FrameRefusal(reason)
         target_empty = socket is not None
         if socket is not None:
-            result["socket_region"] = socket.model_dump()
+            result.update(socket_regions(socket))
         else:
             result["target_reason"] = problem
+            if problem == "gem_support_post_ocr_held_pose_changed":
+                return dict(result, sprite_following=None, source_empty=False,
+                            uncertainty_reason="gem_motion_held_pose_changed")
     result["target_empty"] = target_empty
     if not target_empty:
         result["uncertainty_reason"] = "gem_motion_target_not_proved_empty"

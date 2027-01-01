@@ -182,7 +182,9 @@ a private absolute path below LocalAppData, `retention_seconds` to 1–2592000
 and `regions` to a map from executable basename to a list of window-relative
 rectangles. Permit only inspection areas, never chat or account fields.
 Use `operation_results(operation_id=...)` for retained data; `export_json`
-adds a checksummed JSON export. Historical observations do not authorize input.
+adds a checksummed JSON export. Export requires `operation_id` and cannot
+be combined with pagination or reference selection. Historical observations
+do not authorize input.
 
 For tracked grids, compact replies use `all_cells_changed: true` instead
 of listing every changed cell. `minimal` returns change points without
@@ -515,7 +517,80 @@ persist, share, or pass them to batch, shell arguments, or logs. The queue
 belongs to one server process; it does not persist across restarts, and
 does not prevent manual focus changes.
 
+## Guild Wars 2
+
+Use `--tool-profile full --extension gw2` on Windows. These tools do not play
+a route, teleport, fight, buy or confirm upgrades. Keep one operator, work in
+open-world PvE, and check the game's third-party software rules. Only request
+individual supervised gestures when authorized.
+
+* `gw2_state(pid)` reads the existing [MumbleLink mapping](https://wiki.guildwars2.com/wiki/API:MumbleLink)
+  alongside Blish HUD. Each read waits for a changed tick (default 500 ms).
+  `unavailable`, `stale`, `loading` and `target_mismatch` are not positions.
+  XYZ are map metres, Y up. Headings run from +Z toward +X; the shortest signed
+  camera offset is not a movement direction. Monotonic timestamps are local.
+  `text_focus` need not mean chat. No API key, server address or character name.
+* For an optional launch, allowlist one absolute Steam.exe path under
+  `[launch_app].allowed_targets` and call `gw2_launch(confirm=true)`. It requests
+  only App 1284210. Recheck the new HWND and PID after the launcher. A running
+  process or loading title does not prove readiness.
+* To measure a turn, call `gw2_turn_sample` with `hwnd`, `pid`, a window-relative
+  `region`, `camera_mode`, `method`, `requested_deg` and `phase=before`. Retain
+  the returned crop. After one manual or checked turn, sample `turned` with the
+  same arguments and `trial_id`; after a short forward step sample `stepped`.
+  Keep all three crops. Compare avatar, camera, drift and course error. Repeat
+  separately for ±45°, ±90°, 180°, Action Camera, Raptor and Skyscale. A camera
+  change alone never passes. Do not reuse a calibration across modes.
+* Start `gw2_route_record` with e.g. `{"request":{"action":"start","pid":1234,"target_name":"Shadow Behemoth","target_type":"boss","waypoint":"Phinney Waypoint"}}`.
+  Walk manually. Use `mark` with `kind=jump` or `transition`, then `stop` with
+  the returned `route_id` and `reached_destination`. Loading breaks the trail.
+  Use `gw2_route_plan` with name, type, known mounts and unlocked waypoints.
+  `gw2_route_guidance(route_id, section_index, pid)` gives hints on that section
+  only. Position, radius and height establish location, not an event or NPC;
+  supply `screen_evidence` for the event or both vendor name and prompt.
+  Use `gw2_route_export(format=blish)` and decode `data_base64` into the
+  returned `.taco` file for Blish HUD Pathing. Export `route_json` before
+  restarting; `request.action=import` treats restored trails as unverified.
+* `gw2_hud(hwnd,pid,layouts)` uses one native frame. Calibrate `width`, `height`,
+  `ui_size`, separate `hud` and `minimap` landmarks and the desired fields
+  from visible samples, not a resized overview. Supply alternative layouts for
+  other UI sizes. Missing or ambiguous evidence is unknown. The Mechanist panel
+  is not the mount panel. `gw2_wait_transition` also needs `destination.ready`
+  (a distinctive result signature), optionally `occluded` and `expected_map_id`.
+  Require `outcome=ready`, not a stationary frame. Inspect elapsed time and last
+  phase change; if loading persists, check `server_info` separately. Never send
+  another portal click, close a window or restart the game on timeout.
+* For a paired panel review, pass `hwnd`, `layout` (window pixels) and the
+  intended values. Repeat with the baseline `review_id` as `compare_to` within
+  60 seconds. Re-locate fields by label after a wrapped title changes height.
+  `gw2_trading_post_review` checks quantity, copper limits and ordered price
+  tiers after manual blur. `gw2_upgrade_review` needs an explicitly selected
+  unused slot, parked cursor and cleared replacement warning. `gw2_slots_review`
+  compares both slots, mode, filters and equipment template; a collapsed bag
+  is not empty. `gw2_preview_review` separates model change from window movement;
+  confirm orientation visually against the manual reference. These English UI
+  checks can block a recommendation, never authorize a click. A generic click
+  is not bound to a review. After a purchase verify Success, delivery and balance;
+  after an upgrade inspect both sigils. Never repeat an uncertain operation.
+
 ## Checked operations
+
+Check structured status and error **before** reading window, frame, text or
+images. On `desktop_busy` stop. On disconnect check lease and held inputs,
+then `operation_status(frame_id, control_lease_token, include_steps=true)`.
+Never log arguments or replay a sent or unknown action. `window_routing` uses
+screen coordinates and separates foreground, keyboard focus, hit testing,
+mouse capture and visible obstructions. Reobserve and rebind after an HWND
+change, even with the same PID. Do not dismiss an overlay automatically.
+
+For a portrait or menu keep the guard on the control, but use
+`effect_space=window` and `return_regions` on the independent name or menu.
+A changed pixel is not a confirmed character. Read the expected name before
+Play. Set `guard_regions` at observation time and inspect guard diagnostics
+rather than weakening checks on a moving map. For a supervised rotation only,
+`drag_checked(motion=relative)` requires SendInput and a strict guard around
+the start. Deltas are relative counts, not degrees. Check release and cleanup.
+
 
 Use `full` with `--extension checked` and region capture (`mss`), or the
 `poe2` profile, which already includes checked operations. In this section
@@ -577,10 +652,28 @@ optional for them. Set `return_frame=true` to obtain a new `data.frame_id`
 and a screenshot in the original region. `compact=true` omits the image.
 A delivered gesture alone does not prove a change in the application.
 
+For checked pointer actions on Windows, WinAct checks the root HWND and PID,
+the process under the pointer and the foreground queue's mouse capture.
+A different capture owner blocks the action even when the point still hits
+the expected window. If capture ownership cannot be queried, expect
+`ownership_unavailable`. On a recipient mismatch, inspect
+`target_transition.recipient_issue` for `point_window_mismatch`,
+`child_identity_mismatch` or `mouse_capture_mismatch`. The pointer may have
+moved before a refused press. Reobserve the window before continuing.
+
+Region visibility is checked separately. The Z-order check can ignore a
+layered click-through overlay with explicit global alpha zero. Per-pixel
+transparency alone cannot establish that a whole region is visible.
+Keep strict pixel guards around the intended control and panel.
+
 - `scroll_checked`: `x`, `y`, `direction` (`up`, `down`, `left`, `right`),
   `steps` (1–30), `interval_ms` (0–1000), optional `ctrl` and `shift`.
 - `keypress_checked`: `key` uses the physical scan code, independent of layout.
-  `modifiers` can include `ctrl`, `shift`, `alt`. `duration_ms` defaults to 60.
+  `modifiers` can include `ctrl`, `shift`, `alt`. `duration_ms` accepts integers
+  from 0 through 5000 (default 60). An out-of-range duration returns
+  `validation_failed` with `minimum`, `maximum` and `input_sent: false`.
+  WinAct never splits a long press. Clients should omit raw arguments from
+  validation diagnostics, including original and normalized copies.
 - `type_text_checked`: focus a field first. `text` is one line. `clear_first`
   selects existing text. `method="unicode"` is the default. `"clipboard"`
   overwrites the clipboard and pastes without checking its owner; set `force`
@@ -657,15 +750,29 @@ top-level `guard_mode`. Always use a fresh frame.
   frame-relative `act_checked` effect is also checked against the original
   pixels before the click; a window-relative effect is sampled immediately
   before input. Use strict guards for irreversible actions.
-- `relaxed`: report changed pixels in `warnings` instead of stopping.
+- `relaxed`: report changed pixels in `warnings` instead of stopping,
+  including automatic whole-frame `id_only` checks and result-frame crops.
   `hover_scan` still requires an unchanged explicit guard.
 - `off`: skip action-local pixel checks and the automatic whole-frame
   `id_only` guard. A different control in the same window could receive
   the input. Use only when that risk is acceptable.
 
 Explicit `guard_regions` supplied to `observe` remain mandatory at frame
-consumption even with `off`. They also apply to the next returned action
-frame. Choose small, stable landmarks that identify the intended panel.
+consumption even with `off`. WinAct rechecks these landmarks before each
+sequence step and again before pressing after pointer movement. A step's
+`when` may refresh its target pixels but cannot replace the observed panel
+landmarks. They also apply to the next returned action frame. Choose small,
+stable landmarks that identify the intended panel.
+
+For a tab switch, use a distinctive label on the source tab as a landmark
+and `verify_state` with samples from the destination tab. End the sequence
+there. Observe again before using coordinates on the new tab. If the switch
+was verified and a later step stopped with `guard_changed`, the switch can
+still have `task_result=verified` while the overall result is `unknown`.
+Inspect the current tab before proceeding and do not replay the switch.
+A refused click can report `pointer_moved=true` and `input_sent=false` when
+hovering changed the panel before the button press.
+
 On an animated screen, set `options.guard_regions` in the compact profile
 instead of relying on the automatic whole-frame check. After `guard_changed`,
 inspect the failed region on a fresh frame. A suggested subregion is only
@@ -915,7 +1022,11 @@ active lease to stop before the next point. Check `results` and zero-based
 the latest scan (or single inspection in compact PoE 2), `operation_results`
 accepts the same ID and token plus
 an optional `offset` (five rows per page) or `ref` from `text_ref` or
-`image_ref`. Results expire 60 seconds after completion or when replaced;
+`image_ref`. Do not combine a nonzero `offset` with `ref` or `refs`.
+Use up to 20 distinct references in `refs` instead of a single `ref`.
+During a scan, `observe_regions` can still return a read-only snapshot of
+one window. Wait for completion before tracking comparisons or multiple windows.
+Results expire 60 seconds after completion or when replaced;
 image crops share a 16 MiB limit. These four tools are direct calls, not
 `batch` children. Results and validated item copies can be private.
 
@@ -926,6 +1037,36 @@ requested gesture. Only use the new frame if the observed displacement is
 unambiguous, nonzero and consistent across both landmarks.
 
 ### Gaming inventory tools
+
+For a visible PoE 2 stash, use `poe2_stash_source` on a strict Ctrl-left
+`act_checked` or `stash_binding` with `move_verified(mode=poe2)`. Supply grid
+size, row and column, plus endpoint for a move. The stash title, panel and
+cell must be freshly resolved. Never reuse pre-scroll coordinates. If a tall
+tooltip hides the source, inspect `suggested_relocation` before pickup.
+
+`cursor_state(gem_support_socket=...)` separates `socket_region` from its
+scaled `socket_effect_region`. With `keep_socket_diagnostic=true`, retrieve
+only the verified interior via `operation_results(frame_id, ref=diagnostic_ref)`
+under the same lease for up to 60 seconds or until the next scan. No disk log.
+The changed interior alone does not verify the installed gem.
+
+Use `poe2_currency_status` under a targeted lease on an unused observation
+of the known armed tool. Provide `layout` with the exact item and disjoint
+title, numeric stack/socket counts, in-game indicator and known clear reference;
+include an empty stack reference for a disappearing last orb. After a separate
+authorized `act_checked`, call again with a fresh `frame_id` and the original
+`click_frame_id`. Only one more socket, one fewer orb, clear mode and a sent
+receipt verify the transition. If numeric evidence is unavailable or a cursor
+icon is not captured, inspect manually. Repeat observations, **not** the spend.
+
+`scripts/poe2_support_roundtrip.py --help` describes the supervised native
+workflow. Use `--mode install`, exact `--skill`, `--socket`, `--gem`, bag row
+and column, and a new private `--checkpoint` outside the repo. `--execute`
+authorizes the move. Use `--resume` only after checking the current UI;
+`--recover` requests a verified return. An automatic insertion or stale
+`--ggg-gem` is not a reason to click again. Compare fresh matched strict/state
+runs with `scripts/measure_poe2_progress.py trials.json`; `--input-schema`
+describes the nine scenarios and independent outcome labels.
 
 Use `--extension inventory` for visual transfers in a compatible grid without
 a game-specific parser. It includes `checked`. Use `--extension poe2` for
@@ -1286,10 +1427,21 @@ or any loss of visual or target evidence stops before pickup. Absence of
 Ctrl+C text alone never certifies an empty slot.
 
 Tolerant equipment moves with `recovery_identity` also report `return_reserve`
-before pickup, including in dry-run. An available reserve is a pair of known-empty
-backpack footprints separated from the original probe, source, destination and
-guard regions with clearance for grid feedback. This is a forecast, not evidence
-of a held item. No reserve is required for the normal transfer.
+before pickup, including in dry-run. A reserve is a pair of known-empty
+backpack footprints clear of the source, destination, guards and each other.
+WinAct prefers clearance around both original probes. If space is tight, a
+reserve may border an original probe but cannot reuse its cells. In that
+case the vacated probe's surrounding pixels must also return to baseline.
+Availability is a forecast, not evidence of a held item. No reserve is
+required for the normal transfer.
+
+For placement and return, the held item must keep the same offset from
+the pointer as in both motion probes (within two pixels per axis). The
+last check before pressing also compares against the preview. Two views
+that each pass the probe check can still disagree with each other.
+On `art_offset_changed`, inspect the transfer stage and receipt before
+attempting recovery. Do not repeat the pickup.
+
 For an explicit `recovery_action:"return_source"` with a stored reserve, WinAct
 uses those server-selected regions, not a new layout or the original empty
 reference. It rechecks the shared guards and character, requires uninterrupted
@@ -1370,8 +1522,13 @@ reported as `archived_copy_fingerprint`, not as the held sprite's identity.
 With `gem_motion.settle=true`, WinAct may resample at the same second
 pointer position up to three times to confirm a delayed icon. This sends
 no input and still requires the exact empty source and vacated probe.
-WinAct verifies the empty row from its panel anchors, header and socket
-contents, allowing local glow and a small vertical alignment error.
+For a main gem, a delayed icon is acceptable only on a positively empty
+probe with unchanged search background, followed by two matching views.
+A different item, a refilled source or a disappearing confirmed icon stops
+the check; later matches cannot cancel these observations.
+An empty main-gem row must match a known empty rendering, including in
+the second observation. A dark socket or a later empty frame cannot
+override an unrecognized row. Only calibrated glow variants are accepted.
 Before pickup, call `cursor_state` with `gem_empty_row` instead of
 `gem_motion` and `source`. Supply the 751×170 row rectangle in current
 frame coordinates and a fresh targeted observation. WinAct checks the row
@@ -1385,17 +1542,24 @@ skill), and the exact displayed name of the installed skill. WinAct checks
 an unchanged row, the skill name and positive unlocked-empty artwork of
 that one socket; occupied siblings are allowed. Native artwork observed in
 positions 1–4 is calibrated; position 5 is unverified. Locked, occupied or unknown
-artwork and unreadable names do not count as empty. Before pickup, repeat
+artwork and unreadable names do not count as empty. A peripheral redraw
+outside the protected header, panel marks and socket band can trigger two
+passive reads within the existing deadline. Both must match the original
+row. This does not repeat a click or extend the lease. Before pickup, repeat
 this read-only check for each visible candidate using its own socket number
 and a fresh observation after any scroll or layout change. Only
 `target_empty: true` is a positive result; keep the socket number and skill
 with the result. For a held cut support
 gem, use `gem_motion.support_socket` in place of `gem_motion.empty_row`.
 The two-pose and source checks still apply. For supports, `holding_item` and
-`target_empty` are separate results. A known compatibility glow can count
+`target_empty` are separate results. If the source, probes or held sprite
+change during skill-name recognition, discard the earlier holding evidence
+and inspect the current state before proceeding. A known compatibility glow can count
 as empty only after proving motion, and only with matching row and skill.
-The opening and rim must match a known empty style; only a calibrated
-antialiased boundary sample admits a one-code-step RGB change. A changed
+The opening and rim must match a known empty style. For the second
+socket on a two-support row, three measured phases use exact disk matches,
+including the antialiased boundary. Other calibrated styles allow a
+one-code-step RGB change at a single boundary sample. A changed
 neighbour must still match the same positive empty style; an occupied,
 closed or unknown neighbour is not allowed to change.
 When a target cannot be verified, `target_reason` distinguishes an
@@ -1405,6 +1569,56 @@ unavailable, unconfirmed or mismatched reading from a row change after OCR.
 This does not check gem/skill
 compatibility, place a gem, confirm an earlier placement or authorize a click.
 Do not repeat a gesture whose delivery or result is uncertain.
+
+**Moving cut gems on Windows**
+
+Run `scripts/poe2_support_roundtrip.py` from a Windows checkout with WinAct
+installed in the Python environment and its MCP server on localhost port
+8767. The script reserves server control and runs the checkout's checked
+input code locally. It does not install a new server. Use the Russian Steam
+client at physical 2560×1440, window origin (0, 0). Keep Skills and Inventory
+open with the whole target row visible. Leave backpack row 5 column 11
+free for the cursor check and provide two free cells for motion probes.
+
+Use the current decimal HWND and PID. The default moves the pointer to
+inspect the initial state. Add `--execute` only for an intended transfer.
+The following PowerShell example uses the current process and inspects
+support 2 of a visible skill.
+
+```powershell
+$game = Get-Process -Name PathOfExileSteam
+python scripts/poe2_support_roundtrip.py --hwnd $game.MainWindowHandle --pid $game.Id --skill "Извлечение тени" --socket 2 --bag-row 3 --column 11
+```
+
+- `--mode roundtrip` removes the gem and restores it. The defaults are
+  Покров and socket 2. Specify the exact visible skill name and one-based
+  support number to change the target. The driver locates the row afresh.
+- `--mode remove` stops after verifying the deposit. If no row is supplied,
+  it checks rows 3, 2, 4, 1 and 5 in the requested column, default 11.
+- `--mode install` starts with a cut gem in an explicit `--bag-row` (1–5)
+  and `--column` (1–12, default 11). For a support the driver requires a
+  positive empty socket and the exact skill in the compatible list of
+  the hovered gem. It does not infer compatibility from a glow.
+- `--socket 0` selects the main skill. Removal requires a skill without
+  attached supports. Installation requires a single verified empty row
+  in view and the gem title matching `--skill`.
+- Add `--checkpoint PATH` to a support removal or round trip to create a
+  new local receipt after verifying the deposit. It records target details
+  and image digests. To finish from that deposit, use the same game process,
+  skill, socket and inventory cell with `--mode roundtrip --resume
+  --checkpoint PATH --execute`. The script checks the current deposit,
+  neighbors, tooltip and empty socket before pickup. It never resumes
+  from an unknown cursor state.
+
+The driver uses strict input, a fresh lease check per press and matching
+tooltip glyphs including the rank. It checks held art at two locations,
+the vacated source, the final socket and the cursor. A refusal can leave
+the gem in the inventory or on the pointer. Inspect the live state before
+further input. There is no automatic retry or rollback. Unknown artwork,
+obscured evidence and ambiguous text can prevent a transfer. Tests of
+socket contents do not establish that skill assignments or spirit
+reservations are unchanged. Uncut gems, currency and replacement of
+occupied sockets are outside this workflow.
 A successful
 confirmation of an already completed
 equipment move reports `already_completed: true` and sends no placement click.

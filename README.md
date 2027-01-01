@@ -35,7 +35,7 @@ Use a fresh screenshot or UIA bounds, then supply coordinates and a window handl
 The default `full` profile exposes 52 tools, or 55 with the `wow`, `ufo` and
 `native` extensions enabled. [Compact profiles](docs/usage.md#compact-profiles)
 use `structuredContent` and load advanced help on demand: `--tool-profile desktop`
-exposes 27 tools, `poe2` 43, `wow` 21 and `diagnostics` 10.
+exposes 27 tools, `poe2` 45, `wow` 21 and `diagnostics` 10.
 `--tool-profile observe` exposes 10 observation/status tools, or 13 with the
 separate `semantic` extension. Semantic reads require both `stdio` and `observe`
 and cannot be added to the full profile. Input and file access need explicit
@@ -142,6 +142,10 @@ using advertised gate metadata, not version numbers. `unavailable` means
 the evidence was missing or inconclusive.
 
 ### Choosing a game profile
+
+For [Guild Wars 2](docs/usage.md#guild-wars-2), use `--tool-profile full --extension gw2`.
+MumbleLink and manual route recording need neither an API key nor input permission.
+HUD readings and panel reviews require calibrated visual evidence.
 
 For [PoE 2 inventory inspection](docs/usage.md#inspect-items-in-compact-poe-2),
 choose `--tool-profile poe2`. It includes [checked operations](docs/usage.md#checked-operations)

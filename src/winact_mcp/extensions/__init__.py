@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 TOOL_PROFILES = ("full", "desktop", "observe", "poe2", "wow", "diagnostics")
 COMPACT_PROFILES = frozenset(TOOL_PROFILES) - {"full", "observe"}
-ExtensionGate = Literal["wow", "ufo", "native", "semantic", "checked", "inventory", "poe2"]
+ExtensionGate = Literal["wow", "ufo", "native", "semantic", "checked", "inventory", "poe2", "gw2"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +144,7 @@ _BUILTINS = (
             ExtensionTool("scroll_checked", "Move to x,y and send wheel notches. No replay.", 100024, image=True),
             ExtensionTool("keypress_checked", "Press a physical scan-code key with optional modifiers in the foreground window.", 100025, image=True),
             ExtensionTool("type_text_checked", "Type one line in the focused field. Clipboard mode overwrites the clipboard. Never sends Enter.", 100026, image=True),
-            ExtensionTool("drag_checked", "Drag once between frame points. Use move_verified for items.", 100027, image=True),
+            ExtensionTool("drag_checked", "Drag once. Relative SendInput requires a strict guard covering start; sent counts are not proof of rotation. Use move_verified for items.", 100027, image=True),
             ExtensionTool("action_sequence", "1–12 steps. Use when, verify_state and skip_if_satisfied. Separate purchases and irreversible confirmations. No combat or replay.", 100028, image=True),
             ExtensionTool("observe_regions", "Capture named window crops. Set landmarks to start a 30 s baseline; compare_to resamples the foreground and returns only changed crops, or requests fresh visual evidence. No input ID.", 100009, "capture", read_only=True, image=True),
             ExtensionTool("operation_status", "Look up a finished checked action by its original frame ID under the same active lease. Unknown is never permission to replay.", 100010, "control", read_only=True),
@@ -155,6 +155,8 @@ _BUILTINS = (
             ExtensionTool("pan_checked", "Drag once and require two unique observed landmarks to agree on a nonzero displacement. Use the returned fresh frame only on success.", 100018, image=True),
             ExtensionTool("read_regions", "Read named or explicit regions locally. Unknown text is not zero.", 100030, "capture", read_only=True, image=True, policy=_VISION_POLICY),
             ExtensionTool("wait_for_state", "Wait for observed UI conditions without sending or repeating input.", 100031, "capture", read_only=True, policy=_VISION_POLICY),
+            ExtensionTool("window_routing", "Inspect foreground, visual obstruction and actual mouse recipient without activation.", 100037, "window", read_only=True,
+                          policy=AddedToolPolicy("winact_mcp.tools.windows", "checked opt-in", "no input", "additive routing diagnostics", "Windows")),
         ),
     ),
     BuiltinExtension(
@@ -180,6 +182,28 @@ _BUILTINS = (
             ExtensionTool("poe2_skills_snapshot", "Read skill rows across pages, reporting missing or uncertain values.", 100034, "analysis", image=True),
             ExtensionTool("poe2_passive_snapshot", "Inspect passive nodes and compare with a plan without spending gold.", 100035, "analysis", image=True),
             ExtensionTool("poe2_try_equipment", "Check equipment requirements and outcomes. Stop on uncertain cursor or item identity.", 100036, image=True),
+            ExtensionTool("poe2_currency_status", "Reconcile one currency application with its click receipt, stack, socket count and application indicator. Read only; never retry a spend.", 100038, "analysis", read_only=True),
+        ),
+    ),
+    BuiltinExtension(
+        "gw2", includes=("checked",), desktop_install=True,
+        policy=AddedToolPolicy("winact_mcp.tools.gw2", "opt-in full profile",
+                               "explicit opt-in; telemetry never authorizes input; launch requires policy and allowlist",
+                               "additive GW2 observations", "Windows and GW2"),
+        tools=(
+            ExtensionTool("gw2_state", "Read fresh PID-bound MumbleLink XYZ metres, avatar and camera courses and UI flags. No input.", 100039, "analysis", read_only=True),
+            ExtensionTool("gw2_turn_sample", "Sample before, turned and stepped phases with a fresh crop. Compare avatar, camera and actual displacement.", 100040, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_launch", "Request Steam App 1284210 once through allowlisted Steam.exe. Does not establish game readiness.", 100041),
+            ExtensionTool("gw2_route_record", "Record a manual walk in sections; mark jumps, mounts and transitions. No input.", 100042, "analysis"),
+            ExtensionTool("gw2_route_plan", "Select recorded sections by destination, waypoint availability and mounts.", 100043, "analysis", read_only=True),
+            ExtensionTool("gw2_route_guidance", "Report progress, deviation and arrival evidence without moving the player.", 100044, "analysis", read_only=True),
+            ExtensionTool("gw2_route_export", "Export recorded sections as a Blish HUD Pathing pack.", 100045, "analysis", read_only=True),
+            ExtensionTool("gw2_hud", "Read calibrated Mechanist indicators from one foreground capture. Hidden is unknown, not zero.", 100046, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_wait_transition", "Wait for destination evidence and playable HUD; loading text alone is insufficient.", 100047, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_trading_post_review", "Review paired Trading Post fields after blur, quantity, price ceiling and offer tiers. Never buys.", 100048, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_upgrade_review", "Compare slot selection and replacement warning before confirmation. Never upgrades.", 100049, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_slots_review", "Compare both slots, panel and filters; hidden items are not empty slots.", 100050, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_preview_review", "Compare preview model and window position against calibrated views.", 100051, "capture", read_only=True, image=True),
         ),
     ),
 )

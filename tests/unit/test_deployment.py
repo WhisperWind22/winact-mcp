@@ -262,13 +262,15 @@ def test_desktop_dispatch_drops_cancelled_call_before_start():
 
 @pytest.mark.parametrize("denial", [None, "policy_denied", "control_lease_required"])
 def test_desktop_dispatch_serializes_live_results_and_rechecks_authorization(denial):
-    from winact_mcp.tools.checked import _Checked
+    from winact_mcp.tools.checked_operations import OperationTools
+    from winact_mcp.tools.checked_session import CheckedSession
 
     async def run():
         policy = Mock()
         policy.allow_tool.return_value = True
         context = ToolContext(policy=policy)
-        checked = _Checked(context, compact=True, poe2=True)
+        checked = CheckedSession(context)
+        operations = OperationTools(checked)
         try:
             token = checked.lease.acquire(owner="scan", ttl_ms=10_000)["lease"]["token"]
             scan = checked.scans.begin("frame", token, "inspect_many", 49)
@@ -284,7 +286,7 @@ def test_desktop_dispatch_serializes_live_results_and_rechecks_authorization(den
                 active = True
                 try:
                     delivered.append(kwargs["refs"][0])
-                    result = checked.operation_results(**kwargs)
+                    result = operations.operation_results(**kwargs)
                     if kwargs["refs"] == pages[0]:
                         entered.set()
                         await release.wait()

@@ -4,11 +4,12 @@ from collections.abc import Callable
 from functools import cache
 from hashlib import sha256
 import time
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from winact_mcp.backends.capture import CaptureRegion
+from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.extensions.poe2 import matches_process
@@ -23,8 +24,23 @@ class SupportSocket(BaseModel):
     skill: str = Field(min_length=1, max_length=96, description="Exact displayed name of the installed main skill.")
 
 
-# None means that the name and the visual state after OCR are verified.
-SkillReader = Callable[[Frame, Rectangle, Rectangle, str], str | None]
+def support_socket_interior(socket: Rectangle) -> Rectangle:
+    """Derive an effect crop, not a substitute for full-socket target evidence."""
+    width, height = max(1, socket.width // 2), max(1, socket.height // 2)
+    x, y = socket.center
+    return Rectangle(left=x - width // 2, top=y - height // 2, width=width, height=height)
+
+
+def socket_regions(socket: Rectangle) -> dict[str, Any]:
+    return {"socket_region": socket.model_dump(),
+            "socket_effect_region": support_socket_interior(socket).model_dump()}
+
+
+class SkillReader(Protocol):
+    """None means that the name and the visual state after OCR are verified."""
+
+    def __call__(self, frame: Frame, row: Rectangle, label: Rectangle, expected: str, /, *,
+                 pose_regions: tuple[Rectangle, ...] = ()) -> str | None: ...
 
 # Exact native painted row chrome; the name and all item icons are outside
 # these crops. Scroll changes y, not the layout or the relative socket order.
@@ -41,7 +57,9 @@ _RIGHT_EDGES = frozenset({
 # engravings. No calibration for number 5 or for dark, locked sockets.
 _EMPTY_UNLOCKED = {
     1: ("d17fbbfdec2456904aa13b68e5a68f5665ae8a81c8a6c180f5beffeffd09c573",),  # pragma: allowlist secret -- UI pixel digest
-    2: ("77515c6b4feb17a406e82391b9e39aed0cd95292067920e9e746ef8e631cc00e",),  # pragma: allowlist secret -- UI pixel digest
+    # Additional native rim observed on a two-support row.
+    2: ("77515c6b4feb17a406e82391b9e39aed0cd95292067920e9e746ef8e631cc00e",  # pragma: allowlist secret -- UI pixel digest
+        "a21bdc1bf9787e11fd62ce3593865e46dd9ae95a38eb8a766e74f557c3911a3b"),  # pragma: allowlist secret -- UI pixel digest
     3: ("398bf364a45d4f30cf2cb5ecf4a26ca530d8feb632d45d8872bafd0af12e2873",  # pragma: allowlist secret -- UI pixel digest
         "3387dd6f5327688e14085193712f1f46904b30868e27165c4f6b3955abb8cfd4",  # pragma: allowlist secret -- UI pixel digest
         "725580180b40c615ce477a71a4fdfe9eed0f863a9ff0fb595752016be8024d28"),  # pragma: allowlist secret -- UI pixel digest
@@ -58,11 +76,19 @@ _BRONZE = "ef00ebfdd520feecf8266e6cb79a63f5a396ea4f8ecb2eee6ca5d9393115c49c"  # 
 _SILVER = "c0a3e6148331fa49b633c6bd5d77024a5e7871bb8f41bb5e38a6c809ec71830f"  # pragma: allowlist secret -- UI pixel digest
 _RIM_EDGE = {_GOLD: (64, 58, 50), _ENGRAVED: (44, 43, 37), _BRONZE: (48, 47, 40), _SILVER: (91, 91, 91)}
 _HELD_EMPTY_STYLES = {1: (_GOLD,), 2: (_GOLD,), 3: (_ENGRAVED, _BRONZE, _SILVER), 4: (_BRONZE, _SILVER)}
+# Observed phases of socket 2 on a two-support row. All include
+# the complete disk, including the two changing antialiased rim pixels.
+_SECOND_DISKS = frozenset({
+    "3c1cf23f0aef15560605d7d7786473a8b21d0e89c7a3ca0e2c3164544e86a85e",  # pragma: allowlist secret -- UI pixel digest
+    "af7175c47421aafbfcad54a8876a34918c089ddec832e30dbc4906862a388994",  # pragma: allowlist secret -- UI pixel digest
+    "50eaee9a8d2c87767d0ff65ade70dc5143ba8880617428fd943360a0ddf19881",  # pragma: allowlist secret -- UI pixel digest
+})
 _CENTERS = (216, 323, 429, 535, 643)
 # Native window coordinates; exact panel chrome, never skill or item art.
+_INVENTORY_TITLE = (2046, 84, 140, 24, "1238ec09d463ec099e166d7a755dde2a8e5fddaa53eece606c56e6a5f1a14b4f")  # pragma: allowlist secret -- UI pixel digest
 _SKILLS_INVENTORY_CHROME = (
     (374, 84, 140, 24, "95e6bec283aec5f582dae3e341dc6c60cfcdad1d9025a979acb2461f9a60d5b1"),  # pragma: allowlist secret -- UI pixel digest
-    (2046, 84, 140, 24, "1238ec09d463ec099e166d7a755dde2a8e5fddaa53eece606c56e6a5f1a14b4f"),  # pragma: allowlist secret -- UI pixel digest
+    _INVENTORY_TITLE,
     (22, 130, 840, 36, "5f6566b085d907a33e6c162bcd608e97cb8c6cf8cfb0e34eeebb8c2f0a9da83b"),  # pragma: allowlist secret -- UI pixel digest
 )
 
@@ -92,6 +118,8 @@ def _held_empty_style(tile: Any, socket: int) -> str | None:
         return None
     signature = _digest(tile[_socket_stable_disk()])
     if signature not in styles:
+        if socket == 2 and _digest(tile[_socket_disk()]) in _SECOND_DISKS:
+            return "second_socket_rim"
         return None
     edge = tile[6, 0]
     # Preserve the boundary sample too, within one measured RGB code step.
@@ -102,6 +130,18 @@ def _held_empty_style(tile: Any, socket: int) -> str | None:
 def _row_chrome(pixels: Any, x: int, y: int) -> bool:
     return (_digest(pixels[y+12:y+60, x+8:x+32]) in _BUTTONS
             and _digest(pixels[y+60:y+92, x+680:x+728]) in _RIGHT_EDGES)
+
+
+def inventory_title_guard(frame: Frame) -> Rectangle | None:
+    window, region = frame.window.bounds, frame.region
+    if (window.width, window.height) != (2560, 1440) or not matches_process(frame.window.process):
+        return None
+    x, y, width, height, signature = _INVENTORY_TITLE
+    left, top = x + window.left - region.left, y + window.top - region.top
+    if min(left, top) < 0 or left + width > region.width or top + height > region.height:
+        return None
+    box = Rectangle(left=left, top=top, width=width, height=height)
+    return box if _digest(box.crop(frame.pixels)) == signature else None
 
 
 def skills_inventory_guards(frame: Frame) -> tuple[Rectangle, ...]:
@@ -196,30 +236,75 @@ def same_held_support_row(before: Any, current: Any, spec: SupportSocket) -> boo
 
 
 def verify_support_target(before: Frame, current: Frame, spec: SupportSocket, reader: SkillReader | None, *,
-                          second: Frame | None = None) -> tuple[Rectangle | None, str | None]:
+                          second: Frame | None = None,
+                          refresh_changed: bool = False,
+                          pose_regions: tuple[Rectangle, ...] = ()) -> tuple[Rectangle | None, str | None]:
     held = second is not None
     baseline = spec.row.crop(before.pixels)
     geometry, problem = _support_geometry(baseline, spec, held)
     if geometry is None:
         return None, problem
-    if not _same_support_row(baseline, spec.row.crop(current.pixels), spec, geometry, held=held):
-        if second is not None and not _same_support_row(baseline, spec.row.crop(second.pixels), spec,
-                                                        geometry, held=True):
-            return None, "gem_support_initial_row_changed"
+    if second is not None and not _same_support_row(baseline, spec.row.crop(second.pixels), spec,
+                                                    geometry, held=True):
+        return None, "gem_support_initial_row_changed"
+    if refresh_changed or not _same_support_row(baseline, spec.row.crop(current.pixels), spec, geometry, held=held):
         return None, "gem_support_refresh_row_changed"
     if reader is None:
         return None, "gem_support_ocr_unavailable"
-    problem = reader(current, spec.row, geometry[1], spec.skill)
+    problem = (reader(current, spec.row, geometry[1], spec.skill, pose_regions=pose_regions)
+               if pose_regions else reader(current, spec.row, geometry[1], spec.skill))
     return (geometry[0], None) if problem is None else (None, problem)
 
 
-def skill_reader(op: CheckedAction, *, held: SupportSocket | None = None) -> SkillReader:
-    def check(frame: Frame, row: Rectangle, label: Rectangle, expected: str) -> str | None:
+def _confirm_row_render(op: CheckedAction, spec: SupportSocket, baseline: Any, candidate: Any,
+                        scope: CaptureRegion, crop: Callable[[Any], Any], deadline: float) -> Frame | None:
+    """Recover only a peripheral redraw, never a change to the row's evidence."""
+    geometry = support_socket_geometry(baseline, spec)
+    if geometry is None or geometry != support_socket_geometry(candidate, spec):
+        return None
+    dy = geometry[0].top-spec.row.top-101
+    # Protect the entire header, both chrome marks, and the complete band
+    # containing the main skill and every socket, including their edges.
+    for top, bottom in ((0, 61+dy), (60+dy, 92+dy), (99+dy, 151+dy)):
+        if not same_pixels(baseline[top:bottom], candidate[top:bottom]):
+            return None
+
+    frame = op.frame
+    row = spec.row
+    regions = (CaptureRegion(*frame.screen((row.left, row.top)), row.width, row.height),)
+    for _ in range(2):
+        if time.monotonic()+.05 >= deadline:
+            return None
+        frame.check_age()
+        inputs.lease(op.context).check_expiry()
+        inputs.sleep(op.context, .05)
+        frame.check_age()
+        if time.monotonic() >= deadline:
+            return None
+        inputs.lease(op.context).check_expiry()
+        if reason := op.target.regions_unoccluded(frame, regions):
+            raise FrameRefusal(reason)
+        fresh = op.target.refresh(frame, scope, frame.cursor)
+        if reason := op.target.regions_unoccluded(frame, regions):
+            raise FrameRefusal(reason)
+        frame.check_age()
+        inputs.lease(op.context).check_expiry()
+        if time.monotonic() >= deadline or not same_pixels(baseline, crop(fresh.pixels)):
+            return None
+    return fresh
+
+
+def skill_reader(op: CheckedAction, *, held: SupportSocket | None = None,
+                 budget_end: float | None = None, settle: SupportSocket | None = None) -> SkillReader:
+    def check(frame: Frame, row: Rectangle, label: Rectangle, expected: str, *,
+              pose_regions: tuple[Rectangle, ...] = ()) -> str | None:
         if not op.context.check_policy("read_regions", {}):
             raise FrameRefusal("policy_denied")
         language: Language = "ru" if any("\u0400" <= c <= "\u052f" for c in expected) else "en"
-        result = read_crop(op.context, label.crop(frame.pixels), language=language,
-                           deadline=min(op.frame.expires, time.monotonic()+1.0))
+        deadline = min(op.frame.expires, time.monotonic()+1.0)
+        if budget_end is not None:
+            deadline = min(deadline, budget_end)
+        result = read_crop(op.context, label.crop(frame.pixels), language=language, deadline=deadline)
         op.frame.check_age()
         if not isinstance(result.value, str):
             return ("gem_support_ocr_unavailable" if result.status == "unavailable"
@@ -227,11 +312,18 @@ def skill_reader(op: CheckedAction, *, held: SupportSocket | None = None) -> Ski
         if normalize_text(result.value) != normalize_text(expected):
             return "gem_support_skill_mismatch"
         scope = CaptureRegion(*op.frame.screen((row.left, row.top)), row.width, row.height)
-        fresh = op.target.refresh(op.frame, scope, op.frame.cursor)
+        fresh = op.target.refresh(op.frame, frame.region if pose_regions else scope, op.frame.cursor)
         op.frame.check_age()
+        if pose_regions and any(not same_pixels(box.crop(frame.pixels), box.crop(fresh.pixels))
+                                for box in pose_regions):
+            return "gem_support_post_ocr_held_pose_changed"
         previous = row.crop(frame.pixels)
-        stable = (same_held_support_row(previous, fresh.pixels, held) if held is not None
-                  else same_pixels(previous, fresh.pixels))
+        current = row.crop(fresh.pixels) if pose_regions else fresh.pixels
+        stable = (same_held_support_row(previous, current, held) if held is not None
+                  else same_pixels(previous, current))
+        if not stable and settle is not None:
+            stable = _confirm_row_render(op, settle, previous, current, scope,
+                                         lambda pixels: pixels, deadline) is not None
         return None if stable else "gem_support_post_ocr_row_changed"
 
     return check
@@ -247,10 +339,18 @@ def support_socket_evidence(op: CheckedAction, spec: SupportSocket) -> dict[str,
     if reason := target.regions_unoccluded(frame, regions):
         raise FrameRefusal(reason)
     fresh = target.refresh(frame, frame.region, frame.cursor)
-    socket, problem = verify_support_target(frame, fresh, spec, skill_reader(op))
+    budget_end = None
+    baseline, current = spec.row.crop(frame.pixels), spec.row.crop(fresh.pixels)
+    if not same_pixels(baseline, current):
+        budget_end = min(frame.expires, time.monotonic()+1.0)
+        recovered = _confirm_row_render(op, spec, baseline, current, frame.region, spec.row.crop, budget_end)
+        if recovered is not None:
+            fresh = recovered
+    reader = skill_reader(op, budget_end=budget_end, settle=spec if budget_end is None else None)
+    socket, problem = verify_support_target(frame, fresh, spec, reader)
     if reason := target.regions_unoccluded(frame, regions):
         raise FrameRefusal(reason)
     frame.check_age()
     return dict(input_sent=False, transfer_authorized=False, target_empty=True if problem is None else None,
-                **({"socket_region": socket.model_dump()} if socket is not None else
+                **(socket_regions(socket) if socket is not None else
                    {"uncertainty_reason": "gem_support_socket_unverified", "target_reason": problem}))

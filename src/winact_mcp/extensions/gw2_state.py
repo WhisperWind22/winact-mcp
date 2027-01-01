@@ -1,0 +1,137 @@
+"""Read the existing GW2 MumbleLink mapping; never create or write it."""
+from __future__ import annotations
+
+import ctypes
+import json
+import math
+import struct
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
+
+# LinkedMem uses 2-byte Windows wchar_t even on hosts running offline fixtures.
+_CONTEXT = 1108
+_SIZE = _CONTEXT + 85
+
+
+@contextmanager
+def _mapping() -> Iterator[Callable[[], bytes]]:
+    if sys.platform != 'win32':
+        raise OSError('unavailable')
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    ptr, dword = ctypes.c_void_p, ctypes.c_uint32
+    kernel.OpenFileMappingW.argtypes = (dword, ctypes.c_int, ctypes.c_wchar_p)
+    kernel.OpenFileMappingW.restype = ptr
+    kernel.MapViewOfFile.argtypes = (ptr, dword, dword, dword, ctypes.c_size_t)
+    kernel.MapViewOfFile.restype = ptr
+    kernel.CloseHandle.argtypes = kernel.UnmapViewOfFile.argtypes = (ptr,)
+    read_only = 4  # FILE_MAP_READ
+    handle = kernel.OpenFileMappingW(read_only, False, 'MumbleLink')
+    if not handle:
+        raise OSError('unavailable')
+    try:
+        view = kernel.MapViewOfFile(handle, read_only, 0, 0, _SIZE)
+        if not view:
+            raise OSError('unavailable')
+        try:
+            yield lambda: ctypes.string_at(view, _SIZE)
+        finally:
+            kernel.UnmapViewOfFile(view)
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def heading(x: float, z: float) -> float | None:
+    return math.degrees(math.atan2(x, z)) % 360 if x or z else None
+
+
+def delta(start: float | None, end: float | None) -> float | None:
+    return None if start is None or end is None else (end - start + 180) % 360 - 180
+
+
+def _decode(raw: bytes, pid: int) -> dict[str, Any]:
+    version, tick = struct.unpack_from('<II', raw)
+    # GW2 intentionally advertises context_len=48; UI and PID follow it.
+    map_id, map_type, flags, actual_pid, mount = struct.unpack_from('<II12xI28xIB', raw, _CONTEXT + 28)
+    if actual_pid and actual_pid != pid:
+        return {'status': 'target_mismatch'}
+    if version != 2 or not actual_pid or raw[44:556].decode('utf-16-le').partition('\0')[0] != 'Guild Wars 2':
+        return {'status': 'unavailable'}
+    pos = list(struct.unpack_from('<3f', raw, 8))
+    avatar = list(struct.unpack_from('<3f', raw, 20))
+    camera = list(struct.unpack_from('<3f', raw, 568))
+    if not all(math.isfinite(n) for n in (*pos, *avatar, *camera)):
+        return {'status': 'unavailable'}
+    a, c = heading(avatar[0], avatar[2]), heading(camera[0], camera[2])
+    identity = json.loads(raw[592:1104].decode('utf-16-le').partition('\0')[0] or '{}')
+    if not isinstance(identity, dict) or identity.get('map_id', map_id) != map_id:
+        return {'status': 'unavailable'}
+
+    def number(key: str) -> int | None:
+        value = identity.get(key)
+        return value if type(value) is int and 0 <= value <= 65535 else None
+
+    return dict(status='ok', source='MumbleLink', process_id=pid, tick=tick, map_id=map_id,
+                map_type=map_type, position=pos if map_id else None, mount_index=mount,
+                avatar_front=avatar, camera_front=camera, avatar_heading=a, camera_heading=c,
+                camera_offset_deg=delta(a, c), profession=number('profession'), spec=number('spec'),
+                ui_size=number('uisz'), map_open=bool(flags & 1), game_focus=bool(flags & 8),
+                competitive=bool(flags & 16), text_focus=bool(flags & 32), in_combat=bool(flags & 64))
+
+
+def read_state(pid: int, timeout_ms: int = 500) -> dict[str, Any]:
+    """Require a new tick on every attachment, including after a map change."""
+    deadline = time.monotonic() + timeout_ms / 1000
+    previous = None
+    try:
+        with _mapping() as sample:
+            while True:
+                raw = sample()
+                # The writer has no lock. Discard a copy concurrent with an update.
+                if raw == sample():
+                    state = _decode(raw, pid)
+                    if state['status'] != 'ok':
+                        return state
+                    now = time.monotonic()
+                    if previous and previous['map_id'] == state['map_id'] and previous['tick'] != state['tick']:
+                        if not state['map_id']:
+                            return {'status': 'loading', 'process_id': pid, 'tick': state['tick']}
+                        return {**state, 'observed_at': now, 'tick_changed_at': now}
+                    previous = state
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {'status': 'stale' if previous else 'unavailable'}
+                time.sleep(min(.01, remaining))
+    except (OSError, ValueError, struct.error, RecursionError):
+        return {'status': 'unavailable'}
+
+
+def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[str, Any],
+                 requested: float) -> dict[str, Any]:
+    samples = (before, turned, stepped)
+    if any(s['status'] != 'ok' for s in samples):
+        return {'status': 'telemetry_unavailable', 'verified': False}
+    if any(len({s[key] for s in samples}) != 1 for key in ('process_id', 'map_id', 'mount_index')):
+        return {'status': 'context_changed', 'verified': False}
+    if len({s['tick'] for s in samples}) != 3 or not before['observed_at'] < turned['observed_at'] < stepped['observed_at']:
+        return {'status': 'stale', 'verified': False}
+    x0, _, z0 = before['position']
+    x1, _, z1 = turned['position']
+    x2, _, z2 = stepped['position']
+    drift = math.hypot(x1-x0, z1-z0)
+    distance = math.hypot(x2-x1, z2-z1)
+    course = heading(x2-x1, z2-z1) if distance >= .1 else None
+    avatar = delta(before['avatar_heading'], turned['avatar_heading'])
+    camera = delta(before['camera_heading'], turned['camera_heading'])
+    error = delta(requested, avatar)
+    step_error = delta(turned['avatar_heading'], course)
+    safe = all(s['game_focus'] and not any(s[k] for k in ('in_combat', 'competitive', 'map_open', 'text_focus'))
+               for s in samples)
+    verified = (safe and error is not None and abs(error) <= 5 and drift <= .1
+                and step_error is not None and abs(step_error) <= 5)
+    return dict(status='ok' if safe else 'unsafe_context', verified=verified, requested_deg=requested,
+                avatar_delta_deg=avatar, camera_delta_deg=camera, error_deg=error, step_heading=course,
+                step_error_deg=step_error, step_m=distance, drift_m=drift,
+                camera_only=avatar is not None and abs(avatar) < 1 and camera is not None and abs(camera) >= 1)

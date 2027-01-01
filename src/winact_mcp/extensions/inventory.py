@@ -96,15 +96,17 @@ class SlotEvidence:
     reference: Any
     positioned: PositionedBackground | None = None
 
-    def source_empty(self, crop: Any) -> bool:
+    def _footprint_empty(self, crop: Any, *, source: bool) -> bool:
         if self.positioned is not None:
-            return same_pixels(crop, self.positioned.source)
+            backing = self.positioned.source if source else self.positioned.destination
+            return same_pixels(crop, backing)
         return tiled_slot_match(crop, self.reference)
 
+    def source_empty(self, crop: Any) -> bool:
+        return self._footprint_empty(crop, source=True)
+
     def destination_empty(self, crop: Any) -> bool:
-        if self.positioned is not None:
-            return same_pixels(crop, self.positioned.destination)
-        return tiled_slot_match(crop, self.reference)
+        return self._footprint_empty(crop, source=False)
 
     def probe_empty(self, pixels: Any, probe: Rectangle) -> bool:
         if self.positioned is not None:
@@ -138,19 +140,21 @@ class SlotEvidence:
 
 def _relay_guard(op: CheckedAction, reader: CheckedAction) -> None:
     for key in ("guard_index", "changed_pixels", "total_pixels", "changed_ratio", "suspected_reason",
-                "recoverable", "guard_evidence", "tooltip_evidence"):
+                "recoverable", "guard_evidence", "tooltip_evidence", "source_tooltip_bounds", "suggested_relocation"):
         if key in reader.data:
             op.data[key] = reader.data[key]
 
 
-def _description(op: CheckedAction, slot: Rectangle, guard: Rectangle, *, exact_footprint: bool = False) -> str:
+def _description(op: CheckedAction, slot: Rectangle, guard: Rectangle, *, exact_footprint: bool = False,
+                 inventory_source: bool = False) -> str:
     from winact_mcp.core.scan import read_confirmed
 
     # Copy and park have their own receipts. They must never mark the transfer as
     # sent or verified, nor overwrite its delivery receipt on a later refusal.
     reader = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
     try:
-        text = read_confirmed(reader, slot.center, guard, footprint=slot if exact_footprint else None)
+        text = read_confirmed(reader, slot.center, guard, footprint=slot if exact_footprint else None,
+                              inventory_source=inventory_source)
     except FrameRefusal as exc:
         if str(exc) == "guard_changed":
             _relay_guard(op, reader)
@@ -159,6 +163,8 @@ def _description(op: CheckedAction, slot: Rectangle, guard: Rectangle, *, exact_
         if reader.data.get("input_sent", False) is not False:
             op.data["pointer_moved"] = True
     op.frame = reader.frame
+    if "source_tooltip_bounds" in reader.data:
+        op.data["source_tooltip_bounds"] = reader.data["source_tooltip_bounds"]
     return text
 
 
@@ -169,7 +175,7 @@ def _unchanged(expected: Any, current: Any, regions: tuple[Rectangle, ...]) -> N
 
 def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Rectangle,
                 probe: Rectangle, guard: Rectangle, slots: SlotEvidence, unchanged: tuple[Rectangle, ...],
-                recovery: InventoryRecovery | None) -> None:
+                recovery: InventoryRecovery | None, *, require_visibility: bool = False) -> None:
     """Pick at most once. Recovery can only run the placement half."""
     frame = op.frame
     hover = CheckedAction(op.context, op.target, frame, op.token, op.timeout, {})
@@ -186,20 +192,24 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
     exact_press = positioned or bool(unchanged) or recovery is not None or cell_art
 
     def visible() -> None:
-        if positioned or recovery is not None or cell_art:
+        if positioned or recovery is not None or cell_art or require_visibility:
             check_visibility(op, frame, regions)
 
     def check_edges(pixels: Any) -> None:
         if not all(same_pixels(r.crop(frame.pixels), r.crop(pixels)) for r in edges):
             raise FrameRefusal("transfer_footprint_not_proved")
 
-    def before_press(action: CheckedAction) -> None:
+    def before_press(action: CheckedAction, checks: tuple[Rectangle, ...] = regions, *,
+                     native_source: bool = False) -> None:
         # The ordinary engine validation runs before this callback. Recheck
         # exact pixels after the visibility query, immediately before delivery.
-        visible()
         trusted = action.frame
-        op.target.validate(trusted, regions, (trusted.cursor,), trusted.cursor, {},
-                           pixel_match=_delivery_match(op, regions, controls, exact=True))
+        if native_source:
+            check_visibility(op, trusted, checks)
+        else:
+            visible()
+        op.target.validate(trusted, checks, (trusted.cursor,), trusted.cursor, {},
+                           pixel_match=_delivery_match(op, checks, controls, exact=True))
 
     def final_witness() -> None:
         assert recovery is not None
@@ -213,9 +223,13 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
 
     if frame.pending is None:
         op.data["transfer_stage"] = "pickup"
+        native_source = tracker.bind_inventory_source(source.center, footprint=source,
+                                                      exclude=(dest, empty, probe_check, *edges, *unchanged, *identity))
+        pickup_checks = tuple(dict.fromkeys((*regions, *tracker.controls)))
         tracker.begin(source.center)
         visible()
-        hover.execute(source.center, regions, hover=True, pixel_match=_delivery_match(op, regions, controls, exact=positioned))
+        hover.execute(source.center, pickup_checks, hover=True,
+                      pixel_match=_delivery_match(op, pickup_checks, tracker.controls, exact=positioned))
         op.data["pointer_moved"] = True
         inputs.sleep(op.context, min(.08, op.timeout / 1000))
         try:
@@ -234,14 +248,21 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
             raise FrameRefusal("source_changed")
         check_edges(current)
         _unchanged(frame.pixels, current, unchanged)
-        if exact_press:
+        if exact_press or native_source:
+            card = tracker.card
+            if card is not None and any(card[0].overlaps(box) for box in (dest, empty, probe_check)):
+                tracker.suggest_source_relocation(current, (card[0],))
+                raise FrameRefusal("pickup_footprint_obscured")
             if not slots.destination_empty(dest.crop(current)):
                 op.data["destination_state"] = "unknown"
                 raise FrameRefusal("destination_occupied")
             if not slots.probe_empty(current, probe):
                 raise FrameRefusal("cursor_probe_occupied")
+            # A native source may cover the inventory heading. ScanGuard
+            # already checked all visible witnesses against the clean frame.
+            fixed_controls = identity if native_source else (*controls, *identity)
             if (not same_pixels(empty.crop(current), slots.reference)
-                    or not all(same_pixels(box.crop(frame.pixels), box.crop(current)) for box in (*controls, *identity))):
+                    or not all(same_pixels(box.crop(frame.pixels), box.crop(current)) for box in fixed_controls)):
                 raise FrameRefusal("guard_changed")
         # Validate the actual hovered pixels again inside the input engine.
         # No click can move the cursor back onto a stale target.
@@ -252,8 +273,10 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         witness_error = None
         try:
             deliver_pickup(op, lambda: op.execute(
-                source.center, regions, pixel_match=_delivery_match(op, regions, controls, exact=positioned),
-                before_press=(lambda: before_press(op)) if exact_press else None,
+                source.center, pickup_checks,
+                pixel_match=_delivery_match(op, pickup_checks, tracker.controls, exact=positioned),
+                before_press=(lambda: before_press(op, pickup_checks, native_source=native_source))
+                if exact_press or native_source else None,
                 before_delivery=final_witness if recovery else None,
             ))
             pickup_completed = True
@@ -293,13 +316,17 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         x, y = slot.center
         cover = Rectangle(left=max(0, x - slot.width), top=max(0, y - slot.height),
                           width=2 * slot.width, height=2 * slot.height)
-        deadline = time.monotonic() + op.timeout / 1000
+        polls = op.timeout // 50
+        deadline = time.monotonic() + op.timeout / 1000 if polls else 0.0
         reason = "pickup_unverified" if carried is None else "held_item_changed"
-        settled = False
+        last_valid_attempt: int | None = None
         # A guild tab can acknowledge a pickup several frames after the
         # pointer reaches the probe. Poll observations, never the click.
-        for attempt in range(1 + op.timeout // 50):
-            if attempt:
+        # Below the polling interval, placement still gets its mandatory pair
+        # of independent captures, back-to-back with no polling sleep.
+        minimum_reads = 1 if carried is None else 2
+        for attempt in range(max(minimum_reads, 1 + polls)):
+            if attempt and polls:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -341,8 +368,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
                     and inventory_cell_art_score(observed, slots.item) >= .90
                     and not slots.destination_empty(observed)
                 )
-                if ((positioned and not slots.destination_item(observed)) or not matches):
-                    settled = False
+                if (positioned and not slots.destination_item(observed)) or not matches:
                     continue
             if not slots.reference_stable(empty.crop(current)):
                 reason = "empty_reference_changed"
@@ -373,11 +399,10 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
                 op.data["placement_valid"] = valid
                 if valid is False:
                     reason = "placement_invalid"
-                    settled = False
                     continue
-                if not settled and op.timeout >= 50:
-                    # Reject a late red indicator or moving cursor before pressing.
-                    settled = True
+                if last_valid_attempt != attempt - 1:
+                    # Any failed check between observations restarts settling.
+                    last_valid_attempt = attempt
                     continue
             op.frame = replace(frame, cursor=cursor, pixels=current)
             return current
@@ -442,11 +467,12 @@ def transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick",
              expected_fingerprint: str | None = None, empty_positions: EmptyPositions | None = None,
              *, unchanged: tuple[Rectangle, ...] = (),
              equipment_endpoint: Literal["source", "destination"] | None = None,
-             recovery_identity: RecoveryIdentity | None = None) -> None:
+             recovery_identity: RecoveryIdentity | None = None, require_visibility: bool = False) -> None:
     pending = op.frame.pending
     with inputs.pickup_operation(pending.operation_id if pending else op.data["operation_id"]):
         _transfer(op, store, mode, source, destination, empty_reference, guard, cursor_probe,
-                  expected_fingerprint, empty_positions, unchanged, equipment_endpoint, recovery_identity=recovery_identity)
+                  expected_fingerprint, empty_positions, unchanged, equipment_endpoint, recovery_identity=recovery_identity,
+                  require_visibility=require_visibility)
 
 
 def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick", "place", "poe2", "recover"],
@@ -455,7 +481,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
               empty_positions: EmptyPositions | None, unchanged: tuple[Rectangle, ...],
               equipment_endpoint: Literal["source", "destination"] | None, *,
               recovery_identity: RecoveryIdentity | None = None, fresh_recovery: bool = False,
-              already_placed: bool = False) -> None:
+              already_placed: bool = False, require_visibility: bool = False) -> None:
     frame = op.frame
     manager = inputs.lease(op.context)
     if manager.recovery_pending() and (
@@ -580,6 +606,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
             op.data["transfer_stage"] = "source_description"
             fingerprint = sha256(_description(
                 op, source, guard, exact_footprint=positioned is not None or recovery_identity is not None,
+                inventory_source=True,
             ).encode()).hexdigest()
             # Revalidate the disjoint empty footprints after parking, before
             # the source hover can obscure them with another tooltip.
@@ -602,13 +629,17 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
         nonlocal sampled_pixels, position_states
         # All evidence must belong to the same capture, including the independent
         # empty reference. Never adopt a changed background as the new baseline.
+        visibility_regions: tuple[Rectangle, ...] = ()
         if positioned is not None:
-            visible = (source, destination, positioned.clearance, empty_reference, *positioned.edges, *controls)
-            check_visibility(op, frame, visible)
+            visibility_regions = (source, destination, positioned.clearance, empty_reference, *positioned.edges, *controls)
+        elif require_visibility:
+            visibility_regions = (*regions, *unchanged)
+        if visibility_regions:
+            check_visibility(op, frame, visibility_regions)
         pixels = op.target.capture(frame.region)
         op.target.check(frame, *points)
-        if positioned is not None:
-            check_visibility(op, frame, visible)
+        if visibility_regions:
+            check_visibility(op, frame, visibility_regions)
         frame.check_age()
         inputs.lease(op.context).check_expiry()
         if not (_matches if poe else same_pixels)(guard.crop(pixels), fixed):
@@ -712,7 +743,8 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
     if poe and not confirm_only:
         assert cursor_probe is not None
         try:
-            _poe_clicks(op, source, destination, empty_reference, cursor_probe, guard, slots, unchanged, recovery)
+            _poe_clicks(op, source, destination, empty_reference, cursor_probe, guard, slots, unchanged, recovery,
+                        require_visibility=require_visibility)
         except FrameRefusal:
             # Only a standalone unplaced pickup can be resumed. A trial's
             # reservation and untouched-slot proof cannot travel with this

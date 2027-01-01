@@ -272,6 +272,42 @@ class DragDesktop(GestureDesktop):
 _DRAG = {"start": {"x": 4, "y": 8}, "end": {"x": 28, "y": 8}}
 
 
+@pytest.mark.parametrize("response", ["locked", "lost_focus", "guard_changed", "outside"])
+def test_relative_drag_reports_counts_without_assuming_absolute_cursor(response):
+    desktop = DragDesktop()
+
+    def move_rel(dx, dy, duration):
+        desktop.events.append(("delta", dx, dy))
+        if response == "lost_focus":
+            desktop.window["hwnd"] = 99
+        elif response == "outside":
+            desktop.cursor = (1, 1)
+
+    desktop.move_rel = move_rel
+
+    async def scenario(observe, call):
+        args = desktop.args(await observe(), "strict")
+        if response == "guard_changed":
+            desktop.pixels[8, 5] ^= 1
+        result, _ = await call("drag_checked", **args, **_DRAG, motion="relative",
+                               guard=rect(2, 5, 8, 8), duration_ms=100)
+        if response == "guard_changed":
+            assert result["error"] == "guard_changed" and not desktop.events
+            return
+        deltas = [event[1:] for event in desktop.events if event[0] == "delta"]
+        assert [e[0] for e in desktop.events].count("up") == 1
+        if response == "locked":
+            assert result["status"] == "ok", result
+            assert sum(x for x, _ in deltas) == 24 and desktop.cursor == (-36, 8)
+            assert result["data"]["drag"]["sent_delta"] == [24, 0]
+            assert result["data"]["drag"]["released"]
+        else:
+            assert result["status"] == "error" and len(deltas) == 1, result
+            assert result["data"]["action_receipt"]["cleanup"]["remaining_count"] == 0
+
+    run(desktop, scenario)
+
+
 @pytest.mark.parametrize("transport,profile", [(0, "full"), (1, "poe2")], ids=["http", "sse"])
 @pytest.mark.parametrize("edge", ["lead", "move", "tail"])
 def test_alt_drag_over_dual_server_and_stopped_from_other_transport(monkeypatch, transport, profile, edge):

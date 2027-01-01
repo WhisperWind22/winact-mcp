@@ -233,6 +233,7 @@ def test_hidden_foreground_can_refuse_shell_open_or_yield_to_the_exact_target(ar
     ("none", None), ("transition", None), ("bad_ref", "visual_confirmation_required"),
     ("geometry", "focus_preview_changed"),
     ("shell_changed", "visual_confirmation_required"), ("target_changed", "target_mismatch"), ("idle", "desktop_busy"),
+    ("same_pid_new_hwnd", "target_mismatch"), ("minimized", "window_minimized"),
     ("obscured", "occluded"),
     ("lost_again", "focus_lost_again"), ("timeout", "focus_selection_uncertain"), ("expired", "focus_ticket_unavailable"),
 ])
@@ -254,6 +255,10 @@ def test_shell_continuation_is_visual_bound_and_consumed_on_every_select(fault, 
             desktop.window = desktop.chrome
         elif fault == "target_changed":
             desktop.game["title"] = "Replaced"
+        elif fault == "same_pid_new_hwnd":
+            desktop.game["hwnd"] = 12
+        elif fault == "minimized":
+            desktop.game["minimized"] = True
         elif fault == "idle":
             desktop.idle = False
         elif fault == "expired":
@@ -269,6 +274,9 @@ def test_shell_continuation_is_visual_bound_and_consumed_on_every_select(fault, 
             assert (await observe())["process_id"] == 51
         else:
             assert result["error"] == error, result
+            assert result["data"]["focus_step"] == "select"
+            if fault == "minimized":
+                assert "Restore" in result["data"]["next_step"]
         retry = await desktop.request(call, "select", **args)
         assert retry["error"] == "focus_ticket_unavailable" and desktop.native == [10]
         assert len(desktop.invoked) == (1 if fault in {"none", "transition", "lost_again", "timeout"} else 0)

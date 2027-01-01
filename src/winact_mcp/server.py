@@ -636,6 +636,13 @@ def register_tool_specs(
     if isinstance(app, CompactMCP):
         app.register_help()
         registered.append("tool_help")
+    if isinstance(app, LeaseMCP):
+        # FastMCP interpolates validation errors into ToolError before dispatch
+        # can sanitize the response. Only change this app's generated models.
+        for tool in app._tool_manager.list_tools():
+            model = tool.fn_metadata.arg_model
+            model.model_config["hide_input_in_errors"] = True
+            model.model_rebuild(force=True)
     return tuple(registered)
 
 

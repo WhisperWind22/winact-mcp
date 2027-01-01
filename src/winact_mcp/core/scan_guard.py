@@ -493,7 +493,83 @@ class ScanGuard:
             self._parking = (*parking, *explicit)
         self.inventory_reference: Any = None
         self.inventory_candidates: dict[tuple[Rectangle, Rectangle], set[str]] | None = None
+        self._native_source: Rectangle | None = None
+        self._native_empty: tuple[tuple[int, int, Rectangle], ...] = ()
+        self._native_guards: tuple[Rectangle, ...] = ()
         self._reset()
+
+    def bind_inventory_source(self, point: Point, *, footprint: Rectangle | None = None,
+                              exclude: tuple[Rectangle, ...] = ()) -> bool:
+        """Lend positively identified inventory chrome and empty cells to a strict source read."""
+        from winact_mcp.extensions.equipment_templates import empty_backpack_cell
+        from winact_mcp.extensions.gem_socket import inventory_title_guard
+        from winact_mcp.extensions.inventory_panel import backpack_cells, empty_backpack_cells
+
+        if self.guard_mode != "strict" or self._locked_hover or not self.require_tooltip_match:
+            return False
+        frame = self.op.frame
+        title = inventory_title_guard(frame)
+        if title is None:
+            return False
+        cells = backpack_cells(frame)
+        x, y = point
+        source = next((box for _, _, box in cells
+                       if box.left <= x < box.left + box.width and box.top <= y < box.top + box.height), None)
+        if (source is None or footprint is not None and footprint != source
+                or empty_backpack_cell(source.crop(frame.pixels))):
+            return False
+        candidates = empty_backpack_cells(frame, cells, source, exclude)
+        # Spread witnesses over the native panel. A tall card can cover its
+        # title and an entire side; it must not consume the only two witnesses.
+        bands: dict[int, list[Rectangle]] = {}
+        for row, _, box in candidates:
+            if not any(box.overlaps(control) for control in self.controls):
+                bands.setdefault(row, []).append(box)
+        self._native_source, self._native_empty = source, candidates
+        rows = tuple(bands.values())
+        levels = dict.fromkeys((0, len(rows)//2, len(rows)-1)) if rows else ()
+        self._native_guards = tuple(dict.fromkeys((
+            title, *(box for level in levels for box in (rows[level][0], rows[level][-1])),
+        )))
+        self.controls = tuple(dict.fromkeys((*self.controls, *self._native_guards)))
+        self._parking = tuple(dict.fromkeys((*self._parking, *self._native_guards)))
+        self._reset()
+        return True
+
+    def suggest_source_relocation(self, current: Any, covers: tuple[Rectangle, ...] = ()) -> None:
+        from winact_mcp.extensions.equipment_templates import empty_backpack_cell
+
+        if self._native_source is None:
+            return
+        source_y = self._native_source.top
+        for row, col, cell in self._native_empty:
+            if (cell.top > source_y and not any(cell.overlaps(box) for box in covers)
+                    and same_pixels(cell.crop(current), cell.crop(self.op.frame.pixels))
+                    and empty_backpack_cell(cell.crop(current))):
+                from winact_mcp.backends.capture import CaptureRegion
+
+                frame = self.op.frame
+                scope = CaptureRegion(*frame.screen((cell.left, cell.top)), cell.width, cell.height)
+                if self.op.target.regions_unoccluded(frame, (scope,)):
+                    continue
+                self.op.data["suggested_relocation"] = {
+                    "row": row, "column": col, "region": cell.model_dump(),
+                    "next_step": "With an empty cursor, re-observe this lower backpack cell before moving the source there.",
+                }
+                return
+
+    def _check_native_source(self, current: Any) -> None:
+        from winact_mcp.extensions.slot_vision import slot_match
+
+        source = self._native_source
+        if source is None:
+            return
+        covers = (self._card[0],) if self._card is not None else ()
+        if any(source.overlaps(box) for box in covers) or not slot_match(
+            source.crop(current), source.crop(self.op.frame.pixels),
+        ):
+            self.suggest_source_relocation(current, covers)
+            self._refuse(source, current, "source_unverified", tooltip_evidence="verified" if covers else None)
 
     def _reset(self) -> None:
         self.inventory_footprint: Rectangle | None = None
@@ -546,6 +622,10 @@ class ScanGuard:
         return self._card
 
     def _capture(self, cursor: Point) -> Any:
+        if self._native_source is not None:
+            from winact_mcp.extensions.transfer_background import check_visibility
+
+            check_visibility(self.op, self.op.frame, (self._native_source, *self._native_guards))
         pixels = _capture_at(self.op, cursor)
         # Bound reads need the whole footprint visible, not only the point
         # patch or the portions left after masking a tooltip or highlight.
@@ -594,6 +674,8 @@ class ScanGuard:
         if not _item_panel(bounds.crop(original), crop):
             return "lettering_unverified"
         self._card = bounds, crop
+        if self._native_source is not None:
+            self.op.data["source_tooltip_bounds"] = bounds.model_dump()
         return "verified"
 
     def begin(self, point: Point) -> Any:
@@ -613,6 +695,8 @@ class ScanGuard:
             return
         # A repeat must also recheck the highlight in before_copy.
         regions = self._visible if repeat else (*self.controls, self.op.frame.patch(*point))
+        if self._native_source is not None and not repeat:
+            regions = (*regions, self._native_source)
         warn = self._warn if self.guard_mode == "relaxed" else None
         self.op.execute(point, regions, before_copy=before_copy,
                         pixel_match=_delivery_match(self.op, regions, self.controls, self._tabs, warn=warn))
@@ -655,6 +739,7 @@ class ScanGuard:
             covers.append(self._highlight)
         if not covers:
             self.op.data["guard_evidence"] = "occlusion_unverified"
+            self._check_native_source(second)
             self._refuse(box, first, tooltip_evidence=evidence)
         parts = tuple((control, control) for control in self.controls)
         for cover in covers:
@@ -663,8 +748,11 @@ class ScanGuard:
         self._visible = tuple(control for control, part in parts if part == control)
         patch = frame.patch(*point)
         witnesses = [control for control, part in parts if not part.overlaps(patch)
-                     and _textured(part.crop(frame.pixels))]
+                     and (_textured(part.crop(frame.pixels))
+                          or part == control and control in self._native_guards)]
         if not self._visible or not any(not a.overlaps(b) for a, b in combinations(witnesses, 2)):
+            if self._card is not None:
+                self.suggest_source_relocation(second, tuple(covers))
             self._refuse(box, first, "insufficient_witnesses", tooltip_evidence=evidence)
         for pixels in (first, second):
             changed = self._changed_control(pixels)
@@ -738,6 +826,7 @@ class ScanGuard:
             bounds, image = self._card
             if not _same_guarded_card(image, bounds.crop(current)):
                 self._refuse(bounds, current, "tooltip_changed")
+        self._check_native_source(current)
         self._previous = current
         return current
 
@@ -765,13 +854,18 @@ class ScanGuard:
                     if box not in self._visible and not _matches(box.crop(current), box.crop(frame.pixels)):
                         self._refuse(box, current, exposed=box,
                                      tooltip_evidence="cleared" if self._card is not None else None)
-                if _matches(patch.crop(current), patch.crop(frame.pixels)):
+                restored_box = patch
+                if self._native_source is not None and not same_pixels(
+                    self._native_source.crop(current), self._native_source.crop(frame.pixels),
+                ):
+                    restored_box = self._native_source
+                elif _matches(patch.crop(current), patch.crop(frame.pixels)):
                     if self.grid is not None and not _matches(self.grid.crop(current), self.grid.crop(frame.pixels)):
                         self._refuse(self.grid, current, "grid_changed")
                     return
-                if _matches(patch.crop(self._previous), patch.crop(frame.pixels)):
-                    self._refuse(patch, current, "item_patch_changed", exposed=patch)
-                pending = patch, "item_patch_changed"
+                if _matches(restored_box.crop(self._previous), restored_box.crop(frame.pixels)):
+                    self._refuse(restored_box, current, "item_patch_changed", exposed=restored_box)
+                pending = restored_box, "item_patch_changed"
             if attempt == attempts:
                 region, reason = pending
                 affected = next((box for box in self.controls if box.overlaps(region)

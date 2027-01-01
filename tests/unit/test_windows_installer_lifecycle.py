@@ -47,6 +47,7 @@ foreach($ToolProfile in @('poe2','desktop','diagnostics','wow','observe')){
     if((Get-DesktopExtensionArguments @() $stamp) -cne " --tool-profile $ToolProfile"){throw 'wrong profile'}
 }
 $ToolProfile='full'
+if((Get-DesktopExtensionArguments @('gw2') $stamp) -cne ' --extension gw2'){throw 'GW2 extension not accepted'}
 # Even a malformed bundle catalog must not permit multiple command-line arguments.
 '{"desktop_extensions":["wow --uac-worker"]}' | Set-Content -LiteralPath $stamp -Encoding UTF8
 $failed=$false
@@ -91,6 +92,63 @@ Assert-WindowlessExecutable 'IMAGE'
     result = subprocess.run(
         [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
         capture_output=True, text=True, timeout=15, check=False,
+    )
+    if error:
+        assert result.returncode != 0 and error in result.stderr, result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("mode, error", [
+    ("fresh", ""),
+    ("failed", "Fresh watchdog check failed"),
+    ("stale_receipt", "Fresh watchdog did not verify this installation"),
+])
+def test_installer_waits_for_fresh_watchdog_result_and_receipt(tmp_path, mode, error):
+    powershell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if not powershell:
+        pytest.skip("PowerShell unavailable")
+    installer = Path(__file__).resolve().parents[2] / "scripts/install_windows_desktop.ps1"
+    harness = tmp_path / "receipt-test.ps1"
+    harness.write_text(r"""
+param($Installer, $Mode)
+$ErrorActionPreference = 'Stop'
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+$function = $ast.Find({
+    param($n)
+    $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Wait-FreshWatchdog'
+}, $false)
+Invoke-Expression $function.Extent.Text
+$old = (Get-Date).AddMinutes(-5)
+$receipt = Join-Path $PSScriptRoot 'receipt'
+$id = if ($Mode -eq 'stale_receipt') { 'previous' } else { 'candidate' }
+Set-Content -LiteralPath $receipt -Value $id
+$script:reads = 0
+$script:started = $false
+function Get-ScheduledTaskInfo($TaskName) {
+    $script:reads++
+    if ($script:reads -le 2) { return @{LastRunTime=$old; LastTaskResult=0} }
+    if (-not $script:started -or $script:reads -gt 3) { throw 'unexpected scheduler polling' }
+    $result = if ($Mode -eq 'failed') { 1 } else { 0 }
+    @{LastRunTime=(Get-Date); LastTaskResult=$result}
+}
+function Get-ScheduledTask($TaskName) { @{State='Ready'} }
+function Get-NetTCPConnection($LocalPort, $State, $ErrorAction) {
+    [pscustomobject]@{LocalPort=8766}
+    [pscustomobject]@{LocalPort=8767}
+}
+function Enable-ScheduledTask($TaskName) {}
+function Start-ScheduledTask($TaskName) { $script:started = $true }
+function Start-Sleep($Milliseconds) {}
+Wait-FreshWatchdog $receipt 'candidate'
+if ($script:reads -ne 3) { throw 'stale task result was accepted' }
+""", encoding="ascii")
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-File", str(harness),
+         "-Installer", str(installer), "-Mode", mode],
+        capture_output=True, text=True, timeout=10, check=False,
     )
     if error:
         assert result.returncode != 0 and error in result.stderr, result.stderr

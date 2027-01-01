@@ -10,7 +10,7 @@ from typing import Any, Literal
 from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import (
-    ActionDeliveryError, ActionPlan, ActionTargetMismatchError, CaptureObservation, bounded_action_receipt,
+    ActionDeliveryError, ActionPlan, ActionResult, ActionTargetMismatchError, CaptureObservation, bounded_action_receipt,
 )
 from winact_mcp.core.display_topology import CoordinateRequest, DisplayTopologyUnavailable
 from winact_mcp.core.frame_target import ForegroundChanged, FrameTarget, GuardChanged, TargetChanged, same_pixels
@@ -32,17 +32,45 @@ class CheckedAction:
         self.context = context
         self.target = target
         self.frame = frame
+        self._observed = frame
         self.token = token
         self.timeout = timeout
         self.data = data
         self.last: Any = None
+        self.guard_thumbnail: tuple[Any, dict[str, Any], dict[str, Any]] | None = None
         self.before_gesture: Callable[[], None] | None = None
+
+    def check_frame_state(self) -> None:
+        mode = self.data.get("guard_mode", "strict")
+
+        def warn(detail: dict[str, Any]) -> None:
+            self.data.setdefault("warnings", []).append(detail)
+
+        self.target.check_state(self.frame, pixel_guards=mode != "off",
+                                warn_automatic=warn if mode == "relaxed" else None)
+
+    def check_landmarks(self, cursor: Point, points: tuple[Point, ...]) -> None:
+        # A step's "when" may refresh its pixels. Explicit panel landmarks
+        # still belong to the original observation, even after pointer motion.
+        if self._observed.required_guard_count:
+            self.target.check_state(self._observed, pixel_guards=False, cursor=cursor, points=points)
+            inputs.lease(self.context).check_expiry()
+            check_cancelled()
 
     def record_target_change(self, exc: FrameRefusal, stage: TargetStage) -> None:
         if isinstance(exc, ForegroundChanged):
             self.data["frame_invalid_reason"] = "foreground_changed"
-        elif isinstance(exc, GuardChanged):
-            self.data.setdefault("guard_check", {"stage": stage, **exc.detail})
+        elif isinstance(exc, GuardChanged) and "guard_check" not in self.data:
+            detail = {"stage": stage, **exc.detail}
+            if detail["source"] == "delivery_guard":
+                detail["source"] = {
+                    "control_changed": "action_guard",
+                    "item_patch_changed": "action_point_patch",
+                    "effect_changed": "effect_baseline",
+                }.get(self.data.get("suspected_reason", ""), detail["source"])
+            if exc.thumbnail_metadata is not None and self.context.check_policy("screenshot", {}):
+                self.guard_thumbnail = (exc.thumbnail, detail, exc.thumbnail_metadata)
+            self.data["guard_check"] = detail
         elif isinstance(exc, TargetChanged):
             self.data.setdefault("target_transition", {"stage": stage, **exc.detail})
             if exc.detail["focus_lost"] or exc.detail["process_changed"]:
@@ -50,10 +78,29 @@ class CheckedAction:
                 if manager.target() is not None:
                     manager.invalidate_frames()
 
+    def guard_image(self) -> Any:
+        if self.guard_thumbnail is None:
+            return None
+        pixels, detail, metadata = self.guard_thumbnail
+        detail["diff_thumbnail"] = metadata
+        return pixels
+
     def delivery_stage(self) -> TargetStage:
-        if self.data.get("input_sent") is not True:
+        if self.data.get("input_sent") is False:
             return "preflight"
-        return "post_input" if self.data.get("last_confirmed_step") == "input_sent" else "during_input"
+        if self.data.get("last_confirmed_step") in {"input_sent", "verified", "state_confirmed", "copy_sent", "hovered"}:
+            return "post_input"
+        return "during_input"
+
+    def record_action_receipt(self, result: ActionResult, progress: dict[str, Any] | None = None) -> None:
+        receipt = bounded_action_receipt(result)
+        if "delivery" not in receipt and progress is not None:
+            receipt["delivery"] = progress
+        self.data["action_receipt"] = receipt
+        confirmed = receipt.get("delivery", {}).get("inserted")
+        self.data["confirmed_input_events"] = confirmed if confirmed is not None else (
+            0 if self.data.get("input_sent") is False else None
+        )
 
     def diagnose_target_refusal(self, code: str, stage: TargetStage, *points: Point) -> None:
         # The engine may reject before invoking our delivery or next observation.
@@ -155,6 +202,7 @@ class CheckedAction:
         self.data["effect_coordinates"] = {
             "frame": relative_to(frame), "window": relative_to(window), "screen": region.as_monitor(),
         }
+        self._warn_point_only_effect()
 
     def record_point_geometry(self, point: Point, *, endpoint: Point | None = None) -> None:
         frame = self.frame
@@ -167,6 +215,20 @@ class CheckedAction:
         self.data["action_point"] = describe(point)
         if endpoint is not None:
             self.data["action_endpoint"] = describe(endpoint)
+        self._warn_point_only_effect()
+
+    def _warn_point_only_effect(self) -> None:
+        area = self.data.get("effect_coordinates", {}).get("screen")
+        if area is None or (area["width"], area["height"]) != (1, 1):
+            return
+        location = [area["left"], area["top"]]
+        if any(self.data.get(key, {}).get("screen") == location for key in ("action_point", "action_endpoint")):
+            self.data["effect_scope_warning"] = {
+                "reason": "action_point_only",
+                "guidance": "An action-point pixel does not verify the destination state. "
+                            "Use an independent effect area (effect_space=window) or observe the destination "
+                            "before deciding whether any further input is safe.",
+            }
 
     def point_input(self, point: Point, guard: Rectangle | None, mode: GuardMode, *,
                     effect: Rectangle | None = None, rgb: tuple[int, int, int] | None = None,
@@ -317,6 +379,7 @@ class CheckedAction:
                           verification_enabled=observe is not None, verification=condition,
                           verification_timeout_ms=self.timeout, idempotent=False, max_retries=0)
         refusal: str | None = None
+        counts = {"requested": 0, "inserted": 0}
 
         lease = inputs.lease(context)
         reference_regions = references or {}
@@ -332,13 +395,16 @@ class CheckedAction:
                 before_press()
                 # Capture can take long enough to lose focus or the lease.
                 validate(start, ())
+            self.check_landmarks(start, points)
             if before_delivery is not None:
                 before_delivery()
             check_cancelled()
 
-        def timed_click(held: OwnerScopedHeldInputRegistry) -> dict[str, Any]:
-            counts = {"requested": 0, "inserted": 0}
+        def prepare_drag() -> None:
+            validate(start)
+            self.check_landmarks(start, points)
 
+        def timed_click(held: OwnerScopedHeldInputRegistry) -> dict[str, Any]:
             def send(event: Callable[[], None], undo_down: Callable[[], bool] | None = None) -> None:
                 if not counts["requested"]:
                     self.data["input_sent"] = None
@@ -414,7 +480,7 @@ class CheckedAction:
                         backend=backend, registry=held, backend_name=name, start_x=start[0], start_y=start[1],
                         end_x=end[0], end_y=end[1], button="left", duration=0.05, hold_before=0,
                         hold_after=0, move_steps=1, sleep_fn=lambda delay: inputs.sleep(context, delay),
-                        before_press=lambda: validate(start),
+                        before_press=prepare_drag,
                     )
                 else:
                     # Moving the pointer can itself open a menu or replace the target.
@@ -430,10 +496,12 @@ class CheckedAction:
                         held.key_down(key, name)
                     held.mouse_down(button, name)
                     try:
-                        if chord is not None:
-                            chord()
+                        event = chord or partial(backend.click, None, None, clicks=1, interval=0, button=button)
+                        if name == "sendinput":
+                            inputs.deliver_counted(event, requested=2 * (len(modifiers) + 1),
+                                                   aggregate=counts, stage="click")
                         else:
-                            backend.click(None, None, clicks=1, interval=0, button=button)
+                            event()
                     except ActionDeliveryError as exc:
                         # Downs, button pair, reversed ups: retain only unmatched
                         # downs in the inserted prefix for action-engine cleanup.
@@ -475,7 +543,7 @@ class CheckedAction:
             before_fn=lambda: CaptureObservation(value=baseline, evidence={}),
             after_fn=after, backend_resolver=lambda _: backend,
         )
-        self.data["action_receipt"] = bounded_action_receipt(result)
+        self.record_action_receipt(result, {**counts, "stage": "click"} if counts["requested"] else None)
         if "observation" in result.evidence:
             self.data["observation"] = result.evidence["observation"]
         if result.status != "COMPLETED":

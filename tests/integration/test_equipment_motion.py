@@ -134,6 +134,70 @@ def test_footprint_halo_conflict_refuses_before_hover_or_pickup(pose, dry_run):
     run(d, scenario, 'poe2')
 
 
+@pytest.mark.parametrize("original_size,slot_size", [((142, 77), (140, 71)), ((140, 71), (142, 77))])
+def test_wide_slot_offset_survives_clipping_in_both_directions(original_size, slot_size):
+    w, h = original_size
+    sw, sh = slot_size
+    rng = np.random.default_rng(234)
+    original = rng.integers(25, 230, size=(h, w, 3), dtype=np.uint8)
+    slot = frames.Rectangle(left=10, top=10, width=sw, height=sh)
+    model = equipment_motion._wide_slot_core(original, sw, sh)
+    assert model is not None
+    core, x, y = model
+    ch, cw = core.shape[:2]
+    pixels = np.zeros((100, 170, 3), dtype=np.uint8)
+    slot.crop(pixels)[:] = (10, 30, 10)
+    pixels[slot.top+y-1:slot.top+y-1+ch, slot.left+x-1:slot.left+x-1+cw] = core
+
+    pose = equipment_motion._measure_equipment_sprite(pixels, slot, original, slot)
+    assert pose is not None and pose.footprint == slot and pose.offset == (-1, -1)
+
+
+@pytest.mark.parametrize("endpoint", ["source", "destination"])
+def test_wide_belt_preview_follows_probes_in_both_directions(endpoint):
+    from dataclasses import replace
+
+    from winact_mcp.backends.capture import CaptureRegion
+    from winact_mcp.extensions.equipment_motion import MotionProof
+
+    # Native Belt/backpack dimensions and the recorded (-1, -1) shift.
+    # Only pixels are modeled here; public transfer tests cover input accounting.
+    belt = frames.Rectangle(left=2045, top=453, width=142, height=77)
+    backpack = frames.Rectangle(left=2397, top=992, width=140, height=71)
+    src, dst = (belt, backpack) if endpoint == "source" else (backpack, belt)
+    a = frames.Rectangle(left=1975, top=711, width=141, height=71)
+    b = frames.Rectangle(left=1835, top=922, width=140, height=70)
+    rng = np.random.default_rng(234)
+    original = rng.integers(25, 230, size=(src.height, src.width, 3), dtype=np.uint8)
+    clean = np.zeros((1130, 2554, 3), dtype=np.uint8)
+    src.crop(clean)[:] = original
+    pixels = clean.copy()
+    src.crop(pixels)[:] = 0
+    model = equipment_motion._wide_slot_core(original, dst.width, dst.height)
+    assert model is not None
+    core, x, y = model
+    ch, cw = core.shape[:2]
+    dst.crop(pixels)[:] = (0, 35, 0)
+    pixels[dst.top+y-1:dst.top+y-1+ch, dst.left+x-1:dst.left+x-1+cw] = core
+
+    region = CaptureRegion(0, 75, 2554, 1130)
+    window = frames.FrameWindow(10, 51, "PathOfExileSteam.exe", "Game", CaptureRegion(0, 0, 2560, 1440), 1)
+    frame = frames.Frame(window, region, clean, (0, 75), 0)
+    transfer = object.__new__(EquipmentTransfer)
+    transfer.op = SimpleNamespace(data={"probe_art_offsets": [(-1, -1), (0, -1)]})
+    transfer.layout = SimpleNamespace(destination_art=dst)
+    transfer.proof = MotionProof(transfer.layout, endpoint, (), frame, parked_source=src.crop(pixels))
+    transfer.before, transfer.source, transfer.dest, transfer.art = frame, src, dst, original
+    transfer.tolerant, transfer.rim, transfer.exact_reserve_halos = True, (), False
+    transfer.first, transfer.second, transfer.ring_witness = a, b, None
+    ready = replace(frame, pixels=pixels)
+    assert transfer.placement_art(ready) == (dst, (-1, -1))
+
+    transfer.op.data["probe_art_offsets"] = [(2, 2), (2, 2)]
+    assert transfer.placement_art(ready) is None
+    assert transfer.op.data["placement_reason"] == "art_offset_changed"
+
+
 def test_probe_forecast_keeps_opaque_art_and_refuses_existing_art():
     artwork = np.random.default_rng(817).integers(60, 224, (96, 32, 3), dtype=np.uint8)
     blank = np.zeros_like(artwork)
@@ -986,6 +1050,64 @@ def test_move_between_different_equipment_and_backpack_footprints(size):
     run(d, scenario, 'poe2')
 
 
+def test_native_wide_belt_round_trip_keeps_clicks_bound_to_motion(monkeypatch):
+    """Model both deliveries at native dimensions, not the desktop backend."""
+    class NativeBelt(Equipment):
+        def capture(self, **kwargs):
+            nominal = next((box for box in (self.a, self.b, self.dest) if self.cursor == center(box)), None)
+            if not self.held or nominal is None:
+                return super().capture(**kwargs)
+            w, h = nominal["width"], nominal["height"]
+            native = equipment_motion._wide_slot_core(self.art, w, h)
+            if native is None:
+                return super().capture(**kwargs)
+            core, x, y = native
+            ch, cw = core.shape[:2]
+            slot = view(self.pixels, nominal)
+            saved = slot.copy()
+            try:
+                slot[y-1:y-1+ch, x-1:x-1+cw] = core
+                return Desktop.capture(self, **kwargs)
+            finally:
+                slot[:] = saved
+
+        def motion(self):
+            return {**super().motion(), "visual_policy": "tolerant", "columns": list(range(390, 1231, 70)),
+                    "rows": [70, 141, 212, 282, 352, 422]}
+
+    d = NativeBelt((64, 32), "")
+    d.pixels = np.zeros((440, 1250, 3), dtype=np.uint8)
+    d.window["rect"] = rect(-40, 0, 1250, 440)
+    d.pixels[30:53, 90:170] = 22
+    d.pixels[30:53, 280:360] = 53
+    d.source, d.dest = rect(40, 80, 142, 77), rect(390, 70, 140, 71)
+    d.a, d.b = rect(600, 70, 140, 71), rect(880, 70, 140, 71)
+    d.reference = rect(1160, 282, 70, 70)
+    monkeypatch.setattr(equipment_motion, "empty_backpack_cell", lambda p: (
+        all(70 <= side <= 71 for side in p.shape[:2]) and not p[1:-1, 1:-1].any()
+    ))
+    d.art = np.random.default_rng(234).integers(50, 225, size=(77, 142, 3), dtype=np.uint8)
+    d.put(d.source)
+
+    async def scenario(observe, call):
+        await d.acquire(call)
+        for endpoint in ("source", "destination"):
+            result, _ = await call(
+                "move_verified", frame_id=(await observe())["frame_id"], mode="poe2",
+                equipment_endpoint=endpoint, equipment_motion=d.motion(),
+                expected_fingerprint=sha256(ITEM.encode()).hexdigest(), **d.args(),
+            )
+            assert result["status"] == "ok" and result["data"]["destination_confirmed"], result
+            assert result["data"]["placement_art_offset"] == [-1, -1]
+            assert d.clicks[-2:] == [("click", center(d.source)), ("click", center(d.dest))]
+            assert not d.lease.recovery_pending()
+            d.source, d.dest = d.dest, d.source
+            d.art = view(d.pixels, d.source).copy()
+        assert len(d.clicks) == 4
+
+    run(d, scenario, "poe2")
+
+
 @pytest.mark.parametrize(('fault', 'code', 'clicks'), [
     ('hidden', 'equipment_motion_unverified', 1), ('stationary', 'equipment_motion_unverified', 1),
     ('source_remains', 'equipment_motion_unverified', 1), ('wrong_sprite', 'equipment_motion_unverified', 1),
@@ -1273,7 +1395,10 @@ def test_weapon_placement_feedback_does_not_replace_set_or_motion_evidence(fault
             assert guard_check['source'] == category and guard_check['region']['left'] == left
             evidence, content = await call('cursor_state', frame_id=result['data']['continuation_id'],
                                            control_lease_token=d.token)
-            assert evidence['data']['guard_check'] == {k: v for k, v in guard_check.items() if k != 'stage'}
+            assert guard_check['diff_thumbnail']['kind'] == 'changed_pixel_mask'
+            assert evidence['data']['guard_check'] == {
+                k: v for k, v in guard_check.items() if k not in ('stage', 'diff_thumbnail')
+            }
             assert d.lease.recovery_pending()
             assert not any(block.type == 'image' for block in content)
         elif fault == "source_remains":
@@ -1287,7 +1412,8 @@ def test_weapon_placement_feedback_does_not_replace_set_or_motion_evidence(fault
 
 
 @pytest.mark.parametrize('offset', [
-    0, 4, 15, 'foreign', 'late_foreign', 'late_set', 'late_tooltip', 'rim_stuck', 'strict',
+    0, 4, 15, 'unrelated_drop_offset', 'changed_drop_offset', 'foreign', 'late_foreign', 'late_set',
+    'late_tooltip', 'rim_stuck', 'strict',
     'verify', 'wrong_repeat', 'wrong_art', 'foreign_clip',
     'first_hover_guard', 'first_hover_probe', 'first_hover_focus', 'partial', 'unknown_delivery',
     'off_socket', 'outside_art', 'tint_during_copy', 'replacement_during_copy',
@@ -1373,8 +1499,18 @@ def test_dagger_art_in_larger_weapon_slot_and_transient_probe_occlusion(offset, 
                         return Desktop.capture(self, **kwargs)
                     finally:
                         view(self.pixels, art)[:] = saved
+                if self.offset == 4 and self.cursor in (center(self.a), center(self.b)):
+                    probe = self.a if self.cursor == center(self.a) else self.b
+                    art = probe | {'left': probe['left'] + 4}
+                    patch = view(self.pixels, art)
+                    saved = patch.copy()
+                    self.put(art)
+                    try:
+                        return Desktop.capture(self, **kwargs)
+                    finally:
+                        patch[:] = saved
                 if self.cursor == center(self.dest):
-                    shift = self.offset if isinstance(self.offset, int) else 0
+                    shift = 4 if self.offset == 'unrelated_drop_offset' else self.offset if isinstance(self.offset, int) else 0
                     self.put(self.destination_art | {'left': self.destination_art['left'] + shift})
                     return Desktop.capture(self, **kwargs)
                 return super().capture(**kwargs)
@@ -1497,6 +1633,15 @@ def test_dagger_art_in_larger_weapon_slot_and_transient_probe_occlusion(offset, 
 
         monkeypatch.setattr(EquipmentTransfer, 'recheck_placement', change_before_press)
 
+    if offset == 'changed_drop_offset':
+        recheck = EquipmentTransfer.recheck_placement
+
+        def change_drop_offset(transfer, expected):
+            d.offset = 'unrelated_drop_offset'
+            return recheck(transfer, expected)
+
+        monkeypatch.setattr(EquipmentTransfer, 'recheck_placement', change_drop_offset)
+
     async def scenario(observe, call):
         await d.acquire(call)
         original = (await observe())["frame_id"]
@@ -1584,6 +1729,14 @@ def test_dagger_art_in_larger_weapon_slot_and_transient_probe_occlusion(offset, 
             d.offset = 0
             result, _ = await call("move_verified", frame_id=continuation, mode="recover", **d.args())
             assert result['status'] == 'ok'
+        if offset in ('unrelated_drop_offset', 'changed_drop_offset'):
+            assert result['error'] == 'equipment_placement_unverified', result
+            assert result['data']['placement_reason'] == 'art_offset_changed'
+            assert result['data']['probe_art_offsets'] == [[0, 0], [0, 0]]
+            assert (result['data']['transfer_stage'] == 'placement') == (offset == 'changed_drop_offset')
+            assert not result['data']['placement_input_sent'] and d.lease.recovery_pending()
+            assert d.clicks == [('click', center(d.source))]
+            return
         if offset in (15, 'late_foreign', 'late_set', 'placement_rim', 'probe_rim_set'):
             refused = ('guard_changed' if offset in ('late_set', 'probe_rim_set', 'placement_rim')
                        else 'equipment_placement_unverified')
@@ -1754,12 +1907,17 @@ def test_vacated_frame_expires_and_known_silhouette_can_be_observed_again(monkey
     ("reserve_partial", "equipment_return_delivery_possible"),
     ("reserve_unknown", "equipment_return_delivery_possible"),
     ("reserve_return_partial", "equipment_return_delivery_possible"),
+    ("reserve_adjacent", None),
+    ("reserve_adjacent_changed_neighbor", "equipment_motion_unverified"),
+    ("reserve_return_shift", "equipment_return_unverified"),
+    ("reserve_return_drift", "equipment_return_unverified"),
     ("reserve_no_pair", None),
 ])
 def test_equipment_return_after_refused_destination_preview(case, refusal, monkeypatch):
     from winact_mcp.extensions import inventory
 
     reserve = case.startswith("reserve_")
+    return_shift = case in ("reserve_return_shift", "reserve_return_drift")
     possible_placement = case.startswith("placement_") or case in ("reserve_partial", "reserve_unknown")
     anchors = (equipment_motion.Rectangle(**rect(190, 10, 5, 5)),)
     if reserve:
@@ -1795,7 +1953,11 @@ def test_equipment_return_after_refused_destination_preview(case, refusal, monke
                 if self.cursor == center(self.source):
                     slot = view(self.pixels, self.source)
                     saved = slot.copy()
-                    self.put(self.source)
+                    if return_shift:
+                        art = self.source_art | {"left": self.source_art["left"] + self.return_offset}
+                        self.put(art)
+                    else:
+                        self.put(self.source)
                     try:
                         return Desktop.capture(self, **kwargs)
                     finally:
@@ -1837,11 +1999,19 @@ def test_equipment_return_after_refused_destination_preview(case, refusal, monke
     d = BackpackToEquipment((32, 32), '')
     view(d.pixels, d.source)[:] = (5, 12, 31)
     d.source, d.dest = d.dest, d.source
-    d.put(d.source)
+    d.source_art = d.source
+    if return_shift:
+        d.source_art = rect(d.source["left"] + 4, d.source["top"] + 4, 24, 24)
+        d.art = np.random.default_rng(119).integers(40, 210, (24, 24, 3), dtype=np.uint8)
+        d.return_offset = 4 if case == "reserve_return_shift" else -2
+    d.put(d.source_art)
     d.destination_visits = d.foreign = d.owned = 0
     d.reserve_probes = []
-    if case == "reserve_no_pair":
-        keep = tuple(equipment_motion.Rectangle(**r) for r in (d.source, d.a, d.b, d.reference))
+    adjacent = case.startswith("reserve_adjacent")
+    adjacent_cells = (rect(518, 102, 32, 32), rect(646, 102, 32, 32))
+    if case == "reserve_no_pair" or adjacent:
+        spare = adjacent_cells if adjacent else ()
+        keep = tuple(equipment_motion.Rectangle(**r) for r in (d.source, d.a, d.b, d.reference, *spare))
         for x in range(390, 390+12*32, 32):
             for y in range(70, 70+5*32, 32):
                 cell = rect(x, y, 32, 32)
@@ -1850,6 +2020,30 @@ def test_equipment_return_after_refused_destination_preview(case, refusal, monke
     d.extra_backends['foreground_events'].input_witness = lambda: (d.foreign, d.owned, 0, 1)
     point = (d.source['left'] + 10, d.source['top'] + 12)
     pickup = (point[0]-40, point[1])
+    if case == "reserve_return_drift":
+        execute = equipment_motion.CheckedAction.execute
+        observed_offsets = []
+        measure = EquipmentTransfer.measure_sprite
+
+        def late_drift(action, point, regions, **kwargs):
+            before_press = kwargs.get("before_press")
+            if before_press is not None and point == (d.source["left"]+16, d.source["top"]+16) and d.held:
+                def changed_before_press():
+                    d.return_offset = 2
+                    before_press()
+
+                kwargs["before_press"] = changed_before_press
+            return execute(action, point, regions, **kwargs)
+
+        def observe_return(transfer, pixels, art, limit=None):
+            pose = measure(transfer, pixels, art, limit)
+            if limit == transfer.source and transfer.op.data.get("transfer_stage") == "return_source":
+                assert pose is not None and transfer.follows_probe_offsets(pose)
+                observed_offsets.append(pose.offset)
+            return pose
+
+        monkeypatch.setattr(equipment_motion.CheckedAction, "execute", late_drift)
+        monkeypatch.setattr(EquipmentTransfer, "measure_sprite", observe_return)
     label = rect(685, 30, 75, 20)
     reading = ["TestHero"]
     d.extra_backends['region_ocr'] = lambda *_a, **_k: {
@@ -1860,8 +2054,10 @@ def test_equipment_return_after_refused_destination_preview(case, refusal, monke
         await d.acquire(call)
         args = d.args()
         fid = (await observe(guard_regions=[d.guard]))["frame_id"]
-        layout = {**d.motion(), "source_point": point, "visual_policy": "tolerant",
+        layout = {**d.motion(), "source_art": d.source_art, "source_point": point, "visual_policy": "tolerant",
                   "recovery_identity": {"character": "TestHero", "region": label}}
+        if return_shift:
+            layout["destination_art"] = rect(d.dest["left"] + 2, d.dest["top"] + 3, 32, 32)
         transfer = dict(mode="poe2", equipment_endpoint="destination",
                         expected_fingerprint=sha256(ITEM.encode()).hexdigest(), **args)
         if reserve:
@@ -1874,6 +2070,8 @@ def test_equipment_return_after_refused_destination_preview(case, refusal, monke
             else:
                 assert plan["available"] and len(plan["probe_regions"]) == 2, preview
                 d.reserve_probes = plan["probe_regions"]
+                if adjacent:
+                    assert tuple(d.reserve_probes) == adjacent_cells
             fid = (await observe(guard_regions=[d.guard]))["frame_id"]
         first, _ = await call("move_verified", frame_id=fid, equipment_motion=layout, **transfer)
         assert first["error"] == ({
@@ -1896,6 +2094,9 @@ def test_equipment_return_after_refused_destination_preview(case, refusal, monke
             view(d.pixels, d.reserve_probes[0])[:] = (180, 40, 20)
         if case == "reserve_shared_guard":
             view(d.pixels, d.guard)[:] = 80
+        if case == "reserve_adjacent_changed_neighbor":
+            # Outside the reserved cell, inside its halo and the primary pose.
+            d.pixels[101, 521] = 85
         if case == "reserve_external":
             d.foreign += 1
         if case == "wrong_character":
@@ -1930,11 +2131,18 @@ def test_equipment_return_after_refused_destination_preview(case, refusal, monke
         elif refusal:
             assert response["error"] == refusal and not response["data"]["input_sent"], response
             assert d.clicks == before and d.lease.recovery_pending()
+            if case == "reserve_adjacent_changed_neighbor":
+                assert response["data"]["motion_check"]["predicate"] == "opposite_probe_background"
+            if return_shift:
+                assert response["data"]["placement_reason"] == "art_offset_changed"
+                assert response["data"]["probe_art_offsets"] == [[0, 0], [0, 0]]
+            if case == "reserve_return_drift":
+                assert observed_offsets == [(-2, 0), (2, 0)]
         else:
             assert response["status"] == "ok" and response["data"]["returned_to_source"], response
             assert response["data"]["cursor_state"] == "empty" and not d.lease.recovery_pending()
             assert d.clicks == before + [('click', center(d.source))]
-            if case == "reserve_reference":
+            if case in ("reserve_reference", "reserve_adjacent"):
                 assert response["data"]["return_path"] == "independent"
         assert d.destination_visits == visits  # No red hover required for an explicit return.
 

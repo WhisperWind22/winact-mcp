@@ -1,0 +1,164 @@
+from contextlib import nullcontext
+from io import BytesIO
+import struct
+from types import SimpleNamespace
+from xml.etree import ElementTree as XML
+from zipfile import ZipFile
+
+import numpy as np
+import pytest
+from pydantic import ValidationError
+
+from winact_mcp.extensions import gw2_routes as routes
+from winact_mcp.tools import gw2_routes as tools
+from winact_mcp.tools.context import ToolContext
+
+
+def observation(x, y=1., z=1., *, tick=1, map_id=15, mount=0, map_open=False):
+    return routes.Sample((x, y, z), map_id, 7, tick, 10 + tick * .2, mount, False, map_open)
+
+
+def test_recorded_gaps_stay_separate_in_blish_pack():
+    route = routes.Route("sample", "The <Great> Beast", "boss", "Start", 7, 10.)
+    route.accept(observation(1))
+    route.marks.add("jump")
+    route.accept(observation(4, tick=2, mount=5))
+    assert route.sections[0].points[-1].marks == ("jump", "mount_changed")
+    route.accept(observation(0, tick=3, map_open=True))
+    route.accept(observation(33, tick=4, mount=5))
+    route.accept(observation(35, tick=5, mount=5))
+    route.accept(observation(2, tick=6, map_id=16))
+    route.accept(observation(5, tick=7, map_id=16))
+    assert [section.starts_after for section in route.sections] == ["start", "map_open", "map_transition"]
+    pack, count = routes.blish_pack(route)
+    with ZipFile(BytesIO(pack)) as archive:
+        xml = XML.fromstring(archive.read("WinAct.xml"))
+        assert xml.find("MarkerCategory").attrib["DisplayName"] == "The <Great> Beast"
+        payloads = [archive.read(trail.attrib["trailData"]) for trail in xml.findall("POIs/Trail")]
+        for trail in xml.findall("POIs/Trail"):
+            assert archive.read(trail.attrib["texture"]).startswith(b"\x89PNG\r\n\x1a\n")
+    assert count == 3
+    assert [struct.unpack("<ii6f", row) for row in payloads] == [
+        (0, 15, 1., 1., 1., 4., 1., 1.),
+        (0, 15, 33., 1., 1., 35., 1., 1.),
+        (0, 16, 2., 1., 1., 5., 1., 1.),
+    ]
+
+
+def test_guidance_separates_stationary_off_trail_and_wrong_height():
+    route = routes.Route("sample", "The Vendor", "vendor", "Start", 7, 10., destination_attested=True)
+    route.accept(observation(1))
+    route.accept(observation(10, tick=2))
+    route.accept(observation(10, z=9., tick=3))
+    result = routes.guidance(route, 0, observation(5, tick=10), observation(5, tick=11), 3., 4., 1.5)
+    assert result["motion"] == "stationary"
+    assert result["progress_m"] == pytest.approx(4.)
+    assert result["distance_to_next_m"] == pytest.approx(5.)
+    assert result["next_point_kind"] == "turn"
+    result = routes.guidance(route, 0, None, observation(10, y=9., z=9., tick=12), 3., 4., 1.5)
+    assert result["motion"] == "unknown"
+    assert result["guidance_status"] == "off_trail"
+    assert result["known_trail_position"] == (10, 1., 9.)
+    assert result["position_evidence"]["status"] == "outside_tolerance"
+    assert result["position_evidence"]["horizontal_m"] == 0.
+    assert result["position_evidence"]["height_delta_m"] == 8.
+
+
+def test_record_stop_refreshes_endpoint_and_export_can_be_imported(monkeypatch):
+    rows = iter([observation(2, tick=1), observation(7, tick=2, mount=5)])
+    monkeypatch.setattr(routes, "sample", lambda *_: next(rows))
+    monkeypatch.setattr(routes.time, "monotonic", lambda: 10.5)
+    handlers = tools.handlers(ToolContext())
+    start = handlers["gw2_route_record"](tools._Start(action="start", pid=7, target_name="Shadow Behemoth",
+                                                      target_type="boss", waypoint="Swamplost", sample_interval_ms=500))
+    route_id = start.data["route_id"]
+    stopped = handlers["gw2_route_record"](tools._Stop(action="stop", route_id=route_id, reached_destination=True))
+    assert stopped.data["destination_attested"] is True
+    export = handlers["gw2_route_export"](route_id, format="route_json")
+    portable = export.model_dump(mode="json")["data"]["route"]
+    assert portable["sections"][0]["points"][-1]["position"] == [7, 1., 1.]
+    restored = tools.handlers(ToolContext())
+    imported = restored["gw2_route_record"](tools._Import(action="import", route=portable))
+    assert imported.data["source"] == "client_import_unverified"
+    find = restored["gw2_route_plan"]
+    result = find("behemoth", "boss", available_mount_indices=[5], unlocked_waypoints=["Swamplost"])
+    assert result.data["recommended_waypoint"] is None
+    result = find("behemoth", "boss", unlocked_waypoints=["Swamplost"], include_unverified_imports=True)
+    assert result.data["candidates"][0]["sections"][0]["missing_mount_indices"] == [5]
+    assert result.data["recommended_waypoint"] is None
+    result = find("behemoth", "boss", available_mount_indices=[5], include_unverified_imports=True)
+    assert result.data["candidates"][0]["waypoint_availability"] == "unconfirmed"
+    result = find("behemoth", "boss", available_mount_indices=[5], unlocked_waypoints=["Swamplost"],
+                  include_unverified_imports=True)
+    assert result.data["recommended_waypoint"] == "Swamplost"
+    assert result.data["recommended_route_id"] == imported.data["route_id"]
+    portable["sections"][0]["points"][-1]["position"] = [float("nan"), 1., 2.]
+    with pytest.raises(ValidationError):
+        tools._Import(action="import", route=portable)
+
+
+def test_stale_telemetry_cannot_confirm_arrival(monkeypatch):
+    store = routes.RouteStore()
+    route = routes.Route("sample", "Nightmare", "boss", None, 7, 10., destination_attested=True)
+    route.accept(observation(1))
+    route.accept(observation(6, tick=2))
+    imported = store.restore(routes.PortableRoute.model_validate(route.portable()))
+    handlers = tools.handlers(ToolContext(backends={"gw2_routes": store}))
+    monkeypatch.setattr(routes, "read_state", lambda *_: {"status": "stale"})
+    result = handlers["gw2_route_guidance"](imported["route_id"], 0, 7)
+    assert result.error == "stale"
+    assert "arrival_status" not in result.data
+
+
+def test_boss_arrival_requires_screen_evidence_even_at_the_endpoint(monkeypatch):
+    store = routes.RouteStore()
+    route = routes.Route("sample", "Shadow Behemoth", "boss", None, 7, 10., destination_attested=True)
+    route.accept(observation(1))
+    route.accept(observation(6, tick=2))
+    imported = store.restore(routes.PortableRoute.model_validate(route.portable()))
+    handlers = tools.handlers(ToolContext(backends={"gw2_routes": store}))
+    rows = iter([observation(6, tick=5), observation(6, tick=6)])
+    monkeypatch.setattr(routes, "sample", lambda *_: next(rows))
+    monkeypatch.setattr(tools.time, "sleep", lambda _: None)
+    result = handlers["gw2_route_guidance"](imported["route_id"], 0, 7)
+    assert result.data["position_evidence"]["status"] == "within_tolerance"
+    assert result.data["arrival_status"] == "location_only"
+    assert result.data["screen_evidence"]["status"] == "not_checked"
+
+
+@pytest.mark.parametrize(("prompt", "ending_x", "expected"), [
+    ("Shop [F]", 6, "confirmed"),
+    ("Talk [F]", 6, "location_only"),
+    ("Shop [F]", 25, "location_only"),
+])
+def test_vendor_needs_both_ocr_fields_and_reconfirmed_position(monkeypatch, prompt, ending_x, expected):
+    store = routes.RouteStore()
+    route = routes.Route("sample", "Merchant Alann", "vendor", None, 7, 10., destination_attested=True)
+    route.accept(observation(1))
+    route.accept(observation(6, tick=2))
+    imported = store.restore(routes.PortableRoute.model_validate(route.portable()))
+    pixels = np.zeros((20, 40, 3), dtype=np.uint8)
+    pixels[:, 20:, 0] = 1
+    frame = SimpleNamespace(pixels=pixels, window=SimpleNamespace(pid=7), captured_at=11.,
+                            check_age=lambda: None, screen=lambda point: point)
+    target = SimpleNamespace(observe=lambda *_args, **_kwargs: frame, check=lambda *_: None)
+    lease = SimpleNamespace(operation=nullcontext, check_expiry=lambda: None, validate=lambda **_: {"ok": True})
+    ctx = ToolContext(backends={"gw2_routes": store, "region_ocr": lambda crop, **_: {
+        "available": True, "backend": "test_ocr", "confidence": .9,
+        "text": prompt if crop[0, 0, 0] else "Merchant Alann",
+    }})
+    screen = tools._VendorScreen(kind="vendor", hwnd=42, control_lease_token="test",
+                                 npc_name_region=tools.Rectangle(left=10, top=10, width=20, height=20),
+                                 interaction_region=tools.Rectangle(left=30, top=10, width=20, height=20),
+                                 prompt_text="Shop [F]")
+    rows = iter(observation(x, tick=tick) for tick, x in enumerate((6, 6, 6, ending_x), 3))
+    monkeypatch.setattr(routes, "sample", lambda *_: next(rows))
+    monkeypatch.setattr(tools.time, "sleep", lambda _: None)
+    monkeypatch.setattr(tools.inputs, "lease", lambda _: lease)
+    monkeypatch.setattr(tools, "_target", lambda _: target)
+    result = tools.handlers(ctx)["gw2_route_guidance"](imported["route_id"], 0, 7, screen_evidence=screen)
+    assert result.data["arrival_status"] == expected
+    if ending_x == 25:
+        assert result.data["screen_evidence"]["reason"] == "location_not_reconfirmed"
+    else:
+        assert [row["matched"] for row in result.data["screen_evidence"]["fields"]] == [True, prompt == "Shop [F]"]

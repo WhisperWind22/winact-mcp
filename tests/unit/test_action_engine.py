@@ -11,14 +11,10 @@ from winact_mcp.core.action_engine import (
     ActionResult,
     TargetGuard,
     VerifiedActionEngine,
-    apply_held,
     compact_batch_entry,
     evaluate_mismatch,
     expected_mismatches,
     is_target_mismatch,
-    play_script_needs_stop_all_cleanup,
-    play_script_release_ops,
-    validate_play_step,
 )
 from winact_mcp.state.input_state import HeldInputRegistry
 
@@ -108,46 +104,6 @@ def test_compact_batch_entry_drops_nested_payload() -> None:
     assert entry["changed"] is False
     assert entry["require_change"] is True
     assert "large_payload" not in entry
-
-
-def test_play_step_validation_and_nested_error_paths() -> None:
-    assert validate_play_step({"op": "click", "x": 1}) == (
-        "click",
-        "click_requires_x_y",
-    )
-    assert validate_play_step(
-        {
-            "op": "repeat_until",
-            "condition": {"kind": "changed", "region": [0, 0, 2, 2]},
-            "steps": [{"op": "down", "key": "ctrl", "button": "left"}],
-        }
-    ) == (
-        "repeat_until",
-        "repeat_until.steps[0]:down_requires_one_of_key_or_button",
-    )
-    assert validate_play_step(
-        {"op": "assert_template", "template_id": "button", "kind": "template_present"}
-    ) == ("assert_template", None)
-    assert validate_play_step({"op": "assert_ocr"}) == (
-        "assert_ocr",
-        "condition_ocr_requires_text_match",
-    )
-
-
-def test_held_bookkeeping_and_release_plan_are_deterministic() -> None:
-    keys, buttons = apply_held("down", {"key": "shift"}, set(), {"right"})
-    keys, buttons = apply_held("down", {"button": "left"}, keys, buttons)
-    keys, buttons = apply_held("up", {"key": "shift"}, keys, buttons)
-    assert keys == set()
-    assert buttons == {"left", "right"}
-    assert play_script_release_ops({"z", "a"}, buttons) == [
-        ("key_up", "a"),
-        ("key_up", "z"),
-        ("mouse_up", "left"),
-        ("mouse_up", "right"),
-    ]
-    assert play_script_needs_stop_all_cleanup("TIMEOUT", True) is True
-    assert play_script_needs_stop_all_cleanup("ok", True) is False
 
 
 def test_count_aware_delivery_fixture_exposes_only_sanitized_receipt_fields() -> None:

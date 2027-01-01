@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import time
-from typing import Annotated, Any, Literal, NoReturn, Protocol
+from typing import Annotated, Any, Literal, NamedTuple, NoReturn, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
@@ -86,6 +86,7 @@ class EquipmentMotion(BaseModel):
 class ReturnReserve:
     probes: tuple[Rectangle, Rectangle]
     anchors: tuple[Rectangle, ...]
+    adjacent_to_primary: bool = False
 
 
 @dataclass(slots=True)
@@ -141,8 +142,17 @@ def _wide_slot_core(original: Any, w: int, h: int) -> tuple[Any, int, int] | Non
     return original[y:y+ch, x:x+cw], (w-cw)//2, (h-ch)//2
 
 
-def _locate_wide_slot(pixels: Any, nominal: Rectangle, original: Any,
-                      limit: Rectangle | None) -> Rectangle | None:
+class _SpritePose(NamedTuple):
+    footprint: Rectangle
+    offset: Point
+
+
+def _offsets_agree(a: Point, b: Point) -> bool:
+    return max(abs(a[0]-b[0]), abs(a[1]-b[1])) <= 2
+
+
+def _measure_wide_slot(pixels: Any, nominal: Rectangle, original: Any,
+                       limit: Rectangle | None) -> _SpritePose | None:
     from winact_mcp.extensions.slot_vision import _score
 
     model = _wide_slot_core(original, nominal.width, nominal.height)
@@ -164,19 +174,25 @@ def _locate_wide_slot(pixels: Any, nominal: Rectangle, original: Any,
     if min(_score(actual[:, :mid], interior[:, :mid]), _score(actual[:, mid:], interior[:, mid:])) < .90:
         return None
     if limit == nominal and _contains(nominal, measured):
-        # A full footprint cannot translate inside its own full-size limit.
-        return nominal
+        # The clipped footprint stays inside the slot; its art can still shift.
+        return _SpritePose(nominal, (dx, dy))
     shifted = nominal.model_copy(update={"left": nominal.left+dx, "top": nominal.top+dy})
     if limit is not None and not _contains(limit, shifted):
         return None
-    return shifted
+    return _SpritePose(shifted, (dx, dy))
 
 
-def _locate_equipment_sprite(pixels: Any, nominal: Rectangle, original: Any,
-                             limit: Rectangle | None = None) -> Rectangle | None:
+def _locate_wide_slot(pixels: Any, nominal: Rectangle, original: Any,
+                      limit: Rectangle | None) -> Rectangle | None:
+    pose = _measure_wide_slot(pixels, nominal, original, limit)
+    return pose.footprint if pose is not None else None
+
+
+def _measure_equipment_sprite(pixels: Any, nominal: Rectangle, original: Any,
+                              limit: Rectangle | None = None) -> _SpritePose | None:
     measured = locate_sprite(pixels, nominal, original, limit)
     if measured is not None:
-        return measured
+        return _SpritePose(measured, (measured.left-nominal.left, measured.top-nominal.top))
     # Adjacent grid cells can round their footprints differently. The game
     # can render the same native artwork with a narrower backing, rather
     # than shrink it to fit. Try a centred crop of at most two border pixels
@@ -185,11 +201,11 @@ def _locate_equipment_sprite(pixels: Any, nominal: Rectangle, original: Any,
     if native is not None:
         measured = locate_sprite(pixels, nominal, native, limit)
         if measured is not None and sprite_matches(measured.crop(pixels), original):
-            return measured
+            return _SpritePose(measured, (measured.left-nominal.left, measured.top-nominal.top))
     # A slot-sized canvas cannot move inside itself, even when the artwork
     # has the same size or grows slightly from backpack to equipment. Require
     # the full in-slot match and independently localize an interior inset.
-    if (wide := _locate_wide_slot(pixels, nominal, original, limit)) is not None:
+    if (wide := _measure_wide_slot(pixels, nominal, original, limit)) is not None:
         return wide
     h, w = original.shape[:2]
     if (limit != nominal or max(abs(h-nominal.height), abs(w-nominal.width)) > 2
@@ -201,8 +217,14 @@ def _locate_equipment_sprite(pixels: Any, nominal: Rectangle, original: Any,
                      width=nominal.width - 4, height=nominal.height - 4)
     measured = locate_sprite(pixels, core, native[2:-2, 2:-2], limit)
     if measured is not None and max(abs(measured.left-core.left), abs(measured.top-core.top)) <= 2:
-        return nominal
+        return _SpritePose(nominal, (measured.left-core.left, measured.top-core.top))
     return None
+
+
+def _locate_equipment_sprite(pixels: Any, nominal: Rectangle, original: Any,
+                             limit: Rectangle | None = None) -> Rectangle | None:
+    pose = _measure_equipment_sprite(pixels, nominal, original, limit)
+    return pose.footprint if pose is not None else None
 
 
 def _forecast_probe(backing: Any, original: Any, *, bounded: bool = False) -> bool:
@@ -385,6 +407,7 @@ class EquipmentTransfer:
         self.fingerprint = fingerprint
         self.reserved_return = reserved_return
         reserve = proof.reserve if reserved_return else None
+        self.exact_reserve_halos = reserve is not None and reserve.adjacent_to_primary
         self.first, self.second = reserve.probes if reserve else self.layout.probes
         self.probe_art = reserve.probes if reserve else self.layout.probe_art or self.layout.probes
         self.shared = (*proof.controls, *reserve.anchors) if reserve else proof.controls
@@ -450,13 +473,17 @@ class EquipmentTransfer:
         if reason not in warnings:
             warnings.append(reason)
 
-    def find_sprite(self, pixels: Any, art: Rectangle, limit: Rectangle | None = None) -> Rectangle | None:
+    def measure_sprite(self, pixels: Any, art: Rectangle, limit: Rectangle | None = None) -> _SpritePose | None:
         if not self.tolerant:
-            return art if sprite_matches(art.crop(pixels), self.art) else None
-        measured = _locate_equipment_sprite(pixels, art, self.art, limit)
-        if measured is not None and measured != art:
+            return _SpritePose(art, (0, 0)) if sprite_matches(art.crop(pixels), self.art) else None
+        pose = _measure_equipment_sprite(pixels, art, self.art, limit)
+        if pose is not None and pose.offset != (0, 0):
             self.warn("sprite_offset")
-        return measured
+        return pose
+
+    def find_sprite(self, pixels: Any, art: Rectangle, limit: Rectangle | None = None) -> Rectangle | None:
+        pose = self.measure_sprite(pixels, art, limit)
+        return pose.footprint if pose is not None else None
 
     def framed_selector_tooltip(self, box: Rectangle | None, pixels: Any) -> bool:
         return (self.tolerant and box is not None and box == self.equipment
@@ -522,7 +549,7 @@ class EquipmentTransfer:
                     continue
                 source = ("equipment_weapon_set" if box in self.markers else
                           "equipment_empty_reference" if box in self.refs else "equipment_landmark")
-                error = GuardChanged(index, box, source, old, new)
+                error = GuardChanged(self.before, index, box, source, old, new)
                 error.detail["guidance"] = (
                     "Recheck this region on the same window. Do not repeat a pickup or replace its evidence."
                 )
@@ -538,7 +565,7 @@ class EquipmentTransfer:
         for index, box in enumerate(self.rim):
             old, new = box.crop(self.before.pixels), box.crop(pixels)
             if not same_pixels(old, new) and not (feedback and green_feedback(new, old, rim=True)):
-                raise GuardChanged(index, box, "equipment_rim", old, new)
+                raise GuardChanged(self.before, index, box, "equipment_rim", old, new)
         raise FrameRefusal("equipment_rim_not_restored")
 
     def capture(self, cursor: tuple[int, int], *, restore_from: Frame | None = None,
@@ -918,31 +945,49 @@ class EquipmentTransfer:
         xs, ys = self.layout.columns, self.layout.rows
         columns = xs.index(self.first.left+self.first.width)-xs.index(self.first.left)
         rows = ys.index(self.first.top+self.first.height)-ys.index(self.first.top)
-        blocked = (*self.scope[:4], *self.landmarks, *self.rim, *anchors)
-        candidates: list[Rectangle] = []
+        blocked = (self.source, self.dest, *self.landmarks, *self.rim, *anchors)
+        primary = (self.first, self.second)
+        candidates: list[tuple[Rectangle, Rectangle]] = []
+        adjacent: list[tuple[Rectangle, Rectangle]] = []
+
+        def consider(box: Rectangle, halo: Rectangle, *, adjacent_to_primary: bool = False) -> bool:
+            if (not art_fits((box.height, box.width), self.art.shape[:2])
+                    or not _static(self.before, fresh.pixels, (halo,))):
+                return False
+            try:
+                _prove_empty(fresh, self.layout, (), (box,))
+            except FrameRefusal:
+                return False
+            if not _forecast_probe(box.crop(fresh.pixels), self.art, bounded=True):
+                return False
+            for partner, partner_halo in candidates:
+                if not partner_halo.overlaps(halo):
+                    self.proof.reserve = ReturnReserve((partner, box), anchors, adjacent_to_primary)
+                    self.op.data["return_reserve"] = {
+                        "available": True, "probe_regions": [p.model_dump() for p in (partner, box)],
+                        "fresh_motion_required": True,
+                    }
+                    return True
+            candidates.append((box, halo))
+            return False
+
         for j, y in enumerate(ys[:-rows]):
             for i, x in enumerate(xs[:-columns]):
                 box = Rectangle(left=x, top=y, width=xs[i+columns]-x, height=ys[j+rows]-y)
                 halo = self.halo(box)
                 if (any(halo.overlaps(region) for region in blocked)
-                        or not art_fits((box.height, box.width), self.art.shape[:2])
-                        or not _static(self.before, fresh.pixels, (halo,))):
+                        or any(box.overlaps(probe) for probe in primary)):
                     continue
-                try:
-                    _prove_empty(fresh, self.layout, (), (box,))
-                except FrameRefusal:
-                    continue
-                if not _forecast_probe(box.crop(fresh.pixels), self.art, bounded=True):
-                    continue
-                partner = next((p for p in candidates if not self.halo(p).overlaps(halo)), None)
-                if partner is not None:
-                    self.proof.reserve = ReturnReserve((partner, box), anchors)
-                    self.op.data["return_reserve"] = {
-                        "available": True, "probe_regions": [p.model_dump() for p in (partner, box)],
-                        "fresh_motion_required": True,
-                    }
+                if any(halo.overlaps(probe) for probe in primary):
+                    adjacent.append((box, halo))
+                elif consider(box, halo):
                     return
-                candidates.append(box)
+        # Primary poses aren't used by an independent return. Their grid
+        # rulings may border a reserve, but must return exactly to baseline
+        # when the reserved probe is not under the cursor.
+        for box, halo in adjacent:
+            if consider(box, halo, adjacent_to_primary=True):
+                return
         unavailable("equipment_return_reserve_no_independent_pair")
 
     def check_footprint_halos(self) -> None:
@@ -1105,7 +1150,8 @@ class EquipmentTransfer:
         return True
 
     def empty_probes(self, frame: Frame, landing: Rectangle, predicate: str) -> bool:
-        boxes = tuple(region for probe in (self.first, self.second) for area in (probe, *self.probe_edge(probe))
+        boxes = tuple(region for probe in (self.first, self.second)
+                      for area in ((self.halo(probe),) if self.exact_reserve_halos else (probe, *self.probe_edge(probe)))
                       for region in _outside(area, landing))
         return self.probe_background(frame, boxes, predicate)
 
@@ -1118,7 +1164,8 @@ class EquipmentTransfer:
 
     def sprites(self) -> Any:
         turns = 2 if self.tolerant and self.op.timeout >= 300 else 1
-        exclusive = (_outside(self.first, self.second), _outside(self.second, self.first))
+        exclusive = (((self.halo(self.first),), (self.halo(self.second),)) if self.exact_reserve_halos
+                     else (_outside(self.first, self.second), _outside(self.second, self.first)))
         refusals: dict[str, int] = {}
         for _ in range(turns):
             a = self.hover(self.first, motion_probe=True)
@@ -1136,29 +1183,30 @@ class EquipmentTransfer:
             positions = []
             matches = []
             for index, ((own, other), art, strip) in enumerate(zip(samples, self.probe_art, exclusive, strict=True), 1):
-                measured = self.find_sprite(own.pixels, art, art if self.reserved_return else None)
-                if measured is None:
+                pose = self.measure_sprite(own.pixels, art, art if self.reserved_return else None)
+                if pose is None:
                     predicate, box = "sprite_match", art
                 elif not self.no_original(own):
                     predicate, box = "source_departure", self.source
-                elif (sprite_matches(measured.crop(other.pixels), self.art)
+                elif (sprite_matches(pose.footprint.crop(other.pixels), self.art)
                       or self.tolerant and _locate_wide_slot(other.pixels, art, self.art, None) is not None):
-                    predicate, box = "sprite_stationary", measured
+                    predicate, box = "sprite_stationary", pose.footprint
                 elif _static(self.before, own.pixels, strip):
                     predicate, box = "probe_unchanged", art
                 else:
-                    positions.append((measured.left-art.left, measured.top-art.top))
-                    matches.append(measured)
+                    positions.append(pose.offset)
+                    matches.append(pose.footprint)
                     continue
                 self.op.data["motion_check"] = {"predicate": predicate, "probe": index, "region": box.model_dump()}
                 break
             if len(positions) == 2:
                 slot = self.source.crop(b.pixels)
-                if any(abs(x-y) > 2 for x, y in zip(*positions, strict=True)):
+                if not _offsets_agree(positions[0], positions[1]):
                     self.op.data["motion_check"] = {"predicate": "probe_offset_disagreement", "offsets": positions}
                 elif not same_pixels(self.source.crop(a.pixels), slot):
                     self.op.data["motion_check"] = {"predicate": "source_unstable", "region": self.source.model_dump()}
-                elif all(self.probe_background(other, strip, "opposite_probe_background", carry=(probe, match))
+                elif all(self.probe_background(other, strip, "opposite_probe_background",
+                                               carry=None if self.exact_reserve_halos else (probe, match))
                          for (_, other), strip, probe, match in
                          zip(samples, exclusive, (self.second, self.first), reversed(matches), strict=True)):
                     self.op.data.pop("motion_check", None)
@@ -1170,23 +1218,28 @@ class EquipmentTransfer:
         self.op.data["motion_check"]["refusals"] = refusals
         raise FrameRefusal("equipment_motion_unverified")
 
-    def placement_art(self, frame: Frame) -> Rectangle | None:
-        art = self.find_sprite(frame.pixels, self.layout.destination_art, self.dest)
-        if art is None:
+    def follows_probe_offsets(self, pose: _SpritePose) -> bool:
+        return all(_offsets_agree(pose.offset, offset) for offset in self.op.data["probe_art_offsets"])
+
+    def placement_art(self, frame: Frame) -> _SpritePose | None:
+        pose = self.measure_sprite(frame.pixels, self.layout.destination_art, self.dest)
+        if pose is None:
             reason = "art_unverified"
+        elif not self.follows_probe_offsets(pose):
+            reason = "art_offset_changed"
         elif not same_pixels(self.source.crop(frame.pixels), self.proof.parked_source):
             reason = "source_background_changed"
         elif not self.empty_probes(frame, self.dest, "placement_probe_not_clear"):
             reason = "probe_background_changed"
         elif self.tolerant and not self.placement_rim_matches(frame):
             reason = "rim_background_changed"
-        elif not self.feedback_or_exact(self.before, frame.pixels, _outside(self.dest, art)):
+        elif not self.feedback_or_exact(self.before, frame.pixels, _outside(self.dest, pose.footprint)):
             reason = "destination_background_changed"
         elif placement_tint(self.dest.crop(frame.pixels)) is False:
             reason = "placement_tint_rejected"
         else:
             self.op.data.pop("placement_reason", None)
-            return art
+            return pose
         self.op.data["placement_reason"] = reason
         return None
 
@@ -1198,7 +1251,7 @@ class EquipmentTransfer:
             inputs.sleep(self.op.context, .05)
             yield self.capture(frame.cursor, motion_probe=True)
 
-    def settle_placement(self, frame: Frame) -> Rectangle | None:
+    def settle_placement(self, frame: Frame) -> _SpritePose | None:
         for delay, frame in enumerate(self.settled_samples(frame)):
             if (art := self.placement_art(frame)) is not None:
                 self.verify_ring_companion(frame, placing=True)
@@ -1214,12 +1267,12 @@ class EquipmentTransfer:
                 # Explain an otherwise identifiable sprite outside the drop
                 # boundary. This unconstrained result cannot authorize input.
                 nominal = self.layout.destination_art
-                art = _locate_equipment_sprite(frame.pixels, nominal, self.art)
-                if art is not None and not _contains(self.dest, art):
+                outside = _locate_equipment_sprite(frame.pixels, nominal, self.art)
+                if outside is not None and not _contains(self.dest, outside):
                     self.op.data["placement_reason"] = "art_outside_destination"
         return None
 
-    def prepare_placement(self) -> Rectangle:
+    def prepare_placement(self) -> _SpritePose:
         """Prove the parked state and destination preview without delivering input."""
         op, destination = self.op, self.dest
         op.data.update(transfer_stage="destination_preflight", placement_input_sent=False)
@@ -1233,11 +1286,10 @@ class EquipmentTransfer:
             exact = _static(self.before, parked.pixels, (destination,))
             empty = exact or (self.proof.endpoint == "destination"
                               and self.feedback_or_exact(self.before, parked.pixels, (destination,)))
-            measured = self.find_sprite(parked.pixels, parked_art) if empty else None
-            dx, dy = op.data["probe_art_offsets"][probe_index]
+            pose = self.measure_sprite(parked.pixels, parked_art) if empty else None
+            offset = op.data["probe_art_offsets"][probe_index]
             source_unchanged = same_pixels(self.source.crop(parked.pixels), self.proof.parked_source)
-            if (measured is not None and abs(measured.left-parked_art.left-dx) <= 2
-                    and abs(measured.top-parked_art.top-dy) <= 2 and source_unchanged):
+            if pose is not None and _offsets_agree(pose.offset, offset) and source_unchanged:
                 op.data.pop("motion_check", None)
                 if not exact:
                     self.warn("empty_destination_feedback")
@@ -1257,12 +1309,12 @@ class EquipmentTransfer:
             raise FrameRefusal("equipment_placement_unverified")
         return art
 
-    def recheck_placement(self, expected: Rectangle) -> None:
+    def recheck_placement(self, expected: _SpritePose) -> None:
         current = self.capture(self.before.screen(self.dest.center), motion_probe=True)
         art = self.settle_placement(current)
         if art is None:
             raise FrameRefusal("equipment_placement_unverified")
-        if abs(art.left-expected.left) > 2 or abs(art.top-expected.top) > 2:
+        if not _offsets_agree(art.offset, expected.offset):
             self.op.data["placement_reason"] = "art_offset_changed"
             raise FrameRefusal("equipment_placement_unverified")
 
@@ -1287,9 +1339,11 @@ class EquipmentTransfer:
         self.source_vacant(parked)
         if self.reserved_return:
             probe_index = 0 if self.safe_probe == self.first else 1
+            opposite = self.second if probe_index == 0 else self.first
+            if self.exact_reserve_halos:
+                opposite = self.halo(opposite)
             if (self.find_sprite(parked.pixels, self.probe_art[probe_index], self.safe_probe) is None
-                    or not self.probe_background(parked, (self.second if probe_index == 0 else self.first,),
-                                                 "return_opposite_probe_not_clear")):
+                    or not self.probe_background(parked, (opposite,), "return_opposite_probe_not_clear")):
                 raise FrameRefusal("equipment_return_motion_lost")
         origin = self.source.crop(parked.pixels)
         # The failed placement preflight already proved the original
@@ -1308,18 +1362,27 @@ class EquipmentTransfer:
         if not destination_unchanged(parked):
             raise FrameRefusal("equipment_return_unverified")
 
-        def validate(current: Frame) -> None:
-            art = self.find_sprite(current.pixels, self.layout.source_art, self.source)
-            if (art is None or not destination_unchanged(current)
+        def validate(current: Frame, expected: _SpritePose | None = None) -> _SpritePose:
+            pose = self.measure_sprite(current.pixels, self.layout.source_art, self.source)
+            if pose is not None and (not self.follows_probe_offsets(pose)
+                                     or expected is not None and not _offsets_agree(pose.offset, expected.offset)):
+                op.data["placement_reason"] = "art_offset_changed"
+                raise FrameRefusal("equipment_return_unverified")
+            if (pose is None or not destination_unchanged(current)
                     or not self.empty_probes(current, self.source, "return_probe_not_clear")
-                    or not self.feedback_or_exact(parked, current.pixels, _outside(self.source, art))
+                    or not self.feedback_or_exact(parked, current.pixels, _outside(self.source, pose.footprint))
                     or not self.feedback_or_exact(self.before, current.pixels, self.rim, rim=True)
                     or placement_tint(self.source.crop(current.pixels)) is False
                     or not same_pixels(origin, self.proof.parked_source)):
                 raise FrameRefusal("equipment_return_unverified")
+            return pose
 
         ready = self.hover(self.source, placement=True)
-        validate(ready)
+        expected = validate(ready)
+
+        def before_return_press() -> None:
+            validate(self.capture(self.before.screen(point)), expected)
+
         if self.reserved_return:
             self.verify_identity(ready)
         ready_witness = require_witness(op, witness) if witnessed else None
@@ -1333,7 +1396,7 @@ class EquipmentTransfer:
 
         try:
             place.execute(point, tuple(dict.fromkeys((*self.shared, *self.refs))),
-                          before_press=lambda: validate(self.capture(self.before.screen(point))),
+                          before_press=before_return_press,
                           before_delivery=final_witness if witnessed else None)
             returned = True
         finally:
@@ -1619,8 +1682,7 @@ class EquipmentTransfer:
             art = self.prepare_placement()
             placement_attempted = True
             op.data.update(transfer_stage="placement", cursor_state="unknown",
-                           placement_art_offset=[art.left-self.layout.destination_art.left,
-                                                 art.top-self.layout.destination_art.top])
+                           placement_art_offset=list(art.offset))
             ready = op.frame
             place = CheckedAction(op.context, op.target, ready, op.token, op.timeout, {})
             confirmation = None

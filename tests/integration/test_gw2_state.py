@@ -1,0 +1,125 @@
+"""Binary MumbleLink fixtures and supervised, non-interactive MCP trials."""
+from contextlib import contextmanager
+import json
+import struct
+
+import pytest
+
+from tests.integration.test_checked_tools import Desktop, rect, run
+from winact_mcp.extensions import gw2_state as link
+
+
+def record(tick, pid=51, map_id=15, front=(0, 0, 1), mount=5):
+    b = bytearray(1364)
+    struct.pack_into('<II6f', b, 0, 2, tick, 1.25, 7, -4, *front)
+    name = 'Guild Wars 2'.encode('utf-16-le')
+    b[44:44+len(name)] = name
+    struct.pack_into('<3f', b, 568, 1, 0, 0)
+    identity = json.dumps(dict(name='private-character', profession=3, spec=70, uisz=2)).encode('utf-16-le')
+    b[592:592+len(identity)] = identity
+    struct.pack_into('<I', b, 1104, 48)
+    struct.pack_into('<II', b, 1136, map_id, 5)
+    struct.pack_into('<I', b, 1156, 0x79)
+    struct.pack_into('<IB', b, 1188, pid, mount)
+    return bytes(b)
+
+
+def feed(monkeypatch, *frames):
+    @contextmanager
+    def mapping():
+        i = 0
+
+        def sample():
+            nonlocal i
+            value = frames[min(i//2, len(frames)-1)]
+            i += 1
+            return value
+        yield sample
+    monkeypatch.setattr(link, '_mapping', mapping)
+
+
+def test_tick_rollover_map_change_and_redaction(monkeypatch):
+    feed(monkeypatch, record(70, map_id=7), record(0xffffffff), record(0))
+    s = link.read_state(51)
+    assert s['tick'] == 0 and s['position'] == [1.25, 7, -4] and s['map_id'] == 15
+    assert s['mount_index'] == 5 and s['profession'] == 3 and s['spec'] == 70 and s['ui_size'] == 2
+    assert all(s[k] for k in ('game_focus', 'text_focus', 'map_open', 'in_combat', 'competitive'))
+    assert s['camera_offset_deg'] == 90 and 'private-character' not in str(s)
+    assert s['tick_changed_at'] == s['observed_at']
+    feed(monkeypatch, record(1), record(2, front=(0, 1, 0)))
+    s = link.read_state(51)
+    assert s['avatar_heading'] is None and s['camera_offset_deg'] is None
+
+
+@pytest.mark.parametrize('pid,expected', [(51, 'stale'), (52, 'target_mismatch')])
+def test_no_coordinates_on_failure(monkeypatch, pid, expected):
+    feed(monkeypatch, record(3))
+    assert link.read_state(pid, 10) == {'status': expected}
+    monkeypatch.setattr(link, '_mapping', lambda: (_ for _ in ()).throw(OSError()))
+    assert link.read_state(pid) == {'status': 'unavailable'}
+
+
+def state(i, heading=0, camera=0, position=(0, 0, 0), mount=0):
+    return dict(status='ok', process_id=51, map_id=15, tick=i, observed_at=i, position=position,
+                avatar_heading=heading, camera_heading=camera, mount_index=mount, game_focus=True,
+                in_combat=False, competitive=False, map_open=False, text_focus=False)
+
+
+@pytest.mark.parametrize('angle,x,z', [(45, 1, 1), (-45, -1, 1), (90, 1, 0), (-90, -1, 0), (180, 0, -1)])
+@pytest.mark.parametrize('mount', [0, 5, 8])
+def test_turn_requires_actual_step(angle, x, z, mount):
+    assert link.delta(359, 1) == 2
+    a, b, c = state(1, mount=mount), state(2, angle, mount=mount), state(3, angle, position=(x, 0, z), mount=mount)
+    assert link.measure_turn(a, b, c, angle)['verified']
+    for change in [dict(tick=2), dict(position=(0, 0, 0)), dict(map_id=1), dict(mount_index=7),
+                   dict(position=(-x, 0, -z)), dict(in_combat=True)]:
+        assert not link.measure_turn(a, b, {**c, **change}, angle)['verified']
+    camera = link.measure_turn(a, {**b, 'avatar_heading': 0, 'camera_heading': angle}, c, angle)
+    assert not camera['verified'] and camera['camera_only']
+
+
+def test_live_call_sequence_returns_crops_without_input(monkeypatch):
+    from winact_mcp.tools import gw2
+    d = Desktop()
+    d.window['process'] = 'Gw2-64.exe'
+    d.regions_unoccluded = lambda *_: True
+    samples = iter([state(1), state(2, 90), state(3, 90, position=(1, 0, 0)), state(4),
+                    state(5, position=(1, 0, 0)), {**state(6), 'map_id': 9}])
+    monkeypatch.setattr(gw2, 'read_state', lambda *_: next(samples))
+
+    async def scenario(observe, call):
+        trial = None
+        for phase in ('before', 'turned', 'stepped'):
+            result, blocks = await call('gw2_turn_sample', hwnd=10, pid=51, region=rect(0, 0, 10, 10),
+                                        phase=phase, method='mouse', requested_deg=90, camera_mode='action', trial_id=trial)
+            assert result['status'] == 'ok' and blocks[0].type == 'image', result
+            trial = result['data']['trial_id']
+        assert result['data']['measurement']['verified']
+        for expected in (None, [1, 0, 0], None):
+            result, _ = await call('gw2_state', pid=51)
+            assert result['data'].get('displacement_m') == expected
+        assert d.events == []
+    run(d, scenario, 'gw2')
+
+
+def test_steam_launch_single_attempt(monkeypatch, tmp_path):
+    from winact_mcp.tools import gw2
+    from winact_mcp.tools.context import ToolContext
+    exe = tmp_path / 'Steam.exe'
+    exe.touch()
+    calls = []
+    ctx = ToolContext(config={'launch_app': {'allowed_targets': [str(exe)]}})
+    from winact_mcp.runtime import RuntimePolicy
+    ctx.policy = RuntimePolicy(input_enabled=True)
+    launch = gw2.tool_handlers(ctx)['gw2_launch']
+    monkeypatch.setattr(gw2, '_client_running', lambda: True)
+    assert launch().error and launch(True).data['status'] == 'already_running'
+    monkeypatch.setattr(gw2, '_client_running', lambda: False)
+
+    def request(ctx, target, args, force):
+        calls.append((target, args, force))
+        return gw2._result('launch_app', {'launched': True})
+    monkeypatch.setattr(gw2.windows, 'launch_app', request)
+    assert launch(True).data['ready'] is None
+    assert launch(True).error == 'previous_launch_unconfirmed'
+    assert calls == [(str(exe), ['-applaunch', '1284210'], True)]

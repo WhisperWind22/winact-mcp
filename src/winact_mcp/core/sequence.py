@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from winact_mcp.core import gestures, input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.effect import EffectSpace, EffectWatch, scope
-from winact_mcp.core.frame_target import same_pixels
+from winact_mcp.core.frame_target import GuardChanged, same_pixels
 from winact_mcp.core.vision import bounds, region_points, require_read, sample_region
 from winact_mcp.core.vision_state import (
     Condition, NumberCondition, PollInterval, StateProbe, TextCondition, VisibleCondition, poll_state, validate_static,
@@ -299,12 +299,12 @@ def _prepare_state(op: CheckedAction, step: _Verified, guard: Rectangle | None
             area = bounds([region, guard]) if guard else region
             pixels = sample_region(op.target, current, area, cursor=current.cursor,
                                    sample_points=post.points_in(area))
-            if guard and not same_pixels(
-                guard.crop(current.pixels),
-                pixels[guard.top-area.top:guard.top+guard.height-area.top,
-                       guard.left-area.left:guard.left+guard.width-area.left],
-            ):
-                raise FrameRefusal('guard_changed')
+            if guard:
+                old = guard.crop(current.pixels)
+                new = pixels[guard.top-area.top:guard.top+guard.height-area.top,
+                             guard.left-area.left:guard.left+guard.width-area.left]
+                if not same_pixels(old, new):
+                    raise GuardChanged(current, 0, guard, 'action_guard', old, new)
             cells = pixels[region.top-area.top:region.top+region.height-area.top,
                            region.left-area.left:region.left+region.width-area.left]
             if not same_pixels(crop, cells):
@@ -319,8 +319,10 @@ def _prepare_state(op: CheckedAction, step: _Verified, guard: Rectangle | None
         full = Rectangle(left=0, top=0, width=current.region.width, height=current.region.height)
         pixels = sample_region(op.target, current, full, cursor=current.cursor,
                                sample_points=pre.points_in(full))
-        if guard and not same_pixels(guard.crop(current.pixels), guard.crop(pixels)):
-            raise FrameRefusal('guard_changed')
+        if guard:
+            old, new = guard.crop(current.pixels), guard.crop(pixels)
+            if not same_pixels(old, new):
+                raise GuardChanged(current, 0, guard, 'action_guard', old, new)
         reference = pre.condition.region.crop(pixels)
         if pre.evaluate(op.context, reference, time.monotonic()) is not True:
             raise FrameRefusal('precondition_not_confirmed')
@@ -362,8 +364,11 @@ def _perform(op: CheckedAction, step: Action, guard: Rectangle | None, mode: Gua
             guard = step.when.region if guard is None else bounds([guard, step.when.region])
     if isinstance(step, (Click, Scroll)):
         cursor = op.frame.screen(step.point)
+        if isinstance(step, Scroll):
+            op.record_point_geometry(step.point)
     elif isinstance(step, Drag):
         cursor = op.frame.screen(step.start.point)
+        op.record_point_geometry(step.start.point, endpoint=step.end.point)
     if isinstance(step, _Verified) and step.effect:
         # A dual check samples the visual effect without waiting during each
         # state probe. Keep its temporary timeout off the gesture's action.
@@ -420,8 +425,11 @@ def _execute_steps(op: CheckedAction, actions: list[Action], guard: Rectangle | 
                    rows: list[dict[str, Any]]) -> None:
     first_error = None
     for index, step in enumerate(actions):
+        window = op.frame.window
+        before = {'hwnd': window.hwnd, 'process_id': window.pid}
         row: dict[str, Any] = {'index': index, 'type': step.type, 'input_sent': False, 'effect_verified': False,
-                              'task_result': 'not_checked', 'last_confirmed_step': 'none', 'status': 'error'}
+                              'task_result': 'not_checked', 'last_confirmed_step': 'none', 'status': 'error',
+                              'window_before': before, 'window_after': None}
         rows.append(row)
         condition = step.condition if isinstance(step, CheckState) else (
             step.verify_state if isinstance(step, _Verified) else None
@@ -437,6 +445,11 @@ def _execute_steps(op: CheckedAction, actions: list[Action], guard: Rectangle | 
         try:
             inputs.lease(op.context).check_expiry()
             op.target.validate(op.frame, (), (), op.frame.cursor, {})
+            # Explicit observation landmarks bind every step to the original
+            # panel. A previous click may replace it without changing HWND or
+            # the pixels at the next point. Automatic guards can change as an
+            # intended effect, so only mandatory landmarks are checked here.
+            op.target.check_state(op.frame, pixel_guards=False)
             try:
                 cursor = _perform(child, step, guard, mode)
             except FrameRefusal as exc:
@@ -448,13 +461,14 @@ def _execute_steps(op: CheckedAction, actions: list[Action], guard: Rectangle | 
                         or transition is not None or not pixel_mismatch):
                     raise
                 first_error = str(exc)
-                row['error'] = first_error
+                row.update(error=first_error, stopped_at='post_input')
                 cursor = op.frame.cursor
                 if isinstance(step, (Click, Scroll)):
                     cursor = op.frame.screen(step.point)
                 elif isinstance(step, Drag):
                     cursor = op.frame.screen(step.end.point)
             op.target.validate(op.frame, (), (), cursor, {})
+            row['window_after'] = before
             inputs.lease(op.context).check_expiry()
             if transition is not None:
                 raise FrameRefusal('target_transition_not_observed')
@@ -467,7 +481,12 @@ def _execute_steps(op: CheckedAction, actions: list[Action], guard: Rectangle | 
             row['error'] = str(exc)
             child.record_target_change(exc, child.delivery_stage())
             if 'target_transition' in row:
-                op.data['target_transition'] = {'step_index': index, **row['target_transition']}
+                target = row['target_transition']
+                if target['to_hwnd'] is not None:
+                    row['window_after'] = {'hwnd': target['to_hwnd'], 'process_id': target['to_pid']}
+                op.data['target_transition'] = {'step_index': index, **target}
+            if child.guard_thumbnail is not None:
+                op.guard_thumbnail = child.guard_thumbnail
             raise
         except ControlLeaseExpiredError:
             row['error'] = 'control_lease_expired'
@@ -476,12 +495,21 @@ def _execute_steps(op: CheckedAction, actions: list[Action], guard: Rectangle | 
             row['error'] = 'operation_unavailable'
             raise
         finally:
+            if row['status'] == 'error':
+                row.setdefault('stopped_at', 'verification' if isinstance(step, CheckState) else child.delivery_stage())
+            row.setdefault('confirmed_input_events', 0 if row['input_sent'] is False else None)
             if transition is not None:
                 transition.verify(child)
                 verification = row['transition_verification']
                 op.data['transition_verification'] = {'step_index': index, **verification}
                 if row['input_sent'] is not False:
                     row.update(task_result=verification['status'], task_evidence=verification)
+                if verification['status'] == 'verified':
+                    row['transition_outcome'] = 'expected_destination_verified'
+                elif row.get('target_transition', {}).get('focus_lost'):
+                    row['transition_outcome'] = 'focus_lost'
+            elif row.get('target_transition', {}).get('focus_lost'):
+                row['transition_outcome'] = 'focus_lost'
             if (row['status'] == 'error' and row['input_sent'] is not False
                     and not pixel_mismatch and row['task_result'] == 'not_checked'):
                 row['task_result'] = 'unknown'
@@ -495,10 +523,19 @@ def _execute_steps(op: CheckedAction, actions: list[Action], guard: Rectangle | 
                 row['confirmation'] = ('already_satisfied' if row['status'] == 'skipped' else
                                        'verified' if confirmed else
                                        'unverified' if row['input_sent'] is not False else 'not_sent')
-            if row['input_sent'] is None or op.data['input_sent'] is False:
+                row['effect_status'] = (
+                    'not_requested' if step.effect is None else 'verified' if row['effect_verified'] else
+                    'not_checked' if row['input_sent'] is False else
+                    'not_matched' if row.get('error') == 'verification_failed'
+                    and 'diff_ratio' in row else 'unknown'
+                )
+            # The aggregate answers whether any step sent input. Keep an
+            # uncertain later step explicit without losing a prior known send.
+            if row['input_sent'] is True or op.data['input_sent'] is False:
                 op.data['input_sent'] = row['input_sent']
-            if row.get('pointer_moved'):
-                op.data['pointer_moved'] = True
+            for flag in ('pointer_moved', 'clipboard_written'):
+                if row.get(flag):
+                    op.data[flag] = True
     if first_error:
         raise FrameRefusal(first_error)
 
@@ -513,6 +550,8 @@ def execute_sequence(op: CheckedAction, actions: list[Action], guard: Rectangle 
     try:
         _execute_steps(op, actions, guard, mode, stop_on_error, require_effect, rows)
     finally:
+        if rows and 'error' in rows[-1]:
+            op.data.update(stopped_step=rows[-1]['index'], stopped_at=rows[-1]['stopped_at'])
         inputs_only = [row for row in rows if row['type'] not in {'wait', 'check_state'}]
         op.data['effect_verified'] = bool(inputs_only) and all(row['effect_verified'] for row in inputs_only)
         for row in reversed(rows):
