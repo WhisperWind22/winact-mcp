@@ -160,9 +160,13 @@ def test_skyscale_motion_separates_vertical_change_from_course(monkeypatch):
 
         assert await sample() is None
         assert await sample() is None  # mounting is not a climb
-        assert await sample() == dict(elapsed_ms=1000, rise_m=4, horizontal_m=0, distance_m=4, course_deg=None)
-        assert await sample() == dict(elapsed_ms=1000, rise_m=-4, horizontal_m=3, distance_m=5, course_deg=270)
+        climb = await sample()
+        assert climb['motion'] == 'ascending' and climb['rise_m'] == 4 and climb['course_deg'] is None
+        travel = await sample()
+        assert travel['motion'] == 'moving' and travel['course_deg'] == 270
+        assert (travel['rise_m'], travel['horizontal_m'], travel['distance_m']) == (-4, 3, 5)
         stationary = await sample()
+        assert stationary['motion'] == 'stationary'
         assert stationary['distance_m'] == 0 and stationary['course_deg'] is None
         assert await sample() is None  # long gap
         assert await sample() is None  # map open
@@ -171,6 +175,24 @@ def test_skyscale_motion_separates_vertical_change_from_course(monkeypatch):
         assert await sample() is None  # different map
 
     run(Desktop(), scenario, 'gw2')
+
+
+@pytest.mark.parametrize(('start', 'end', 'camera', 'movement', 'motion', 'turn', 'offset'), [
+    (25.56959, 332.76959, 213.34665, [0, 0, 0], 'turning', -52.8, None),
+    (332.76959, 213.35208, 213.34665, [-4.24, -1.48, -5.57], 'moving', -119.42, 3.93),
+    (359, 1, 359, [0, 0, 0], 'turning', 2, None),
+    (20, 20, 110, [0, 0, 0], 'stationary', 0, None),
+    (1, 1, 110, [0, 0, 0.622], 'moving', 0, -1),
+    (20, 20, None, [0.016, -5.784, 0], 'descending', 0, None),
+    (20, None, 110, [0, 0, 0], 'unknown', None, None),
+])
+def test_skyscale_body_rotation_is_not_camera_motion(start, end, camera, movement, motion, turn, offset):
+    before = state(1, start, start, mount=8)
+    after = dict(state(2, end, camera, position=movement, mount=8), displacement_m=movement)
+    measured = link.skyscale_motion(before, after)
+    assert measured['motion'] == motion
+    assert measured['turn_deg'] == turn and measured['course_offset_deg'] == offset
+    assert (measured['course_deg'] is not None) == (motion == 'moving')
 
 
 def test_minimal_telemetry_keeps_unknown_course_and_focus_flags(monkeypatch):

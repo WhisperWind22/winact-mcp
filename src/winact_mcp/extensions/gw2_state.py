@@ -146,9 +146,22 @@ def skyscale_motion(before: dict[str, Any], after: dict[str, Any]) -> dict[str, 
     dx, dy, dz = after['displacement_m']
     horizontal = math.hypot(dx, dz)
     course = heading(dx, dz) if horizontal >= .1 else None
+    turn = delta(before['avatar_heading'], after['avatar_heading'])
+    drift = delta(after['avatar_heading'], course)
+    # A short forward press can rotate the mount without translating it.
+    if course is not None:
+        motion = 'moving'
+    elif abs(dy) >= .1:
+        motion = 'ascending' if dy > 0 else 'descending'
+    elif turn is None:
+        motion = 'unknown'
+    else:
+        motion = 'turning' if abs(turn) >= 1 else 'stationary'
     return dict(elapsed_ms=round(elapsed * 1000), rise_m=round(dy, 3),
                 horizontal_m=round(horizontal, 3), distance_m=round(math.hypot(horizontal, dy), 3),
-                course_deg=None if course is None else round(course, 2) % 360)
+                course_deg=None if course is None else round(course, 2) % 360,
+                motion=motion, turn_deg=None if turn is None else round(turn, 2),
+                course_offset_deg=None if drift is None else round(drift, 2))
 
 
 def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[str, Any] | None,

@@ -560,7 +560,15 @@ was confirmed. Do not infer a position or game readiness from either.
   `skyscale_motion` in minimal and full responses. `rise_m` is signed Y change,
   `horizontal_m` and `distance_m` are horizontal and 3D displacement, not path
   lengths. `course_deg` is null below 0.1 m horizontal movement. `elapsed_ms`
-  includes time between calls. Missing evidence is not zero motion. Use the
+  includes time between calls. `motion` reports `moving` for horizontal travel
+  of at least 0.1 m, otherwise `ascending` or `descending` for vertical change
+  of at least 0.1 m. Below both thresholds a body turn of at least 1° reports
+  `turning`, not `stationary`; missing body headings give `unknown`.
+  `turn_deg` is signed body rotation, not camera movement. `course_offset_deg`
+  measures the interval's travel direction relative to the final body heading
+  (positive to the right, null without a course or heading). Compare with
+  `camera_offset_deg` in the parent state. Neither a stationary
+  sample nor a turn proves a collision. Missing evidence is not zero motion. Use the
   game view to distinguish flight from climbing terrain or resting on ground.
 * For an optional launch, allowlist one absolute Steam.exe path under
   `[launch_app].allowed_targets` and call `gw2_launch(confirm=true)`. It requests
