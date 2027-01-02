@@ -219,6 +219,15 @@ def test_transfer_outcomes_by_both_panels_and_cursor(mode, kind, reason):
             assert result["source"] == {"id": SOURCE, "read_point": {"x": LEFT + 10, "y": TOP + 10},
                                         "footprint": {"column": 1, "row": 1, "width": 2, "height": 2}}
             assert result["destination"]["id"] == DEST and not result["holding_item"]
+            assert not result["instance_identity_verified"]
+            assert result["panel_evidence"]["destination_observations"][DEST]["fresh_description_matches_source"]
+        elif mode == "duplicate":
+            matches = result["panel_evidence"]["other_matching_footprints"]
+            assert matches["source_before"]["c5r1"] == "matching_copy"
+        elif mode == "missing_copy":
+            assert result["panel_evidence"]["destination_observations"][DEST]["fresh_description_matches_source"] is None
+        elif mode == "unknown_cell":
+            assert result["panel_evidence"]["changed_unresolved_cell_ids"]["destination"]
         elif mode == "pickup":
             assert result["holding_item"] and result["destination_changed_ids"] == []
 

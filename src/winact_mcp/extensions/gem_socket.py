@@ -1,12 +1,12 @@
-"""Read-only evidence for one unlocked support socket in a populated skills row."""
+"""Read-only evidence for unlocked support sockets in a populated skills row."""
 
 from collections.abc import Callable
 from functools import cache
 from hashlib import sha256
 import time
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core import input_service as inputs
@@ -22,6 +22,22 @@ class SupportSocket(BaseModel):
     row: Rectangle = Field(description="Full native 751×170 skills row in frame coordinates.")
     socket: int = Field(ge=1, le=5, description="One-based support socket from left to right; excludes the main skill.")
     skill: str = Field(min_length=1, max_length=96, description="Exact displayed name of the installed main skill.")
+
+
+class SupportSockets(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    row: Rectangle = Field(description="Full native 751×170 skills row in frame coordinates.")
+    sockets: list[Annotated[int, Field(ge=1, le=5)]] = Field(
+        min_length=1, max_length=5, description="Distinct one-based support sockets; excludes the main skill.",
+    )
+    skill: str = Field(min_length=1, max_length=96, description="Exact displayed name of the installed main skill.")
+
+    @field_validator("sockets")
+    @classmethod
+    def distinct_sockets(cls, sockets: list[int]) -> list[int]:
+        if len(set(sockets)) != len(sockets):
+            raise ValueError("support socket positions must be distinct")
+        return sockets
 
 
 def support_socket_interior(socket: Rectangle) -> Rectangle:
@@ -175,31 +191,64 @@ def skills_inventory_guards(frame: Frame) -> tuple[Rectangle, ...]:
     return ()
 
 
-def _support_geometry(pixels: Any, spec: SupportSocket, held: bool) -> tuple[
-    tuple[Rectangle, Rectangle] | None, str | None
-]:
+def _row_offset(pixels: Any) -> int | None:
     if pixels.shape != (170, 751, 3):
         raise FrameRefusal("gem_motion_invalid_layout")
     ys = [dy for dy in range(-8, 9) if _row_chrome(pixels, 0, dy)]
-    if len(ys) != 1:
-        return None, "gem_support_initial_geometry_unverified"
-    dy = ys[0]
-    signatures = _EMPTY_UNLOCKED.get(spec.socket, ())
-    x = _CENTERS[spec.socket - 1]
+    return ys[0] if len(ys) == 1 else None
+
+
+def _empty_socket(pixels: Any, row: Rectangle, dy: int, position: int, *, held: bool = False) -> Rectangle | None:
+    signatures = _EMPTY_UNLOCKED.get(position)
+    if signatures is None and not held:
+        return None
+    x = _CENTERS[position - 1]
     tile = pixels[101+dy:149+dy, x-24:x+24]
-    if (_digest(tile) not in signatures
-            and (not held or _held_empty_style(tile, spec.socket) is None)):
-        return None, "gem_support_initial_socket_unverified"
+    if ((signatures is not None and _digest(tile) in signatures)
+            or (held and _held_empty_style(tile, position) is not None)):
+        return Rectangle(left=row.left+x-24, top=row.top+101+dy, width=48, height=48)
+    return None
+
+
+def _main_present(pixels: Any, dy: int) -> bool:
     # The header icon and the installed main socket must both be rendered.
     # A gold empty main socket plus a readable label alone is not sufficient.
     import numpy as np
 
     main = pixels[110+dy:142+dy, 76:108]
     icon = pixels[20+dy:50+dy, 74:107]
-    if any(np.count_nonzero(crop.max(axis=2) > 75) < 150 for crop in (main, icon)):
+    return all(np.count_nonzero(crop.max(axis=2) > 75) >= 150 for crop in (main, icon))
+
+
+def _skill_label(row: Rectangle, dy: int) -> Rectangle:
+    return Rectangle(left=row.left+145, top=row.top+13+dy, width=225, height=43)
+
+
+def _support_layout(pixels: Any, row: Rectangle, position: int | None, *, held: bool = False) -> tuple[
+    tuple[int, Rectangle | None] | None, str | None
+]:
+    dy = _row_offset(pixels)
+    if dy is None:
+        return None, "gem_support_initial_geometry_unverified"
+    socket = None
+    if position is not None:
+        socket = _empty_socket(pixels, row, dy, position, held=held)
+        if socket is None:
+            return None, "gem_support_initial_socket_unverified"
+    if not _main_present(pixels, dy):
         return None, "gem_support_initial_row_incomplete"
-    return ((Rectangle(left=spec.row.left+x-24, top=spec.row.top+101+dy, width=48, height=48),
-             Rectangle(left=spec.row.left+145, top=spec.row.top+13+dy, width=225, height=43)), None)
+    return (dy, socket), None
+
+
+def _support_geometry(pixels: Any, spec: SupportSocket, held: bool) -> tuple[
+    tuple[Rectangle, Rectangle] | None, str | None
+]:
+    layout, problem = _support_layout(pixels, spec.row, spec.socket, held=held)
+    if layout is None:
+        return None, problem
+    dy, socket = layout
+    assert socket is not None
+    return (socket, _skill_label(spec.row, dy)), None
 
 
 def support_socket_geometry(pixels: Any, spec: SupportSocket, *,
@@ -256,13 +305,11 @@ def verify_support_target(before: Frame, current: Frame, spec: SupportSocket, re
     return (geometry[0], None) if problem is None else (None, problem)
 
 
-def _confirm_row_render(op: CheckedAction, spec: SupportSocket, baseline: Any, candidate: Any,
+def _confirm_row_render(op: CheckedAction, row: Rectangle, dy: int, baseline: Any, candidate: Any,
                         scope: CaptureRegion, crop: Callable[[Any], Any], deadline: float) -> Frame | None:
     """Recover only a peripheral redraw, never a change to the row's evidence."""
-    geometry = support_socket_geometry(baseline, spec)
-    if geometry is None or geometry != support_socket_geometry(candidate, spec):
+    if dy != _row_offset(candidate):
         return None
-    dy = geometry[0].top-spec.row.top-101
     # Protect the entire header, both chrome marks, and the complete band
     # containing the main skill and every socket, including their edges.
     for top, bottom in ((0, 61+dy), (60+dy, 92+dy), (99+dy, 151+dy)):
@@ -270,7 +317,6 @@ def _confirm_row_render(op: CheckedAction, spec: SupportSocket, baseline: Any, c
             return None
 
     frame = op.frame
-    row = spec.row
     regions = (CaptureRegion(*frame.screen((row.left, row.top)), row.width, row.height),)
     for _ in range(2):
         if time.monotonic()+.05 >= deadline:
@@ -295,7 +341,7 @@ def _confirm_row_render(op: CheckedAction, spec: SupportSocket, baseline: Any, c
 
 
 def skill_reader(op: CheckedAction, *, held: SupportSocket | None = None,
-                 budget_end: float | None = None, settle: SupportSocket | None = None) -> SkillReader:
+                 budget_end: float | None = None, settle_offset: int | None = None) -> SkillReader:
     def check(frame: Frame, row: Rectangle, label: Rectangle, expected: str, *,
               pose_regions: tuple[Rectangle, ...] = ()) -> str | None:
         if not op.context.check_policy("read_regions", {}):
@@ -321,36 +367,60 @@ def skill_reader(op: CheckedAction, *, held: SupportSocket | None = None,
         current = row.crop(fresh.pixels) if pose_regions else fresh.pixels
         stable = (same_held_support_row(previous, current, held) if held is not None
                   else same_pixels(previous, current))
-        if not stable and settle is not None:
-            stable = _confirm_row_render(op, settle, previous, current, scope,
+        if not stable and settle_offset is not None:
+            stable = _confirm_row_render(op, row, settle_offset, previous, current, scope,
                                          lambda pixels: pixels, deadline) is not None
         return None if stable else "gem_support_post_ocr_row_changed"
 
     return check
 
 
-def support_socket_evidence(op: CheckedAction, spec: SupportSocket) -> dict[str, Any]:
-    frame, target = op.frame, op.target
+def _socket_result(socket: Rectangle | None, problem: str | None) -> dict[str, Any]:
+    if socket is not None:
+        return dict(target_empty=True, **socket_regions(socket))
+    return dict(target_empty=None, uncertainty_reason="gem_support_socket_unverified",
+                target_reason=problem or "gem_support_initial_socket_unverified")
+
+
+def support_socket_evidence(op: CheckedAction, spec: SupportSocket | SupportSockets) -> dict[str, Any]:
+    frame, target, row = op.frame, op.target, spec.row
     if not matches_process(frame.window.process):
         raise FrameRefusal("unsupported_process")
     if frame.foreground_generation is None:
         raise FrameRefusal("foreground_monitor_unavailable")
-    regions = (CaptureRegion(*frame.screen((spec.row.left, spec.row.top)), spec.row.width, spec.row.height),)
+    regions = (CaptureRegion(*frame.screen((row.left, row.top)), row.width, row.height),)
     if reason := target.regions_unoccluded(frame, regions):
         raise FrameRefusal(reason)
     fresh = target.refresh(frame, frame.region, frame.cursor)
-    budget_end = None
-    baseline, current = spec.row.crop(frame.pixels), spec.row.crop(fresh.pixels)
-    if not same_pixels(baseline, current):
-        budget_end = min(frame.expires, time.monotonic()+1.0)
-        recovered = _confirm_row_render(op, spec, baseline, current, frame.region, spec.row.crop, budget_end)
-        if recovered is not None:
-            fresh = recovered
-    reader = skill_reader(op, budget_end=budget_end, settle=spec if budget_end is None else None)
-    socket, problem = verify_support_target(frame, fresh, spec, reader)
+    baseline, current = row.crop(frame.pixels), row.crop(fresh.pixels)
+    layout, problem = _support_layout(baseline, row, spec.socket if isinstance(spec, SupportSocket) else None)
+    if layout is not None:
+        dy, _ = layout
+        budget_end = None
+        if not same_pixels(baseline, current):
+            budget_end = min(frame.expires, time.monotonic()+1.0)
+            recovered = _confirm_row_render(op, row, dy, baseline, current, frame.region, row.crop, budget_end)
+            if recovered is None:
+                problem = "gem_support_refresh_row_changed"
+            else:
+                fresh = recovered
+        if problem is None:
+            reader = skill_reader(op, budget_end=budget_end, settle_offset=dy if budget_end is None else None)
+            problem = reader(fresh, row, _skill_label(row, dy), spec.skill)
     if reason := target.regions_unoccluded(frame, regions):
         raise FrameRefusal(reason)
     frame.check_age()
-    return dict(input_sent=False, transfer_authorized=False, target_empty=True if problem is None else None,
-                **(socket_regions(socket) if socket is not None else
-                   {"uncertainty_reason": "gem_support_socket_unverified", "target_reason": problem}))
+
+    result: dict[str, Any] = dict(input_sent=False, transfer_authorized=False)
+    if isinstance(spec, SupportSocket):
+        result.update(_socket_result(layout[1] if problem is None and layout is not None else None, problem))
+    else:
+        result["sockets"] = [
+            dict(socket=position, **_socket_result(
+                _empty_socket(baseline, row, layout[0], position)
+                if problem is None and layout is not None else None,
+                problem,
+            ))
+            for position in spec.sockets
+        ]
+    return result

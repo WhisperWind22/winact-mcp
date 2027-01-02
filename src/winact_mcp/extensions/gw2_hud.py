@@ -20,6 +20,11 @@ PositiveId = Annotated[int, Field(strict=True, gt=0)]
 RGB = Annotated[list[Annotated[int, Field(ge=0, le=255)]], Field(min_length=3, max_length=3)]
 _MAX_STATE_SKEW = .5
 _ENGINEER, _MECHANIST = 3, 70
+_RESOURCE_IDENTITIES = {
+    "life_force": (8, (0, 34, 60, 64, 76)),  # Necromancer, Reaper, Scourge, Harbinger, Ritualist
+    "adrenaline": (2, (0, 18, 61, 74)),  # Warrior, Berserker, Spellbreaker, Paragon; not Bladesworn's Flow
+    "initiative": (5, (0, 7, 58, 71, 77)),  # Thief, Daredevil, Deadeye, Specter, Antiquary
+}
 _VALUE_FIELDS = (
     "health", "barrier", "downed", "endurance", "target", "target_name", "defiance_bar", "defiance_state",
     "skills", "profession_resource", "effects", "skyscale_flight_pct", "skyscale_endurance_pct",
@@ -102,6 +107,27 @@ class State(_Model, Generic[T]):
     signature: Signature
 
 
+class ProfessionBar(_Model):
+    kind: Literal["life_force", "adrenaline"]
+    meter: BarRegion = Field(description="Calibrate the full visible fill range, not one stage of a multi-stage bar.")
+
+
+InitiativePoints = Annotated[int, Field(ge=0, le=15)]
+
+
+class InitiativeIndicators(_Model):
+    kind: Literal["initiative"]
+    panel: Signature = Field(description="Positive evidence of the initiative display independent of its count.")
+    states: list[State[InitiativePoints]] = Field(
+        min_length=1, max_length=32,
+        description="Positive signatures of exact displayed counts across the pip row, including evidence for zero.",
+    )
+
+
+ProfessionResource = Annotated[ProfessionBar | InitiativeIndicators, Field(discriminator="kind")]
+MechStates = Annotated[list[State[Literal["deployed", "ready_to_deploy", "unavailable"]]], Field(max_length=6)]
+
+
 class Skill(_Model):
     slot: Label
     states: list[State[Literal["ready", "cooldown", "unavailable"]]] = Field(min_length=1, max_length=6)
@@ -141,8 +167,9 @@ class HudLayout(_Model):
         default_factory=list, max_length=8,
     )
     skills: list[Skill] = Field(default_factory=list, max_length=15)
-    profession_resource: list[State[Literal["deployed", "ready_to_deploy", "unavailable"]]] = Field(
-        default_factory=list, max_length=6, description="Only for Mechanist: Jade Mech readiness/deployment indicators.",
+    profession_resource: MechStates | ProfessionResource = Field(
+        default_factory=list,
+        description="Mechanist state signatures, a life_force or adrenaline bar, or initiative count signatures.",
     )
     effects: list[Effect] = Field(default_factory=list, max_length=24)
 
@@ -150,8 +177,14 @@ class HudLayout(_Model):
     def _layout(self) -> HudLayout:
         if ("profession" in self.model_fields_set) != ("spec" in self.model_fields_set):
             raise ValueError("set profession and spec together, or omit both for Mechanist")
-        if self.profession_resource and (self.profession, self.spec) != (_ENGINEER, _MECHANIST):
-            raise ValueError("profession_resource calibration is only supported for Mechanist")
+        resource = self.profession_resource
+        if isinstance(resource, list):
+            if resource and (self.profession, self.spec) != (_ENGINEER, _MECHANIST):
+                raise ValueError("a profession_resource state list is only supported for Mechanist")
+        else:
+            profession, specs = _RESOURCE_IDENTITIES[resource.kind]
+            if self.profession != profession or self.spec not in specs:
+                raise ValueError(f"{resource.kind} calibration is incompatible with this profession and spec")
         if self.hud.region.overlaps(self.minimap.region):
             raise ValueError("HUD and minimap landmarks must be independent")
         if len({s.slot for s in self.skills}) != len(self.skills):
@@ -161,6 +194,13 @@ class HudLayout(_Model):
         reads = [r for r in (self.health, self.barrier, self.endurance, self.target_name, self.defiance_bar)
                  if r is not None]
         signatures = [self.hud, self.minimap, *self.loading]
+        if isinstance(resource, ProfessionBar):
+            reads.append(resource.meter)
+        elif isinstance(resource, InitiativeIndicators):
+            signatures.append(resource.panel)
+            signatures.extend(s.signature for s in resource.states)
+        else:
+            signatures.extend(s.signature for s in resource)
         if self.skyscale:
             if (self.skyscale.region.width, self.skyscale.region.height) != (180, 100):
                 raise ValueError("Skyscale arc calibration requires a 180×100 crop")
@@ -169,7 +209,7 @@ class HudLayout(_Model):
             signatures.append(r.panel)
             if isinstance(r, NumericRegion) and r.zero is not None:
                 signatures.append(r.zero)
-        for states in (self.downed, self.target, self.defiance_state, self.profession_resource):
+        for states in (self.downed, self.target, self.defiance_state):
             signatures.extend(s.signature for s in states)
         signatures.extend(s.signature for skill in self.skills for s in skill.states)
         signatures.extend(s.signature for effect in self.effects for s in effect.states)
@@ -270,6 +310,24 @@ class HudFrame:
         return self.evidence(source, reading, region=field.region, confidence=ocr.confidence,
                              reason="unreadable" if reading is None else None)
 
+    def _profession_resource(self, profile: HudLayout, language: Language, deadline: float,
+                             mounted_reason: str | None) -> dict[str, Any]:
+        if mounted_reason:
+            return self.evidence("frame", reason=mounted_reason)
+        resource = profile.profession_resource
+        if isinstance(resource, ProfessionBar):
+            reading = self.read(resource.meter, language, deadline)
+            reading.update(resource=resource.kind, unit="percent")
+            return reading
+        if isinstance(resource, InitiativeIndicators):
+            reading = (self.choice(resource.states) if self.matches(resource.panel) else
+                       self.evidence("calibrated_pixels", region=resource.panel.region, reason="panel_unverified"))
+            reading.update(resource=resource.kind, unit="points")
+            return reading
+        if (profile.profession, profile.spec) != (_ENGINEER, _MECHANIST):
+            return self.evidence("frame", reason="unsupported_profession_resource")
+        return self.choice(resource)
+
     def _combat_readout(self, fields: dict[str, Any]) -> dict[str, Any]:
         """Summarize visibility, never permission to act or target hostility."""
         missing = {name: fields[name]["reason"]
@@ -359,9 +417,6 @@ class HudFrame:
         skills = {s.slot: self.choice(s.states) for s in profile.skills} if not mounted_reason else {}
         effects = {e.name: self.choice(e.states) for e in profile.effects}
         defiance = self.evidence("frame", reason=target_reason) if target_reason else self.choice(profile.defiance_state)
-        resource_reason = mounted_reason or (
-            "unsupported_profession_resource" if (profession, spec) != (_ENGINEER, _MECHANIST) else None
-        )
         fields = {
             "health": read(profile.health, mounted_reason),
             "barrier": read(profile.barrier, mounted_reason),
@@ -373,8 +428,7 @@ class HudFrame:
                 "bar_absent" if defiance["value"] == "absent" else None)),
             "defiance_state": defiance,
             "skills": group(skills, mounted_reason),
-            "profession_resource": self.evidence("frame", reason=resource_reason) if resource_reason else
-            self.choice(profile.profession_resource),
+            "profession_resource": self._profession_resource(profile, language, deadline, mounted_reason),
             "effects": group(effects),
             "skyscale_flight_pct": self.evidence("frame", reason="not_skyscale"),
             "skyscale_endurance_pct": self.evidence("frame", reason="not_skyscale"),

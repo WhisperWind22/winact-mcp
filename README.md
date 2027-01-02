@@ -35,7 +35,7 @@ Use a fresh screenshot or UIA bounds, then supply coordinates and a window handl
 The default `full` profile exposes 52 tools, or 55 with the `wow`, `ufo` and
 `native` extensions enabled. [Compact profiles](docs/usage.md#compact-profiles)
 use `structuredContent` and load advanced help on demand: `--tool-profile desktop`
-exposes 27 tools, `poe2` 45, `gw2` 42, `wow` 21 and `diagnostics` 10.
+exposes 27 tools, `poe2` 45, `gw2` 43, `wow` 21 and `diagnostics` 10.
 `--tool-profile observe` exposes 10 observation/status tools, or 13 with the
 separate `semantic` extension. Semantic reads require both `stdio` and `observe`
 and cannot be added to the full profile. Input and file access need explicit

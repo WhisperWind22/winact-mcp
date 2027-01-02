@@ -25,7 +25,7 @@ from winact_mcp.core.sequence import (
 )
 from winact_mcp.extensions.cursor import EquipmentCursorMotion, GemMotion
 from winact_mcp.extensions.cursor_calibration import CursorCalibrations, EmptyCursorCalibration, EmptyCursorCheck
-from winact_mcp.extensions.gem_socket import SupportSocket, skill_reader, support_socket_evidence
+from winact_mcp.extensions.gem_socket import SupportSocket, SupportSockets, skill_reader, support_socket_evidence
 from winact_mcp.extensions.equipment_motion import EquipmentMotion, RecoveryIdentity
 from winact_mcp.extensions.inventory_panel import StashBinding, StashCell, bind_stash, recheck_stash
 from winact_mcp.extensions.transfer_background import EmptyPositions
@@ -808,6 +808,10 @@ class _Checked(CheckedSession):
                      recovery_operation_id: Annotated[str | None, Field(pattern=r"^[0-9a-f]{32}$", description=(
                          "Read-only diagnostics for an owned pending inventory transfer, with a fresh observe. "
                          "A candidate at one probe does not establish holding or authorize input."
+                     ))] = None,
+                     gem_support_sockets: Annotated[SupportSockets | None, Field(description=(
+                         "Review unlocked-empty evidence for multiple support sockets in one visible named PoE2 skill row. "
+                         "Position 5 is uncalibrated. Never sends or authorizes input."
                      ))] = None) -> ToolResultEnvelope:
         from winact_mcp.extensions.cursor import (
             GemMotionUnsettled, cursor_evidence, equipment_cursor_motion_evidence,
@@ -819,22 +823,24 @@ class _Checked(CheckedSession):
             try:
                 baseline = None
                 generation = None
+                support_review = gem_support_socket or gem_support_sockets
                 if keep_socket_diagnostic and gem_support_socket is None:
                     raise FrameRefusal("socket_diagnostic_requires_socket")
                 if recovery_operation_id is not None and any(value is not None for value in
                         (source, empty_reference, calibrate_empty, verify_empty, gem_motion, gem_empty_row,
-                         gem_support_socket, equipment_cursor_motion)):
+                         support_review, equipment_cursor_motion)):
                     raise FrameRefusal("invalid_cursor_calibration_arguments")
                 if equipment_cursor_motion is not None and (source is None or any(value is not None for value in
-                        (empty_reference, calibrate_empty, verify_empty, gem_motion, gem_empty_row, gem_support_socket))):
+                        (empty_reference, calibrate_empty, verify_empty, gem_motion, gem_empty_row, support_review))):
                     raise FrameRefusal("invalid_equipment_cursor_arguments")
                 if gem_motion is not None and (source is None or empty_reference is not None
                                                or calibrate_empty is not None or verify_empty is not None):
                     raise FrameRefusal("invalid_gem_motion_arguments")
-                if ((gem_empty_row is not None or gem_support_socket is not None)
+                if ((gem_empty_row is not None or support_review is not None)
                         and (any(value is not None for value in
                                  (source, empty_reference, calibrate_empty, verify_empty, gem_motion))
-                             or (gem_empty_row is not None and gem_support_socket is not None))):
+                             or (gem_empty_row is not None and support_review is not None)
+                             or (gem_support_socket is not None and gem_support_sockets is not None))):
                     raise FrameRefusal("invalid_gem_motion_arguments")
                 if verify_empty is not None:
                     generation = self._cursor_lease_generation(control_lease_token)
@@ -887,16 +893,16 @@ class _Checked(CheckedSession):
                                   if gem_motion.support_socket is not None else None)
                     data = gem_motion_evidence(self.target, first, second, source, gem_motion, original=original,
                                                pause=lambda: inputs.sleep(self.context, .05), read_skill=read_skill)
-                elif gem_empty_row is not None or gem_support_socket is not None:
+                elif gem_empty_row is not None or support_review is not None:
                     self.scans.require_idle()
                     generation = self._cursor_lease_generation(control_lease_token)
                     if self.lease.recovery_pending() or any(inputs.registry(self.context).snapshot()["counts"].values()):
                         raise FrameRefusal("manual_recovery_required")
                     frame = self._cursor_observation(frame_id, generation, require_target=True)
-                    if gem_support_socket is not None:
+                    if support_review is not None:
                         data = support_socket_evidence(
                             CheckedAction(self.context, self.target, frame, control_lease_token, 0, {}),
-                            gem_support_socket,
+                            support_review,
                         )
                         if keep_socket_diagnostic and data.get("socket_effect_region"):
                             self._authorize("screenshot", control_lease_token)

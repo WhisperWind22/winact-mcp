@@ -1,5 +1,5 @@
 {
-  "expected_tool_count": 104,
+  "expected_tool_count": 105,
   "exposure_modes": {
     "all": [
       {
@@ -13460,6 +13460,41 @@
               ],
               "title": "SupportSocket",
               "type": "object"
+            },
+            "SupportSockets": {
+              "additionalProperties": false,
+              "properties": {
+                "row": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Full native 751×170 skills row in frame coordinates."
+                },
+                "skill": {
+                  "description": "Exact displayed name of the installed main skill.",
+                  "maxLength": 96,
+                  "minLength": 1,
+                  "title": "Skill",
+                  "type": "string"
+                },
+                "sockets": {
+                  "description": "Distinct one-based support sockets; excludes the main skill.",
+                  "items": {
+                    "maximum": 5,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "maxItems": 5,
+                  "minItems": 1,
+                  "title": "Sockets",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "row",
+                "sockets",
+                "skill"
+              ],
+              "title": "SupportSockets",
+              "type": "object"
             }
           },
           "properties": {
@@ -13544,6 +13579,18 @@
               ],
               "default": null,
               "description": "Read-only check of one unlocked empty support socket in a named PoE2 skill row."
+            },
+            "gem_support_sockets": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SupportSockets"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Review unlocked-empty evidence for multiple support sockets in one visible named PoE2 skill row. Position 5 is uncalibrated. Never sends or authorizes input."
             },
             "keep_socket_diagnostic": {
               "default": false,
@@ -22871,13 +22918,35 @@
                   "type": "integer"
                 },
                 "profession_resource": {
-                  "description": "Only for Mechanist: Jade Mech readiness/deployment indicators.",
-                  "items": {
-                    "$ref": "#/$defs/State_Literal__deployed____ready_to_deploy____unavailable___"
-                  },
-                  "maxItems": 6,
-                  "title": "Profession Resource",
-                  "type": "array"
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/State_Literal__deployed____ready_to_deploy____unavailable___"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
+                    {
+                      "discriminator": {
+                        "mapping": {
+                          "adrenaline": "#/$defs/ProfessionBar",
+                          "initiative": "#/$defs/InitiativeIndicators",
+                          "life_force": "#/$defs/ProfessionBar"
+                        },
+                        "propertyName": "kind"
+                      },
+                      "oneOf": [
+                        {
+                          "$ref": "#/$defs/ProfessionBar"
+                        },
+                        {
+                          "$ref": "#/$defs/InitiativeIndicators"
+                        }
+                      ]
+                    }
+                  ],
+                  "description": "Mechanist state signatures, a life_force or adrenaline bar, or initiative count signatures.",
+                  "title": "Profession Resource"
                 },
                 "skills": {
                   "items": {
@@ -22951,6 +23020,37 @@
               "title": "HudLayout",
               "type": "object"
             },
+            "InitiativeIndicators": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "initiative",
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "panel": {
+                  "$ref": "#/$defs/Signature",
+                  "description": "Positive evidence of the initiative display independent of its count."
+                },
+                "states": {
+                  "description": "Positive signatures of exact displayed counts across the pip row, including evidence for zero.",
+                  "items": {
+                    "$ref": "#/$defs/State_Annotated_int__FieldInfo_annotation_NoneType__required_True__metadata__Ge_ge_0___Le_le_15_____"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "title": "States",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "panel",
+                "states"
+              ],
+              "title": "InitiativeIndicators",
+              "type": "object"
+            },
             "NumericRegion": {
               "additionalProperties": false,
               "properties": {
@@ -22986,6 +23086,29 @@
                 "region"
               ],
               "title": "NumericRegion",
+              "type": "object"
+            },
+            "ProfessionBar": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "life_force",
+                    "adrenaline"
+                  ],
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "meter": {
+                  "$ref": "#/$defs/BarRegion",
+                  "description": "Calibrate the full visible fill range, not one stage of a multi-stage bar."
+                }
+              },
+              "required": [
+                "kind",
+                "meter"
+              ],
+              "title": "ProfessionBar",
               "type": "object"
             },
             "Rectangle": {
@@ -23077,6 +23200,26 @@
                 "states"
               ],
               "title": "Skill",
+              "type": "object"
+            },
+            "State_Annotated_int__FieldInfo_annotation_NoneType__required_True__metadata__Ge_ge_0___Le_le_15_____": {
+              "additionalProperties": false,
+              "properties": {
+                "signature": {
+                  "$ref": "#/$defs/Signature"
+                },
+                "value": {
+                  "maximum": 15,
+                  "minimum": 0,
+                  "title": "Value",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "value",
+                "signature"
+              ],
+              "title": "State[Annotated[int, FieldInfo(annotation=NoneType, required=True, metadata=[Ge(ge=0), Le(le=15)])]]",
               "type": "object"
             },
             "State_Literal__active____locked____recharging____absent___": {
@@ -23731,13 +23874,35 @@
                   "type": "integer"
                 },
                 "profession_resource": {
-                  "description": "Only for Mechanist: Jade Mech readiness/deployment indicators.",
-                  "items": {
-                    "$ref": "#/$defs/State_Literal__deployed____ready_to_deploy____unavailable___"
-                  },
-                  "maxItems": 6,
-                  "title": "Profession Resource",
-                  "type": "array"
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/$defs/State_Literal__deployed____ready_to_deploy____unavailable___"
+                      },
+                      "maxItems": 6,
+                      "type": "array"
+                    },
+                    {
+                      "discriminator": {
+                        "mapping": {
+                          "adrenaline": "#/$defs/ProfessionBar",
+                          "initiative": "#/$defs/InitiativeIndicators",
+                          "life_force": "#/$defs/ProfessionBar"
+                        },
+                        "propertyName": "kind"
+                      },
+                      "oneOf": [
+                        {
+                          "$ref": "#/$defs/ProfessionBar"
+                        },
+                        {
+                          "$ref": "#/$defs/InitiativeIndicators"
+                        }
+                      ]
+                    }
+                  ],
+                  "description": "Mechanist state signatures, a life_force or adrenaline bar, or initiative count signatures.",
+                  "title": "Profession Resource"
                 },
                 "skills": {
                   "items": {
@@ -23811,6 +23976,37 @@
               "title": "HudLayout",
               "type": "object"
             },
+            "InitiativeIndicators": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "initiative",
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "panel": {
+                  "$ref": "#/$defs/Signature",
+                  "description": "Positive evidence of the initiative display independent of its count."
+                },
+                "states": {
+                  "description": "Positive signatures of exact displayed counts across the pip row, including evidence for zero.",
+                  "items": {
+                    "$ref": "#/$defs/State_Annotated_int__FieldInfo_annotation_NoneType__required_True__metadata__Ge_ge_0___Le_le_15_____"
+                  },
+                  "maxItems": 32,
+                  "minItems": 1,
+                  "title": "States",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "kind",
+                "panel",
+                "states"
+              ],
+              "title": "InitiativeIndicators",
+              "type": "object"
+            },
             "NumericRegion": {
               "additionalProperties": false,
               "properties": {
@@ -23846,6 +24042,29 @@
                 "region"
               ],
               "title": "NumericRegion",
+              "type": "object"
+            },
+            "ProfessionBar": {
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "life_force",
+                    "adrenaline"
+                  ],
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "meter": {
+                  "$ref": "#/$defs/BarRegion",
+                  "description": "Calibrate the full visible fill range, not one stage of a multi-stage bar."
+                }
+              },
+              "required": [
+                "kind",
+                "meter"
+              ],
+              "title": "ProfessionBar",
               "type": "object"
             },
             "Rectangle": {
@@ -23937,6 +24156,26 @@
                 "states"
               ],
               "title": "Skill",
+              "type": "object"
+            },
+            "State_Annotated_int__FieldInfo_annotation_NoneType__required_True__metadata__Ge_ge_0___Le_le_15_____": {
+              "additionalProperties": false,
+              "properties": {
+                "signature": {
+                  "$ref": "#/$defs/Signature"
+                },
+                "value": {
+                  "maximum": 15,
+                  "minimum": 0,
+                  "title": "Value",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "value",
+                "signature"
+              ],
+              "title": "State[Annotated[int, FieldInfo(annotation=NoneType, required=True, metadata=[Ge(ge=0), Le(le=15)])]]",
               "type": "object"
             },
             "State_Literal__active____locked____recharging____absent___": {
@@ -25524,6 +25763,103 @@
             "text"
           ],
           "title": "ImageToolResultEnvelope",
+          "type": "object"
+        }
+      },
+      {
+        "description": "Estimate approaching textures in two foreground crops during manual forward motion. No input or proof of clearance.",
+        "inputSchema": {
+          "properties": {
+            "hwnd": {
+              "description": "Positive native window handle from a fresh window_list or active_window result; do not reuse it after the window is replaced.",
+              "exclusiveMinimum": 0,
+              "title": "Hwnd",
+              "type": "integer"
+            },
+            "pid": {
+              "description": "Expected GW2 process ID, not the overlay PID.",
+              "exclusiveMinimum": 0,
+              "maximum": 4294967295,
+              "title": "Pid",
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "description": "Reply detail. Never suppresses errors or uncertain delivery.",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid"
+          ],
+          "title": "gw2_scene_probeArguments",
+          "type": "object"
+        },
+        "name": "gw2_scene_probe",
+        "outputSchema": {
+          "additionalProperties": false,
+          "description": "Stable structuredContent envelope for migrated JSON-string tools.\n\n``text`` preserves the legacy compatibility string promised by the migration\nmatrix, while ``data`` carries object-shaped structured details for new MCP\nclients. ``annotations`` remain descriptive metadata and never authorize a\nsensitive action.",
+          "properties": {
+            "compatibility": {
+              "additionalProperties": true,
+              "title": "Compatibility",
+              "type": "object"
+            },
+            "data": {
+              "additionalProperties": true,
+              "title": "Data",
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Error"
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Lease Remaining Ms",
+              "type": "integer"
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "text": {
+              "title": "Text",
+              "type": "string"
+            },
+            "tool": {
+              "title": "Tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "tool",
+            "text"
+          ],
+          "title": "ToolResultEnvelope",
           "type": "object"
         }
       }
@@ -43526,6 +43862,128 @@
         }
       },
       {
+        "description": "Estimate approaching textures in two foreground crops during manual forward motion. No input or proof of clearance.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "pid": {
+              "exclusiveMinimum": 0,
+              "maximum": 4294967295,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_scene_probe",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
         "description": "Show full parameter help, defaults and advanced options for one listed tool. No execution.",
         "inputSchema": {
           "additionalProperties": false,
@@ -55901,6 +56359,12 @@
               ]
             },
             "gem_support_socket": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "gem_support_sockets": {
               "type": [
                 "object",
                 "null"
@@ -86461,6 +86925,22 @@
       "name": "gw2_preview_review",
       "order": 100051,
       "output_schema_status": "mcp_image_explicit",
+      "security_gate": "explicit opt-in; telemetry never authorizes input; launch requires policy and allowlist"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "capture",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "gw2",
+      "name": "gw2_scene_probe",
+      "order": 100052,
+      "output_schema_status": "structured_content_v1",
       "security_gate": "explicit opt-in; telemetry never authorizes input; launch requires policy and allowlist"
     }
   ]

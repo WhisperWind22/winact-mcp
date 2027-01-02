@@ -170,7 +170,33 @@ def test_combat_readout_separates_visibility_from_control_and_skill_availability
     assert set(readout["warnings"]) == {"text_focus", "competitive", "focus_lost"}
 
 
-def test_necromancer_common_hud_is_visible_but_resource_evidence_is_unsupported(desktop):
+@pytest.mark.parametrize("profession,spec,kind", [(8, 34, "life_force"), (2, 0, "adrenaline")])
+def test_profession_bar_needs_visible_fill_and_background(desktop, profession, spec, kind):
+    desktop.state.update(profession=profession, spec=spec)
+    layout = _layout(profession=profession, spec=spec, profession_resource={"kind": kind, "meter": _BAR})
+    desktop.pixels = _screen(_HUD, _MINIMAP)
+    desktop.pixels[34:38, 18:22] = _BAR["filled"]
+    desktop.pixels[34:38, 22:30] = _BAR["empty"]
+    tool = desktop.tools["gw2_hud"]
+    field = _data(tool(_HWND, _PID, [layout]))["fields"]["profession_resource"]
+    assert (field["resource"], field["unit"], field["value"]) == (kind, "percent", 33.33)
+    desktop.pixels[34:38, 18:30] = 0
+    assert _data(tool(_HWND, _PID, [layout]))["fields"]["profession_resource"]["value"] is None
+
+
+def test_initiative_distinguishes_zero_from_hidden_and_conflicting_counts(desktop):
+    desktop.state.update(profession=5, spec=0)
+    zero, full = _signature(3, 12, 36), _signature(39, 12, 42)
+    resource = {"kind": "initiative", "panel": _READY,
+                "states": [{"value": 0, "signature": zero}, {"value": 12, "signature": full}]}
+    layout = _layout(profession=5, spec=0, profession_resource=resource)
+    for marks, expected in [([zero], None), ([_READY, zero], 0), ([_READY, zero, full], None)]:
+        desktop.pixels = _screen(_HUD, _MINIMAP, *marks)
+        field = _data(desktop.tools["gw2_hud"](_HWND, _PID, [layout]))["fields"]["profession_resource"]
+        assert field["value"] == expected and field["unit"] == "points"
+
+
+def test_necromancer_common_hud_without_resource_calibration(desktop):
     desktop.state.update(profession=8, spec=0, game_focus=True, text_focus=False, competitive=False)
     alive, effect = _signature(3, 12, 36), _signature(39, 12, 42)
     layout = _layout(profession=8, spec=0, downed=[{"value": False, "signature": alive}],

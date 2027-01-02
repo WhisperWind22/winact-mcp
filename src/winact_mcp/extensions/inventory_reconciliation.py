@@ -8,7 +8,7 @@ from winact_mcp.extensions.slot_vision import held_evidence, tiled_slot_match
 from winact_mcp.state.frames import Point, Rectangle
 
 if TYPE_CHECKING:
-    from winact_mcp.tools.inventory_diff import Entry, Snapshot
+    from winact_mcp.tools.inventory_diff import CopyEvidence, Entry, Snapshot
 
 
 _CURRENCY = {
@@ -59,6 +59,30 @@ def _changes(before: Snapshot, after: Snapshot) -> tuple[set[str], set[str]]:
     return entries, unknown
 
 
+def _coverage(snapshot: Snapshot, entry: Entry) -> str:
+    cells = entry.cells()
+    if cells <= snapshot.empty:
+        return "empty"
+    if any(f"c{x+1}r{y+1}" in snapshot.probes for x, y in cells):
+        return "unresolved"
+    return "occupied"
+
+
+def _other_matches(source: Entry, copied: CopyEvidence, snapshot: Snapshot,
+                   excluded: set[str] | None) -> dict[str, str]:
+    matches = {}
+    for key, entry in snapshot.entries.items():
+        if excluded is not None and key in excluded:
+            continue
+        other = snapshot.copies.get(key)
+        if other is not None:
+            if (other.identity, other.count) == (copied.identity, copied.count):
+                matches[key] = "matching_copy"
+        elif entry.visual == source.visual:
+            matches[key] = "matching_visual_only"
+    return matches
+
+
 def _space(panel: Snapshot, source: Entry, destination_id: str | None) -> str:
     box = source.footprint
     if destination_id is not None:
@@ -103,7 +127,7 @@ def reconcile_panels(source_before: Snapshot, source_after: Snapshot, dest_befor
                      source_id: str, destination_id: str | None, holding: bool | None) -> dict[str, Any]:
     result: dict[str, Any] = {"task_result": "unknown", "kind": "unknown", "input_sent": False,
                               "replay_authorized": False, "holding_item": holding,
-                              "visual_equality_verifies_properties": False}
+                              "visual_equality_verifies_properties": False, "instance_identity_verified": False}
 
     def finish(reason: str, status: str = "unknown", kind: str = "unknown", **details: Any) -> dict[str, Any]:
         return {**result, "task_result": status, "kind": kind, "reason": reason, **details}
@@ -117,13 +141,47 @@ def reconcile_panels(source_before: Snapshot, source_after: Snapshot, dest_befor
     old, old_unknown = _changes(source_before, source_after)
     new, new_unknown = _changes(dest_before, dest_after)
     result.update(source_changed_ids=sorted(old | old_unknown), destination_changed_ids=sorted(new | new_unknown))
+    source_coverage = _coverage(source_after, source)
+    source_size = source.footprint.width, source.footprint.height
+    destination_observations = {}
+    for key in sorted(new & dest_after.entries.keys()):
+        entry = dest_after.entries[key]
+        prior_copy = dest_before.copies.get(key) if key in dest_before.entries else None
+        later = dest_after.copies.get(key)
+        destination_observations[key] = {
+            "before_coverage": _coverage(dest_before, entry),
+            "same_size_as_source": (entry.footprint.width, entry.footprint.height) == source_size,
+            "same_visual_as_source": entry.visual == source.visual,
+            "fresh_description_matches_source": None if later is None else later.identity == copied.identity,
+            "stack_size_before": prior_copy.count if prior_copy is not None else None,
+            "stack_size_after": later.count if later is not None else None,
+            "fresh_copy_before": prior_copy is not None,
+        }
+    snapshots = {
+        "source_before": source_before, "source_after": source_after,
+        "destination_before": dest_before, "destination_after": dest_after,
+    }
+    # Changed destination footprints are reported separately, never assumed to
+    # be the arrival just because they match the selected source.
+    exclusions = {"source_before": {source_id}, "source_after": {source_id}, "destination_after": new}
+    other_matches = {role: matches for role, snapshot in snapshots.items()
+                     if (matches := _other_matches(source, copied, snapshot, exclusions.get(role)))}
+    result["panel_evidence"] = {
+        "source_after_coverage": source_coverage,
+        "source_after_fresh_copy": source_id in source_after.entries and source_id in source_after.copies,
+        "source_stack_size_before": copied.count,
+        "destination_observations": destination_observations,
+        "other_matching_footprints": other_matches,
+        "unresolved_cell_counts": {role: len(snapshot.probes) for role, snapshot in snapshots.items() if snapshot.probes},
+        "changed_unresolved_cell_ids": {"source": sorted(old_unknown), "destination": sorted(new_unknown)},
+    }
     if old_unknown or new_unknown:
         return finish("changed_unresolved_cells")
     if old - {source_id}:
         return finish("unrelated_source_change")
     if holding is None:
         return finish("cursor_unverified")
-    cleared = source.cells() <= source_after.empty
+    cleared = source_coverage == "empty"
     if holding:
         if cleared and not new:
             return finish("source_on_cursor", kind="pickup_only")
@@ -136,14 +194,8 @@ def reconcile_panels(source_before: Snapshot, source_after: Snapshot, dest_befor
             return finish(reason, "mismatch", "not_moved")
         return finish("source_not_proved_empty")
     # Without observed continuity, duplicate copies cannot name an instance.
-    if copied.count is None:
-        for snapshot in (source_before, dest_before):
-            for entry in snapshot.entries.values():
-                if snapshot is source_before and entry.id == source_id:
-                    continue
-                other = snapshot.copies.get(entry.id)
-                if (other.identity == copied.identity if other else entry.visual == source.visual):
-                    return finish("duplicate_item")
+    if copied.count is None and other_matches:
+        return finish("duplicate_item")
     if not new:
         return finish("destination_change_missing")
     if copied.currency == "transmutation_shard" and copied.count is not None and destination_id is None:
@@ -161,12 +213,14 @@ def reconcile_panels(source_before: Snapshot, source_after: Snapshot, dest_befor
     if destination is None or later is None:
         return finish("destination_footprint_or_copy_missing")
     result["destination"] = destination.detail()
-    if (source.footprint.width, source.footprint.height) != (destination.footprint.width, destination.footprint.height):
+    if (destination.footprint.width, destination.footprint.height) != source_size:
         return finish("destination_footprint_mismatch")
     if copied.identity != later.identity:
         return finish("destination_identity_mismatch")
     prior = dest_before.entries.get(key)
-    if prior is None and destination.cells() <= dest_before.empty and later.count == copied.count:
+    if prior is None and destination_observations[key]["before_coverage"] == "empty" and later.count == copied.count:
+        if other_matches:
+            return finish("duplicate_item")
         return finish("both_panels_and_cursor_verified", "verified", "move")
     if prior is not None and prior.footprint == destination.footprint and copied.count is not None:
         earlier = dest_before.copies.get(key)

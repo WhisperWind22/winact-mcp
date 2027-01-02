@@ -418,7 +418,11 @@ def test_gem_support_socket_checks_one_named_socket_without_input(case, monkeypa
 
         monkeypatch.setattr(type(d.policy), 'allow_tool', policy)
 
+    reads = 0
+
     def ocr(pixels, **_):
+        nonlocal reads
+        reads += 1
         assert not denied_ocr, 'denied OCR reached its backend'
         assert pixels.shape == (43, 225, 3)
         if case == 'changed_during_ocr':
@@ -461,6 +465,14 @@ def test_gem_support_socket_checks_one_named_socket_without_input(case, monkeypa
                 from io import BytesIO
                 from PIL import Image
                 assert Image.open(BytesIO(base64.b64decode(images[0].data))).size == (24, 24)
+                before = reads
+                review, _ = await call('cursor_state', frame_id=initial, control_lease_token=d.token,
+                                       gem_support_sockets=dict(row=row, sockets=[5, 2, 1], skill='Ghost Dance'))
+                assert reads == before + 1 and not d.events and not review['data']['transfer_authorized']
+                sockets = review['data']['sockets']
+                assert [(s['socket'], s['target_empty']) for s in sockets] == [(5, None), (2, True), (1, None)]
+                assert sockets[1]['socket_region'] == data['socket_region']
+                assert all('socket_region' not in s for s in (sockets[0], sockets[2]))
             else:
                 assert data['target_empty'] is None and 'socket_region' not in data
                 assert data['target_reason'] == {

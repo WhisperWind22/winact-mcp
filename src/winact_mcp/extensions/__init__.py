@@ -204,6 +204,7 @@ _BUILTINS = (
             ExtensionTool("gw2_upgrade_review", "Compare slot selection and replacement warning before confirmation. Never upgrades.", 100049, "capture", read_only=True, image=True),
             ExtensionTool("gw2_slots_review", "Compare both slots, panel and filters; hidden items are not empty slots.", 100050, "capture", read_only=True, image=True),
             ExtensionTool("gw2_preview_review", "Compare preview model and window position against calibrated views.", 100051, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_scene_probe", "Estimate approaching textures in two foreground crops during manual forward motion. No input or proof of clearance.", 100052, "capture", read_only=True),
         ),
     ),
 )

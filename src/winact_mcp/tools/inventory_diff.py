@@ -553,9 +553,9 @@ class InventoryDiff:
         return data
 
     def reconcile(self, transfer: Transfer, token: str, target: FrameTarget) -> dict[str, Any]:
-        def unknown(reason: str) -> dict[str, Any]:
+        def unknown(reason: str, **details: Any) -> dict[str, Any]:
             return {"task_result": "unknown", "kind": "unknown", "reason": reason, "input_sent": False,
-                    "replay_authorized": False, "holding_item": None}
+                    "replay_authorized": False, "holding_item": None, "instance_identity_verified": False, **details}
 
         owner = sha256(token.encode()).digest()
         try:
@@ -574,7 +574,9 @@ class InventoryDiff:
                 return unknown("inventory_panels_overlap")
             source = src0.entries.get(transfer.source_id)
             if source is None or transfer.source_id not in src0.copies:
-                return unknown("source_footprint_or_copy_missing")
+                return unknown("source_footprint_or_copy_missing", panel_evidence={
+                    "source_before_gap": "footprint_missing" if source is None else "fresh_copy_missing",
+                })
             controls = (src0.grid, dst0.grid, src0.tab_guard, dst0.tab_guard)
             panel_guards = {src0.tab_guard, dst0.tab_guard}
             for snapshot in (src0, src1, dst0, dst1):

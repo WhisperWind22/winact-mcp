@@ -11,10 +11,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, StrictBool, StrictInt
 
+from winact_mcp.backends.capture import CaptureBackendUnavailableError, CaptureRegion
+from winact_mcp.core.action_engine import ActionTargetMismatchError
+from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.core.vision import require_read
-from winact_mcp.extensions.gw2_state import measure_turn, read_state, skyscale_motion
+from winact_mcp.extensions import gw2_scene
+from winact_mcp.extensions.gw2_state import _sample_error, measure_turn, read_state, skyscale_motion
 from winact_mcp.schemas import ImageToolResultEnvelope, ToolResultEnvelope
-from winact_mcp.state.frames import FrameRefusal, Rectangle
+from winact_mcp.state.frames import Frame, FrameRefusal, Rectangle
 from winact_mcp.tools import gw2_hud, gw2_review, gw2_routes, windows
 from winact_mcp.tools.checked_images import _image
 from winact_mcp.tools.context import ToolContext
@@ -83,6 +87,61 @@ def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:
                 state['skyscale_motion'] = motion
         previous = state
         return _result('gw2_state', state)
+
+    def gw2_scene_probe(hwnd: Hwnd, pid: Pid) -> ToolResultEnvelope:
+        """Estimate visual expansion during manual forward travel. No input, stored images or clearance claims."""
+        tool = 'gw2_scene_probe'
+        data: dict[str, Any] = {'input_sent': False, 'status': 'unknown', 'clearance': 'unknown'}
+        try:
+            require_read(context, tool)
+            if not all(context.check_policy(name, {'hwnd': hwnd, 'pid': pid}) for name in ('active_window', 'gw2_state')):
+                raise FrameRefusal('policy_denied')
+            window = context.backends['active_window']()
+            if (window.get('hwnd') != hwnd or window.get('process_id') != pid or not window.get('visible')
+                    or window.get('minimized') or not window.get('rect')
+                    or basename(window.get('process') or '').casefold() not in _CLIENTS):
+                raise FrameRefusal('target_mismatch')
+            bounds = CaptureRegion.from_mapping(window['rect'])
+            w, h = min(1024, bounds.width // 2), min(576, bounds.height // 2)
+            if w < 256 or h < 144:
+                raise FrameRefusal('window_too_small')
+            region = Rectangle(left=(bounds.width - w) // 2, top=(bounds.height - h) // 2, width=w, height=h)
+            local = Rectangle(left=0, top=0, width=w, height=h)
+            target = _target(context)
+
+            def sample() -> tuple[dict[str, Any], Frame]:
+                state = read_state(pid, 300)
+                if reason := _sample_error((state,)):
+                    raise FrameRefusal(reason)
+                frame = target.observe(hwnd, region, actionable=False, visible_regions=(local,))
+                if (frame.window.pid != pid or frame.window.bounds != bounds
+                        or basename(frame.window.process).casefold() not in _CLIENTS):
+                    raise FrameRefusal('target_mismatch')
+                if not 0 <= frame.captured_at - state['observed_at'] <= .15:
+                    raise FrameRefusal('telemetry_not_fresh')
+                return state, frame
+
+            before, first = sample()
+            time.sleep(.18)
+            target.check(first)
+            after, last = sample()
+            target.check(first)
+            if last.window != first.window:
+                raise FrameRefusal('target_changed')
+            if reason := _sample_error((before, after)):
+                raise FrameRefusal(reason)
+            elapsed = last.captured_at - first.captured_at
+            if not .15 <= elapsed <= .5:
+                raise FrameRefusal('sample_interval_unverified')
+            data.update(elapsed_ms=round(elapsed * 1000), observed_at=last.captured_at)
+            if reason := gw2_scene.motion_reason(before, after):
+                data['reason'] = reason
+            else:
+                data.update(gw2_scene.expansion(first.pixels, last.pixels))
+            return _result(tool, data)
+        except (FrameRefusal, CaptureBackendUnavailableError, DisplayTopologyUnavailable,
+                ActionTargetMismatchError, ImportError, OSError) as exc:
+            return _result(tool, data, _error(exc))
 
     def gw2_turn_sample(hwnd: Hwnd, pid: Pid, region: Rectangle,
                         phase: Literal['before', 'turned', 'stepped'],
@@ -156,4 +215,5 @@ def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:
         return _result(tool, {**result.data, 'ready': None, 'next': 'observe_new_hwnd_and_wait_for_hud'}, result.error)
 
     return {'gw2_state': gw2_state, 'gw2_turn_sample': gw2_turn_sample, 'gw2_launch': gw2_launch,
+            'gw2_scene_probe': gw2_scene_probe,
             **gw2_routes.handlers(context), **gw2_hud.handlers(context), **gw2_review.handlers(context)}

@@ -274,6 +274,11 @@ In a separate `inventory_diff` call, send the same lease token and top-level
 footprint ID). Add `destination_id` if you know the destination footprint.
 Do not include capture or attachment fields in that call. Read `task_result`
 and cursor evidence. It sends no input and cannot authorize a retry or move.
+`panel_evidence` separates source coverage, changed destination footprints,
+unresolved cells and other matches by description or artwork alone.
+`fresh_description_matches_source: null` means no fresh destination copy,
+not a mismatch. A verified move describes changes across panels, not a
+unique item instance. Ambiguous duplicate placements remain `unknown`.
 
 To check a listing, use `compare_items` with a top-level `listing_check`
 instead of the offline `before` and `after` item copies. Neither phase sends
@@ -557,6 +562,31 @@ if the process cannot read it. Check the bottle and user session first.
 `target_mismatch` means the mapped PID differs; `stale` means no fresh tick
 was confirmed. Do not infer a position or game readiness from either.
 
+#### One supervised GW2 acceptance run
+
+Use one session and one results sheet. Mark each row **pass**, **fail** or
+**not exercised**, with the observed value or refusal reason. Split rows by
+mode, profession or mount where applicable. Do not count missing calibrations,
+locked mounts or unavailable panels as passes. Keep the character under manual
+control. Start in a safe PvE area with room to turn and a known short path.
+
+| Stage | Evidence required |
+| --- | --- |
+| Connection | Check `server_info`, build and tools. If already running, skip launch. Bind the foreground HWND/PID to two advancing `gw2_state` ticks on the expected map. |
+| Ground | Check `gw2_hud` against visible health, target, skills and profession resource. At a dummy compare the target and cooldowns after a manual skill, then deselect. Wait for combat to end. |
+| Steering | Use the three `gw2_turn_sample` phases below for each angle and camera mode. Record course error and drift separately. Stop before stepping if the turn fails. |
+| Navigation | Record, export, plan and retrace the short route. Compare guidance, deviation, arrival and an exclusion zone. Compare `gw2_scene_probe` on forward travel and at rest. At a known door check both calibrated views and stalled guidance without forcing a collision. |
+| Mounts | Repeat steering on Raptor and Skyscale. Compare flight and endurance with the HUD, signed rise on climb/descent, hover and touchdown with the visible scene. |
+| Transition | At a known portal check loading and two destination-ready ticks. Rebind if the client changed. |
+| Panels | Compare paired slot, preview, upgrade and Trading Post reviews below. Use reversible UI changes only; do not buy, apply upgrades or move valuables for this run. |
+| Finish | Stop any recording, release the lease, check held inputs and record missing cases. Repeat only failed or missing rows with fresh evidence. |
+
+Abort movement on lost focus, stale telemetry, unexpected combat or a changed
+target. Recheck the connection before resuming. A pass on Windows does not
+verify CrossOver; record platform and UI scale with the results.
+
+#### GW2 measurement details
+
 * `gw2_state(pid)` reads the existing [MumbleLink mapping](https://wiki.guildwars2.com/wiki/API:MumbleLink)
   alongside Blish HUD. Each read waits for a changed tick (default 500 ms).
   `unavailable`, `stale`, `loading` and `target_mismatch` are not positions.
@@ -578,6 +608,14 @@ was confirmed. Do not infer a position or game readiness from either.
   `camera_offset_deg` in the parent state. Neither a stationary
   sample nor a turn proves a collision. Missing evidence is not zero motion. Use the
   game view to distinguish flight from climbing terrain or resting on ground.
+* `gw2_scene_probe(hwnd,pid)` needs no route or image template. While moving
+  forward manually, keep the camera and zoom fixed. It compares two central
+  foreground crops, returning apparent expansion in textured left, center
+  and right sectors above the avatar. `rapid_expansion` flags at least 10%
+  growth over `elapsed_ms`, not proximity in metres. Missing sectors are
+  unknown. Animation, camera zoom or a moving object can mimic approach.
+  A static scene, low texture or a turn does not prove a clear path or a
+  collision. The probe sends no input, returns no pixels and is direct-only.
 * For an optional launch, allowlist one absolute Steam.exe path under
   `[launch_app].allowed_targets` and call `gw2_launch(confirm=true)`. It requests
   only App 1284210. Recheck the new HWND and PID after the launcher. A running
@@ -643,11 +681,16 @@ was confirmed. Do not infer a position or game readiness from either.
   unknown. Missing or ambiguous evidence is unknown. The Mechanist panel
   is not the mount panel. `combat_readout.coverage` summarizes basic visibility:
   health, downed state, endurance, target presence (and name if selected),
-  configured skill slots, mech state, combat and focus/competitive flags.
+  configured skill slots, profession resource, combat and focus/competitive flags.
   Defaults target Mechanist (`profession=3`, `spec=70`). Supply both IDs in
   the layout for another profession, e.g. `profession=8`, `spec=0` for core
-  Necromancer. An exact match is required for on-foot readings. Only Mechanist
-  has a profession resource reader; other professions report partial coverage.
+  Necromancer. An exact match is required for on-foot readings. For
+  `profession_resource`, keep the Mechanist state list, or supply
+  `{kind: "life_force", meter}` for Necromancer or `{kind: "adrenaline", meter}`
+  for Warrior (not Bladesworn). Calibrate the full bar, not one stage;
+  the result is percent fill. Thief uses `{kind: "initiative", panel, states}`
+  with separate panel evidence and exact count signatures (0–15 points).
+  Zero needs positive evidence. Missing calibration means partial coverage.
   `partial` lists missing evidence and `missing_reasons`; `unavailable` explains why the on-foot
   layout cannot be used. Check warnings separately. `complete` can mean no
   target and every configured skill on cooldown. It does not establish range,
@@ -1669,9 +1712,11 @@ positions 1–4 is calibrated; position 5 is unverified. Locked, occupied or unk
 artwork and unreadable names do not count as empty. A peripheral redraw
 outside the protected header, panel marks and socket band can trigger two
 passive reads within the existing deadline. Both must match the original
-row. This does not repeat a click or extend the lease. Before pickup, repeat
-this read-only check for each visible candidate using its own socket number
-and a fresh observation after any scroll or layout change. Only
+row. This does not repeat a click or extend the lease. Before pickup, use
+`cursor_state` with `gem_support_sockets: {row, sockets: [2, 1, 5], skill}`
+to check distinct positions together. Results in `sockets` follow request
+order and share the row and name checks. `keep_socket_diagnostic` requires
+single-socket mode. Observe again after a scroll or layout change. Only
 `target_empty: true` is a positive result; keep the socket number and skill
 with the result. For a held cut support
 gem, use `gem_motion.support_socket` in place of `gem_motion.empty_row`.
