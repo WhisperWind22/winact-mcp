@@ -212,7 +212,7 @@ def test_gate_requires_positive_scene_match_and_stationary_view(monkeypatch, anc
     lease = SimpleNamespace(operation=nullcontext, check_expiry=lambda: None, validate=lambda **_: {"ok": True})
     monkeypatch.setattr(tools.inputs, "lease", lambda _: lease)
     target = SimpleNamespace(observe=lambda *_args, **_kwargs: frame, check=lambda *_: None)
-    monkeypatch.setattr(gw2_obstacles, "_target", lambda _: target)
+    monkeypatch.setattr(gw2_obstacles, "frame_target", lambda _: target)
     guide = tools.handlers(ToolContext(backends={"gw2_routes": store}))["gw2_route_guidance"]
     result = guide(imported["route_id"], 0, 7, obstacle_view=view).data
     assert result["obstacle_evidence"]["status"] == expected
@@ -305,7 +305,7 @@ def test_vendor_needs_both_ocr_fields_and_reconfirmed_position(monkeypatch, prom
     monkeypatch.setattr(routes, "sample", lambda *_: next(rows))
     monkeypatch.setattr(tools.time, "sleep", lambda _: None)
     monkeypatch.setattr(tools.inputs, "lease", lambda _: lease)
-    monkeypatch.setattr(tools, "_target", lambda _: target)
+    monkeypatch.setattr(tools, "frame_target", lambda _: target)
     result = tools.handlers(ctx)["gw2_route_guidance"](imported["route_id"], 0, 7, screen_evidence=screen)
     assert result.data["arrival_status"] == expected
     if ending_x == 25:

@@ -15,17 +15,16 @@ from winact_mcp.backends.focus_preview import FocusPreview, Window
 from winact_mcp.backends.task_view import (
     desktop_idle, open_task_view, select_preview_on_taskbar, task_tile, task_view_transition,
 )
-from winact_mcp.backends.win32 import _WindowUnavailable
+from winact_mcp.backends.win32 import WindowUnavailable
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import InputSecurityError
-from winact_mcp.core.frame_target import FrameTarget
+from winact_mcp.core.capture import frame_target
 from winact_mcp.core.operation_cancel import check_cancelled
 from winact_mcp.policy import public_redacted
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Rectangle
 from winact_mcp.tools.context import ToolContext
-from winact_mcp.tools.observe import _capture_frame
 
 _TOOL = "window_activate"
 _TTL = 45
@@ -176,7 +175,7 @@ class FocusRecovery:
                     raise FrameRefusal("focus_budget_expired")
                 try:
                     row = active()
-                except _WindowUnavailable as exc:
+                except WindowUnavailable as exc:
                     if exc.public_code not in {"no_foreground", "foreground_changed"}:
                         raise
                 else:
@@ -206,7 +205,7 @@ class FocusRecovery:
                 break
             try:
                 row = active()
-            except _WindowUnavailable as exc:
+            except WindowUnavailable as exc:
                 if exc.public_code not in {"no_foreground", "foreground_changed"}:
                     break
             else:
@@ -217,7 +216,7 @@ class FocusRecovery:
                         confirmed = active()
                         stable = (_identity(confirmed) == target and confirmed.get("visible")
                                   and not confirmed.get("minimized"))
-                    except _WindowUnavailable:
+                    except WindowUnavailable:
                         stable = False
                     if not stable:
                         raise FrameRefusal("focus_lost_again")
@@ -382,7 +381,7 @@ class FocusRecovery:
                 raise FrameRefusal("visual_confirmation_required")
             if not all(self.context.check_policy(name, {}) for name in ("observe", "screenshot")):
                 raise FrameRefusal("policy_denied")
-            check = FrameTarget(self.context.backends, lambda r: _capture_frame(self.context, region=r.as_monitor()))
+            check = frame_target(self.context)
             region = state.dialog.region
             current = check.observe(foreground[0], region, actionable=False, visible_regions=(tile_bounds(region),))
             if current.region != state.screen or current.window.generation != state.topology:
@@ -407,7 +406,7 @@ class FocusRecovery:
             return reply("not_confirmed", str(exc))
         except ControlLeaseExpiredError:
             return reply("not_confirmed", "control_lease_expired")
-        except _WindowUnavailable as exc:
+        except WindowUnavailable as exc:
             return reply("not_confirmed", exc.public_code)
         except InputSecurityError as exc:
             return reply("not_confirmed", exc.status.lower())

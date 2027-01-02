@@ -18,6 +18,7 @@ from .extensions import (
     TOOL_PROFILES,
     ExtensionGate,
 )
+from .extensions.game_profiles import GAME_PROFILES
 from .schemas import (
     BINARY_TOOL_RESULT_OUTPUT_SCHEMA,
     IMAGE_TOOL_RESULT_OUTPUT_SCHEMA,
@@ -60,12 +61,7 @@ _GAME_TOOLS = frozenset({
 _PROFILE_TOOLS = {
     "observe": _OBSERVE_TOOLS,
     "desktop": _DESKTOP_TOOLS,
-    "poe2": _GAME_TOOLS,
-    "gw2": _GAME_TOOLS,
-    "wow": _GAME_TOOLS | {
-        "screen_info", "screenshot", "hit_test", "click", "hotkey", "scroll",
-        "mouse_move_relative",
-    },
+    **{game.name: _GAME_TOOLS | game.extra_tools for game in GAME_PROFILES},
     "diagnostics": frozenset({
         "server_info", "screen_info", "capture_diagnostics", "input_status",
         "control_lease_status", "diagnostics_log_status", "diagnostics_log_tail",

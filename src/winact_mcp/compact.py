@@ -17,6 +17,7 @@ from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 from pydantic import ValidationError
 
 from .core.timing import stage_times
+from .extensions.game_projections import GAME_EXAMPLES, GAME_OPTIONS, project_game_data, project_game_schema
 from .schemas import CompactResult, ToolResultEnvelope, full_response
 from .state.control_state import ControlLeaseManager
 from .tool_documentation import COMPACT_TOOL_DESCRIPTIONS
@@ -37,8 +38,7 @@ _ADVANCED = frozenset({
     "original_ref", "export_json", "deduplicate",
 })
 _EXAMPLES: dict[str, dict[str, Any]] = {
-    "inspect_many": {"capture_tooltips": True, "delay_ms": 350},
-    "inspect_item": {"allow_ownerless": False},
+    **GAME_EXAMPLES,
     "hover_scan": {"columns": 2, "delay_ms": 350},
     "click": {"post_settle_ms": 200},
     "drag": {"move_steps": 12},
@@ -172,73 +172,19 @@ def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | Non
             short["node_columns"] = columns
             short["node_rows"] = [[row[key] for key in columns] for row in nodes]
             return short
-    if minimal and name == "gw2_state":
-        return {k: v for k, v in data.items() if k not in {"avatar_front", "camera_front", "tick_changed_at"}}
-    if minimal and name == "gw2_route_guidance" and data.get("guidance_status") == "on_trail":
-        # Keep arrival, hazards, signed deviation and the next cue. Static route
-        # geometry and the underlying XYZ are available in compact/full replies.
-        return {k: v for k, v in data.items() if k not in {
-            "position", "next_point", "section_length_m", "progress_m", "recorded_mount_index",
-        }}
-    if minimal and name == "gw2_route_record" and "points" in data:
-        columns = ("position", "elapsed_s", "tick", "mount_index", "marks")
-        short = {k: v for k, v in data.items() if k != "points"}
-        short["point_columns"] = columns
-        short["point_rows"] = [[row[k] for k in columns] for row in data["points"]]
-        return short
-    if minimal and name == "gw2_hud" and "fields" in data:
-        # A single frame timestamps every reading. Keep unknowns, reasons and partial evidence.
-        fields = {
-            key: {k: v for k, v in row.items() if k not in {"captured_at", "region"}}
-            for key, row in data["fields"].items()
-        }
-        return {**data, "fields": fields}
     if name == "read_regions" and data.get("confirmed"):
         return {"confirmed": True, "regions": [
             {k: v for k, v in row.items() if k in {"id", "value", "confidence", "fields"}
              or not minimal and (k in {"status", "region"} or k == "text" and v != row["value"])}
             for row in data["regions"]
         ]}
-    if name == "grid_scan" and data.get("snapshot_id") and "occupancy" in data:
-        # The occupancy matrix already names every empty cell. Never infer
-        # usable space from estimates; keep explicit evidence in that case.
-        omitted = set() if data.get("occupancy_estimated") else {"empty_cells"}
-        if minimal:
-            omitted.update(("occupancy", "footprints", "points"))
-        grid = data["grid"]
-        total = grid["size"] ** 2 if "size" in grid else grid["columns"] * grid["rows"]
-        every_cell = len(data["changed_cells"]) == total
-        if every_cell:
-            omitted.add("changed_cells")
-        projected = {k: v for k, v in data.items() if k not in omitted}
-        if every_cell:
-            projected["all_cells_changed"] = True
-        return projected
     if name == "observe" and minimal:
         return {k: v for k, v in data.items() if k not in {"process", "title", "window_rect", "topology_generation"}}
     if name == "session_metrics" and minimal and "totals" in data:
         return {k: v for k, v in data.items() if k != "tools"}
     if name in {"operation_results", "session_metrics"}:
         return data
-    if name == "inspect_many" and token and data.get("results"):
-        rows = data["results"]
-        # A failed point need not expand every successful description. Keep
-        # failed rows and image evidence intact, and live details retrievable.
-        if minimal or (len(rows) > 1 and data.get("effect_verified") and not data.get("retry_indices")):
-            keys = ("id", "index", "usable", "owner_verified", "confirmation", "text_ref", "history_ref")
-            data = {**data, "results": [
-                {key: row[key] for key in keys if key in row}
-                if row.get("usable") and row.get("text_ref") and "text" in row and "image_status" not in row
-                else {key: value for key, value in row.items() if key not in {"item", "x", "y"}}
-                if minimal and row.get("status") == "ok" and row.get("text_ref") and "image_status" not in row
-                else row for row in rows
-            ]}
-            # Minimal clients save each page. The cumulative index remains
-            # on the live operation, not repeated on every subsequent page.
-            if minimal or (data.get("requested") == len(rows) and data.get("confirmed") == len(rows)
-                           and all("text" in row and "image_status" not in row for row in rows)):
-                for key in ("confirmed_indices", "confirmed_refs", "tool"):
-                    data.pop(key, None)
+    data = project_game_data(name, data, minimal=minimal, leased=bool(token))
     if data.get("effect_verified") is not True or not token or not data.get("operation_id"):
         return data
     receipt = data.get("action_receipt") or {}
@@ -321,8 +267,8 @@ class LeaseMCP(FastMCP):
             result["examples"] = {"observe": {"hwnd": 100, "capture_mode": "id_only"},
                                   "session_metrics": {}, "server_info": {"known_schemas": {}}}
         if "keypress_checked" in self._catalog:
-            from .core.gestures import _KEYS, _MODIFIERS
-            result.update(keys=sorted(_KEYS), modifiers=sorted(_MODIFIERS))
+            from .core.gestures import SUPPORTED_KEYS, SUPPORTED_MODIFIERS
+            result.update(keys=sorted(SUPPORTED_KEYS), modifiers=sorted(SUPPORTED_MODIFIERS))
         return result
 
     def reply_handler(self, handler: ToolHandler) -> ToolHandler:
@@ -512,8 +458,8 @@ class CompactMCP(LeaseMCP):
                 advanced = (properties.keys() & _ADVANCED) - set(schema.get("required", ()))
                 if tool.name == "type_text_checked":
                     advanced.discard("method")
-                if tool.name == "inspect_many" and "limit" in properties:
-                    advanced.add("limit")
+                if options := GAME_OPTIONS.get(tool.name):
+                    advanced.update(properties.keys() & options)
                 defaults = self._defaults.get(tool.name, {})
                 visible = {k: v for k, v in properties.items() if k not in advanced}
                 documented = {**schema, "properties": dict(visible), "additionalProperties": False}
@@ -545,14 +491,6 @@ class CompactMCP(LeaseMCP):
                                           "items": {"type": "object"}, "description": "See tool_help(name)."}
                     if "guard" in visible:
                         visible["guard"] = {"type": ["object", "null"]}
-                elif tool.name == "gw2_route_record":
-                    # One generic object per union arm would make every request match
-                    # multiple oneOf branches after removing definitions in brief mode.
-                    tags = visible["request"]["discriminator"]["mapping"]
-                    visible["request"] = {"type": "object", "required": ["action"],
-                                          "properties": {"action": {"enum": list(tags)}}}
-                elif tool.name == "gw2_route_guidance":
-                    visible["screen_evidence"] = {"type": ["object", "null"]}
                 elif tool.name == "act_checked":
                     # Keep required rectangles usable in discovery without expanding
                     # the definitions of unrelated models.
@@ -562,6 +500,7 @@ class CompactMCP(LeaseMCP):
                             field = visible.get(name, {})
                             if field.get("$ref") == "#/$defs/Rectangle":
                                 visible[name] = rectangle
+                project_game_schema(tool.name, visible)
                 projected = _schema(projection, brief=True)
                 self._visible[tool.name] = tool.model_copy(update={
                     "description": description,

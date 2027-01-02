@@ -28,10 +28,10 @@ from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, Rectangle
 from winact_mcp.state.scan_results import Scan
-from winact_mcp.tools.observe import _json
+from winact_mcp.policy import public_json
 
 if TYPE_CHECKING:
-    from winact_mcp.tools.checked import _Checked
+    from winact_mcp.tools.checked import CheckedTools
 
 _TOOL = "execute_inventory_plan"
 _Coord = tuple[int, int]
@@ -212,7 +212,7 @@ class _Tab:
         state.locations[self.indices[item.id]] = item.column, item.row
 
 
-def _authorize(app: _Checked, token: str, dry_run: bool) -> None:
+def _authorize(app: CheckedTools, token: str, dry_run: bool) -> None:
     app._authorize(_TOOL, token)
     required: tuple[str, ...] = ("observe", "screenshot", "grid_scan", "plan_inventory")
     if not dry_run:
@@ -226,7 +226,7 @@ def _authorize(app: _Checked, token: str, dry_run: bool) -> None:
 
 
 class _Run:
-    def __init__(self, app: _Checked, op: CheckedAction, guard: Rectangle, controls: tuple[Rectangle, ...],
+    def __init__(self, app: CheckedTools, op: CheckedAction, guard: Rectangle, controls: tuple[Rectangle, ...],
                  tab: _Tab, data: dict[str, Any]) -> None:
         self.app = app
         self.token = op.token
@@ -353,7 +353,7 @@ class _Run:
 
 
 class PlanExecutor:
-    def __init__(self, app: _Checked) -> None:
+    def __init__(self, app: CheckedTools) -> None:
         self.app = app
         self.checkpoint: _Checkpoint | None = None
 
@@ -364,7 +364,7 @@ class PlanExecutor:
             try:
                 self.app._authorize(tool, control_lease_token)
                 data = self.app.move_journal.page(control_lease_token, offset)
-                return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
+                return ToolResultEnvelope(tool=tool, status="ok", text=public_json(data), data=data)
             except FrameRefusal as exc:
                 return ToolResultEnvelope(tool=tool, status="error", error=str(exc), text="{}")
 
@@ -462,4 +462,4 @@ class PlanExecutor:
                         app.scans.finish(scan)
                     app.history.record(frame_id, token, _TOOL, data, error)
         return ToolResultEnvelope(tool=_TOOL, status="error" if error else "ok", error=error,
-                                  data=data, text=_json(data))
+                                  data=data, text=public_json(data))

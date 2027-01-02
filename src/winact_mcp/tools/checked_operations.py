@@ -9,9 +9,9 @@ from pydantic import Field, StrictBool, StrictInt
 from winact_mcp.schemas import ImageToolResultEnvelope, ToolResultEnvelope
 from winact_mcp.state.frames import FrameRefusal
 from winact_mcp.state.scan_results import Scan
-from winact_mcp.tools.checked_images import _image
+from winact_mcp.tools.checked_images import image_result
 from winact_mcp.tools.checked_session import CheckedSession
-from winact_mcp.tools.observe import _json
+from winact_mcp.policy import public_json, structured_result
 
 HistoryId = Annotated[str, Field(description="Opaque operation ID; stored results are available without a control lease.")]
 ExportScan = Annotated[StrictBool, Field(description="Return the approved archival results as one checksummed JSON export.")]
@@ -36,7 +36,7 @@ class OperationTools:
                 data = self.session.history.lookup(token, frame_id, include_steps=include_steps)
             else:
                 data = {"operations": self.session.history.recent(token)}
-        return ToolResultEnvelope(tool=tool, status="ok", data=data, text=_json(data))
+        return ToolResultEnvelope(tool=tool, status="ok", data=data, text=public_json(data))
 
     def operation_status(
         self, frame_id: str, control_lease_token: str,
@@ -57,7 +57,7 @@ class OperationTools:
                     raise FrameRefusal("scan_not_running")
                 scan.cancelled = True
                 data = {**scan.progress(), "cancel_requested": True}
-                return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
+                return structured_result(tool, data)
             except FrameRefusal as exc:
                 return ToolResultEnvelope(tool=tool, status="error", error=str(exc), text="{}")
 
@@ -67,18 +67,18 @@ class OperationTools:
                           export_json: ExportScan = False) -> ImageToolResultEnvelope:
         tool = "operation_results"
         if not self.session.context.check_policy(tool, {}):
-            return _image(tool, {}, error="policy_denied")
+            return image_result(tool, {}, error="policy_denied")
         if (frame_id is None) == (operation_id is None):
-            return _image(tool, {}, error="invalid_result_identifier")
+            return image_result(tool, {}, error="invalid_result_identifier")
         if export_json and operation_id is None:
-            return _image(tool, {}, error="invalid_result_identifier")
+            return image_result(tool, {}, error="invalid_result_identifier")
         if ref is not None or refs is not None:
             if export_json or offset or (ref is not None and refs is not None):
-                return _image(tool, {}, error="invalid_references")
+                return image_result(tool, {}, error="invalid_references")
             if refs is not None and (not 1 <= len(refs) <= 20 or len(set(refs)) != len(refs)):
-                return _image(tool, {}, error="invalid_references")
+                return image_result(tool, {}, error="invalid_references")
         elif export_json and offset:
-            return _image(tool, {}, error="invalid_references")
+            return image_result(tool, {}, error="invalid_references")
         key = frame_id if frame_id is not None else cast(str, operation_id)
         with self.session.lease.operation():
             try:
@@ -95,7 +95,7 @@ class OperationTools:
                 assert control_lease_token is not None
                 return self._live_results(scan, control_lease_token, offset, ref, refs)
             except FrameRefusal as exc:
-                return _image(tool, {}, error=str(exc))
+                return image_result(tool, {}, error=str(exc))
 
     def _live_results(self, scan: Scan, control_lease_token: str, offset: int,
                       ref: str | None, refs: list[str] | None) -> ImageToolResultEnvelope:
@@ -105,22 +105,22 @@ class OperationTools:
                 self.session._authorize("screenshot", control_lease_token)
                 if any(key not in scan.observations for key in refs):
                     raise FrameRefusal("unknown_reference")
-                return _image(tool, {"historical": False, "results": [scan.observations[key] for key in refs]})
+                return image_result(tool, {"historical": False, "results": [scan.observations[key] for key in refs]})
             self.session._authorize("get_clipboard", control_lease_token)
             if any(key not in scan.texts for key in refs):
                 raise FrameRefusal("unknown_reference")
-            return _image(tool, {"historical": False,
+            return image_result(tool, {"historical": False,
                                  "results": [{"text_ref": key, "text": scan.texts[key]} for key in refs]})
         if ref is not None:
             if ref in scan.images:
                 self.session._authorize("screenshot", control_lease_token)
-                return _image(tool, {"image_ref": ref}, scan.images[ref])
+                return image_result(tool, {"image_ref": ref}, scan.images[ref])
             if ref in scan.texts:
                 self.session._authorize("get_clipboard", control_lease_token)
-                return _image(tool, {"historical": False, "text_ref": ref, "text": scan.texts[ref]})
+                return image_result(tool, {"historical": False, "text_ref": ref, "text": scan.texts[ref]})
             if ref in scan.observations:
                 self.session._authorize("screenshot", control_lease_token)
-                return _image(tool, {"historical": False, **scan.observations[ref]})
+                return image_result(tool, {"historical": False, **scan.observations[ref]})
             raise FrameRefusal("unknown_reference")
         if not 0 <= offset <= len(scan.rows):
             raise FrameRefusal("invalid_offset")
@@ -129,10 +129,10 @@ class OperationTools:
         else:
             self.session._authorize("screenshot", control_lease_token)
         if scan.details is not None and scan.tool == "inspect_item":
-            return _image(tool, {**scan.details, "historical": False})
+            return image_result(tool, {**scan.details, "historical": False})
         end = min(len(scan.rows), offset + 5)
         details = scan.details or {**scan.progress(), **scan.series()}
-        return _image(tool, {**details, "running": scan.running, "historical": False,
+        return image_result(tool, {**details, "running": scan.running, "historical": False,
                             "results": scan.rows[offset:end],
                             "next_offset": end if end < len(scan.rows) else None})
 
@@ -149,7 +149,7 @@ class OperationTools:
         results = data["results"]
         if export_json:
             exported = json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            return _image("operation_results", {"operation_id": operation_id, "historical": True, "fresh": False,
+            return image_result("operation_results", {"operation_id": operation_id, "historical": True, "fresh": False,
                                                 "json": exported,
                                                 "export_sha256": sha256(exported.encode()).hexdigest()})
         if ref is not None or refs is not None:
@@ -163,4 +163,4 @@ class OperationTools:
                 raise FrameRefusal("invalid_offset")
             data["results"] = results[offset:offset+5]
             data["next_offset"] = offset + 5 if offset + 5 < len(results) else None
-        return _image("operation_results", data)
+        return image_result("operation_results", data)

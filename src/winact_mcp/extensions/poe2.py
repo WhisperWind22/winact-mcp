@@ -6,23 +6,17 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from winact_mcp.extensions.game_profiles import POE2
+
 if TYPE_CHECKING:
     from winact_mcp.core.checked_action import CheckedAction, GuardMode
     from winact_mcp.state.frames import Point, Rectangle
 
-_EXECUTABLES = {
-    "pathofexile.exe",
-    "pathofexilesteam.exe",
-    "pathofexile_x64.exe",
-    "pathofexile_x64steam.exe",
-    "pathofexile2.exe",
-    "pathofexile2steam.exe",
-}
-_MAX_CHARS = 16_384
+MAX_ITEM_CHARS = 16_384
 _MAX_LINES = 128
 _MAX_LINE_CHARS = 512
 _INVALID = "invalid_item_format"
-_DIVIDER = "--------"
+ITEM_DIVIDER = "--------"
 _CLASS_LABELS = {"item class", "class", "класс предмета", "класс"}
 _RARITIES = {
     "rarity": {
@@ -44,7 +38,7 @@ _GEM_DETAIL = re.compile(
     r"(?:Right[- ]click|Щ[её]лкните правой кнопкой|Нажмите правой кнопкой)\b.*",
     re.IGNORECASE,
 )
-_REQUIREMENTS = {"requires", "requirements", "требуется", "требования"}
+ITEM_REQUIREMENTS = {"requires", "requirements", "требуется", "требования"}
 _CUT_GEM_CLASSES = {
     "skill gems", "support gems", "spirit gems", "камни умений", "камни поддержки", "камни духа",
 }
@@ -80,7 +74,7 @@ _WEAPONS = {
     "любое боевое оружие", "боевой посох", "лук", "арбалет", "копьё", "копье", "булава", "цеп", "топор",
     "меч", "кинжал", "жезл", "посох", "скипетр", "без оружия", "щит",
 }
-_ATTRIBUTES = {
+ITEM_ATTRIBUTES = {
     "level": "level", "уровень": "level", "ур": "level",
     "strength": "strength", "str": "strength", "сила": "strength", "сил": "strength",
     "dexterity": "dexterity", "dex": "dexterity", "ловкость": "dexterity", "ловк": "dexterity",
@@ -98,7 +92,7 @@ class ItemFormatError(ValueError):
 
 def matches_process(name: str) -> bool:
     """Match an executable basename, never a title, path or command line."""
-    return isinstance(name, str) and name.isascii() and name.lower() in _EXECUTABLES
+    return isinstance(name, str) and name.isascii() and name.lower() in POE2.executables
 
 
 def _field(line: str) -> tuple[str, str]:
@@ -127,7 +121,7 @@ def _add_requirement(requirements: dict[str, int], token: str) -> None:
         label, amount = words
         if label.isdecimal():
             label, amount = amount, label
-    key = _ATTRIBUTES.get(label.removesuffix("."))
+    key = ITEM_ATTRIBUTES.get(label.removesuffix("."))
     if key is None or key in requirements:
         raise ItemFormatError()
     requirements[key] = _number(amount, 100 if key == "level" else 9999)
@@ -164,10 +158,10 @@ def _header(lines: list[str], standard_only: bool) -> tuple[str | None, str | No
         raise ItemFormatError("unsupported_format")
     if index != 2 or len(lines) < 5:
         raise ItemFormatError()
-    divider = 3 if lines[3].strip() == _DIVIDER else 4
+    divider = 3 if lines[3].strip() == ITEM_DIVIDER else 4
     names = [line.strip() for line in lines[2:divider]]
-    if lines[divider].strip() != _DIVIDER or any(
-        not name or ":" in name or name == _DIVIDER for name in names
+    if lines[divider].strip() != ITEM_DIVIDER or any(
+        not name or ":" in name or name == ITEM_DIVIDER for name in names
     ):
         raise ItemFormatError()
     return item_class, rarity, names, divider + 1, False
@@ -181,7 +175,7 @@ def _reliquary_key(
         return False
     expected_rarity, name, usage = shape
     if ((rarity or "").casefold() != expected_rarity or not name.fullmatch(names[0])
-            or lines[-2].strip() != _DIVIDER or not usage.fullmatch(lines[-1].strip())):
+            or lines[-2].strip() != ITEM_DIVIDER or not usage.fullmatch(lines[-1].strip())):
         return False
     # The use instruction is evidence only in its own section, after nonempty lore.
     for index in range(body, len(lines) - 2):
@@ -199,7 +193,7 @@ def _validate_russian_support(lines: list[str], body: int) -> None:
     sections: list[list[str]] = [[]]
     for index in range(body, len(lines)):
         line = lines[index].strip()
-        if line == _DIVIDER:
+        if line == ITEM_DIVIDER:
             sections.append([])
         elif line:
             sections[-1].append(line)
@@ -228,7 +222,7 @@ def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
     """Parse one bounded English or Russian item copy without guessing missing levels."""
     if not isinstance(text, str) or not text:
         raise ItemFormatError("unsupported_format")
-    if len(text) > _MAX_CHARS:
+    if len(text) > MAX_ITEM_CHARS:
         raise ItemFormatError("text_limit_exceeded")
     if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text):
         raise ItemFormatError("malformed_text")
@@ -240,7 +234,7 @@ def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
     item_class, rarity, names, body, has_stat = _header(lines, standard_only)
     cut_gem = ((item_class or "").casefold() in _CUT_GEM_CLASSES
                and (rarity or "").casefold() in {"gem", "камень"} and _UNCUT.fullmatch(names[0]) is None)
-    if cut_gem and (len(names) != 1 or lines[-1].strip() == _DIVIDER):
+    if cut_gem and (len(names) != 1 or lines[-1].strip() == ITEM_DIVIDER):
         raise ItemFormatError()
     # These copies carry a category and a socket attribute cost, not a gem
     # level or character requirements. The title's tier is not a level.
@@ -262,7 +256,7 @@ def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
     multiline = False
     for raw in lines[body:]:
         line = raw.strip()
-        if not line or line == _DIVIDER:
+        if not line or line == ITEM_DIVIDER:
             if multiline and not requirements:
                 raise ItemFormatError()
             multiline = False
@@ -282,7 +276,7 @@ def parse_item(text: str, *, standard_only: bool = False) -> dict[str, Any]:
             if item_level is not None:
                 raise ItemFormatError()
             item_level = _number(value)
-        elif label in _REQUIREMENTS:
+        elif label in ITEM_REQUIREMENTS:
             # Cut gems can list character stats and weapon eligibility on separate lines.
             if cut_gem and not multiline and value.casefold() in _WEAPONS:
                 if weapon_seen:
@@ -340,14 +334,14 @@ _CURRENT_CHARGES = re.compile(
 
 
 @dataclass(frozen=True)
-class _ItemCopy:
+class ItemCopy:
     lines: tuple[str, ...]
     stable: tuple[str, ...]
     charge_index: int | None = None
     charges: int | None = None
 
 
-def _validated_copy(text: str) -> _ItemCopy:
+def validated_copy(text: str) -> ItemCopy:
     item = parse_item(text, standard_only=True)
     # Preserve whitespace and separators, including section boundaries. Only
     # the platform-specific newline encoding is irrelevant to stable identity.
@@ -358,29 +352,29 @@ def _validated_copy(text: str) -> _ItemCopy:
     # The display parser also accepts Unicode line/paragraph separators.
     # Keep them literal, but don't infer charge boundaries in such copies.
     if item["item_class"].casefold() not in _FLASK_CLASSES or "\u2028" in text or "\u2029" in text:
-        return _ItemCopy(lines, lines)
+        return ItemCopy(lines, lines)
 
-    divider = next(i for i, line in enumerate(lines) if line.strip() == _DIVIDER)
+    divider = next(i for i, line in enumerate(lines) if line.strip() == ITEM_DIVIDER)
     candidate = None
     for i in range(divider + 1, len(lines)):
         match = _CURRENT_CHARGES.fullmatch(lines[i])
         if not match:
             continue
         if candidate is not None:
-            return _ItemCopy(lines, lines)
+            return ItemCopy(lines, lines)
         candidate = (i, match)
     if candidate is None:
-        return _ItemCopy(lines, lines)
+        return ItemCopy(lines, lines)
     index, match = candidate
     group = "count" if match["count"] else "current"
     raw_count = match[group]
     count = int(raw_count)
     if raw_count != str(count) or (match["capacity"] and count > int(match["capacity"])):
-        return _ItemCopy(lines, lines)
+        return ItemCopy(lines, lines)
     start, end = match.span(group)
     # NUL cannot occur in a validated copy, so no literal property can collide.
     masked = lines[index][:start] + "\0" + lines[index][end:]
-    return _ItemCopy(lines, (*lines[:index], masked, *lines[index + 1:]), index, count)
+    return ItemCopy(lines, (*lines[:index], masked, *lines[index + 1:]), index, count)
 
 
 def inspect_at(op: CheckedAction, point: Point, guard: Rectangle, *, allow_ownerless: bool = False,

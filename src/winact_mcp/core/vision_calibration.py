@@ -36,7 +36,7 @@ _RESISTANCES = (
     r'chaos resistance|сопротивление хаосу|хаос',
 )
 _WEAPON_SETS = r'weapon sets?|комплект(?:ы|а)? оружия|набор(?:ы|а)? оружия'
-_PASSIVE_POINTS = (r'(?:(?:available|unspent) )?(?:passive (?:skill )?points|skill points)(?: available)?'
+PASSIVE_POINTS = (r'(?:(?:available|unspent) )?(?:passive (?:skill )?points|skill points)(?: available)?'
                    r'|(?:доступно )?очк(?:а|и|о|ов) (?:пассивных )?(?:умений|талантов)(?: доступно)?'
                    r'|осталось очков')
 _INVENTORY_LABELS = {
@@ -376,7 +376,7 @@ def _character_sections(lines: _Layout, heading: Rectangle, pixels: Any,
 
 
 def _passive_points(lines: _Layout, width: int, height: int, *, pad: int) -> NamedRegion | None:
-    label = rf'(?:{_PASSIVE_POINTS})'
+    label = rf'(?:{PASSIVE_POINTS})'
     combined = rf'(?:{label}[: ]+{_POINTS}|{_POINTS}\s+{label})'
     numbers = [box for text, box in lines if re.fullmatch(_POINTS, text)]
     matches: list[tuple[Rectangle, Rectangle | None]] = []

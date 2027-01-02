@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, TypeAdapter
 
-from winact_mcp.extensions.poe2 import _DIVIDER, _MAX_CHARS, _ItemCopy, _validated_copy
+from winact_mcp.extensions.poe2 import ITEM_DIVIDER, MAX_ITEM_CHARS, ItemCopy, validated_copy
 from winact_mcp.extensions.poe2_listing import COMPOSITION_KEY, ListingCheck, ListingChecks
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.frames import FrameRefusal
@@ -37,7 +37,7 @@ _history = TypeAdapter(_History)
 class SlotEvidence(_Evidence):
     position: ItemPosition
     state: Literal["item", "empty", "unknown"] = "unknown"
-    text: StrictStr | None = Field(default=None, max_length=_MAX_CHARS, repr=False)
+    text: StrictStr | None = Field(default=None, max_length=MAX_ITEM_CHARS, repr=False)
 
 
 class GemEvidence(_Evidence):
@@ -94,7 +94,7 @@ def _digest(value: str) -> str:
     return sha256(value.encode("utf-8")).hexdigest()
 
 
-def _line(item: _ItemCopy, i: int, header: int) -> dict[str, Any]:
+def _line(item: ItemCopy, i: int, header: int) -> dict[str, Any]:
     """Identify changed lines without copying untrusted modifiers into results."""
     raw = item.lines[i]
     line = raw.strip().casefold()
@@ -102,7 +102,7 @@ def _line(item: _ItemCopy, i: int, header: int) -> dict[str, Any]:
     result: dict[str, Any] = {"line": i + 1, "sha256": _digest(raw)}
     if header <= i < header + 3:
         kind = ("item_class", "rarity", "name")[i - header]
-    elif line == _DIVIDER:
+    elif line == ITEM_DIVIDER:
         kind = "divider"
     elif i == header + 3:
         kind = "base_type"
@@ -130,13 +130,13 @@ def _line(item: _ItemCopy, i: int, header: int) -> dict[str, Any]:
     return result
 
 
-def _diff(before: _ItemCopy, after: _ItemCopy) -> list[dict[str, Any]]:
+def _diff(before: ItemCopy, after: ItemCopy) -> list[dict[str, Any]]:
     if before.lines == after.lines:
         return []
 
     # Parsing skips leading whitespace and an optional BOM. Keep original
     # line numbers, but classify the header relative to its actual start.
-    def header(item: _ItemCopy) -> int:
+    def header(item: ItemCopy) -> int:
         return next(i for i, line in enumerate(item.lines) if line.removeprefix("\ufeff").strip())
 
     first, second = header(before), header(after)
@@ -152,8 +152,8 @@ def _diff(before: _ItemCopy, after: _ItemCopy) -> list[dict[str, Any]]:
     return changes
 
 
-_Before = Annotated[StrictStr, Field(max_length=_MAX_CHARS, description="First complete English or Russian item copy.")]
-_After = Annotated[StrictStr, Field(max_length=_MAX_CHARS, description="Second complete English or Russian item copy.")]
+_Before = Annotated[StrictStr, Field(max_length=MAX_ITEM_CHARS, description="First complete English or Russian item copy.")]
+_After = Annotated[StrictStr, Field(max_length=MAX_ITEM_CHARS, description="Second complete English or Russian item copy.")]
 _Start = Annotated[ItemPosition | None, Field(description="First observed slot, if known.")]
 _End = Annotated[ItemPosition | None, Field(description="Second observed slot, if known.")]
 _Movement = Annotated[_History | None, Field(description="Ordered observed positions; not proof of a move.")]
@@ -165,7 +165,7 @@ def compare_items(
 ) -> ToolResultEnvelope:
     """Compare stable item text and locate every changed line without returning raw text."""
     try:
-        first, second = _validated_copy(before), _validated_copy(after)
+        first, second = validated_copy(before), validated_copy(after)
         start = ItemPosition.model_validate(before_position) if before_position is not None else None
         end = ItemPosition.model_validate(after_position) if after_position is not None else None
         history = _history.validate_python(movement_history) if movement_history is not None else []
@@ -191,20 +191,20 @@ def compare_items(
 _SLOTS = ("equipped", "backpack", "reserved_return")
 
 
-def _copies(snapshot: LoadoutSnapshot) -> dict[str, _ItemCopy]:
+def _copies(snapshot: LoadoutSnapshot) -> dict[str, ItemCopy]:
     copies = {}
     for key in _SLOTS:
         slot = getattr(snapshot, key)
         if slot is None:
             continue
         if slot.state == "item":
-            copies[key] = _validated_copy(slot.text)
+            copies[key] = validated_copy(slot.text)
         elif slot.text is not None:
             raise ValueError("unexpected_slot_text")
     return copies
 
 
-def _observed_slots(snapshot: LoadoutSnapshot, copies: dict[str, _ItemCopy]) -> dict[str, Any]:
+def _observed_slots(snapshot: LoadoutSnapshot, copies: dict[str, ItemCopy]) -> dict[str, Any]:
     slots: dict[str, Any] = {"cursor": snapshot.cursor}
     for key in _SLOTS:
         slot: SlotEvidence | None = getattr(snapshot, key)

@@ -16,7 +16,7 @@ from winact_mcp.core.tooltip import find_tooltip, probe_tooltip, visible_framed_
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 
 
-def _delivery_match(op: CheckedAction, regions: tuple[Rectangle, ...], controls: tuple[Rectangle, ...],
+def delivery_match(op: CheckedAction, regions: tuple[Rectangle, ...], controls: tuple[Rectangle, ...],
                     tabs: tuple[Rectangle, ...] = (), *, exact: bool = False,
                     warn: Callable[[dict[str, Any]], None] | None = None) -> Callable[[Any, Any], bool]:
     """Use the actual failing crop from FrameTarget.validate, not a later recapture."""
@@ -168,7 +168,7 @@ def clear_initial_card(op: CheckedAction, explicit: tuple[Rectangle, ...],
     patches = tuple(frame.patch(*p) for p in points)
     checks = tuple(dict.fromkeys((safe, card, *controls, *patches)))
     op.execute(safe.center, checks, hover=True,
-               pixel_match=_delivery_match(op, checks, controls, tabs, exact=True))
+               pixel_match=delivery_match(op, checks, controls, tabs, exact=True))
     op.frame = replace(frame, cursor=frame.screen(safe.center))
     inputs.sleep(op.context, .12)
     old_card = card.crop(frame.pixels)
@@ -368,7 +368,7 @@ class ScanGuard:
     def _warn_changes(self, current: Any, point: Point) -> None:
         frame = self.op.frame
         regions = (*self.controls, frame.patch(*point))
-        match = _delivery_match(self.op, regions, self.controls, self._tabs, warn=self._warn)
+        match = delivery_match(self.op, regions, self.controls, self._tabs, warn=self._warn)
         for region in regions:
             match(region.crop(current), region.crop(frame.pixels))
 
@@ -470,7 +470,7 @@ class ScanGuard:
             regions = (*regions, self._native_source)
         warn = self._warn if self.guard_mode == "relaxed" else None
         self.op.execute(point, regions, before_copy=before_copy,
-                        pixel_match=_delivery_match(self.op, regions, self.controls, self._tabs, warn=warn))
+                        pixel_match=delivery_match(self.op, regions, self.controls, self._tabs, warn=warn))
         if self.guard_mode == "strict":
             # The before-copy sample has already proved this hovered patch.
             # Keep it even when the tooltip does not redraw after Ctrl+C.
@@ -658,7 +658,7 @@ class ScanGuard:
             self._refuse(self._parking[0], self._previous, "tooltip_overlap")
         if safe.center != self._point:
             op.execute(safe.center, self._visible, hover=True,
-                       pixel_match=_delivery_match(op, self._visible, self.controls, self._tabs))
+                       pixel_match=delivery_match(op, self._visible, self.controls, self._tabs))
             op.frame = replace(op.frame, cursor=op.frame.screen(safe.center))
             inputs.sleep(op.context, 0.12)
         self._restored(patch)
@@ -692,7 +692,7 @@ class ScanGuard:
             op, frame = self.op, self.op.frame
             regions = (*self.controls, frame.patch(*point))
             op.target.validate(frame, regions, (frame.screen(point),), frame.cursor, {},
-                               pixel_match=_delivery_match(op, regions, self.controls, self._tabs))
+                               pixel_match=delivery_match(op, regions, self.controls, self._tabs))
             inputs.lease(op.context).check_expiry()
             self._reset()
             return

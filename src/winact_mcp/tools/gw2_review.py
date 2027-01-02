@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from ntpath import basename
 import time
 from typing import Annotated, Any, cast
 
@@ -11,14 +10,15 @@ from pydantic import Field, StrictInt
 
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.frame_target import FrameTarget
+from winact_mcp.core.capture import frame_target
 from winact_mcp.core.item_evidence import ocr_session
 from winact_mcp.extensions import gw2_review as review
+from winact_mcp.extensions.game_profiles import GW2
 from winact_mcp.schemas import ImageToolResultEnvelope
 from winact_mcp.state.frames import Frame, FrameRefusal, FrameStore, Rectangle
-from winact_mcp.tools.checked_images import _capture_metadata, _image
+from winact_mcp.tools.checked_images import capture_metadata, image_result
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
-from winact_mcp.tools.observe import _capture_frame
 
 _TTL = 60
 _MAX_PANEL_PIXELS = 4_000_000
@@ -44,7 +44,7 @@ def _capture(target: FrameTarget, hwnd: int, layout: review.Layout) -> tuple[int
     started = time.time_ns() // 1_000_000
     frame = target.observe(hwnd, panel, actionable=False, ttl_seconds=_TTL,
                            visible_regions=(Rectangle(left=0, top=0, width=panel.width, height=panel.height),))
-    if basename(frame.window.process).casefold() not in {"gw2-64.exe", "gw2.exe"}:
+    if not GW2.matches_process(frame.window.process):
         raise FrameRefusal("not_guild_wars_2")
     return started, frame
 
@@ -91,7 +91,7 @@ def _compare(before: review.Observation, current: review.Observation, old: revie
 
 
 def _metadata(obs: review.Observation, layout: review.Layout, unix_ms: int, sheet_top: int) -> dict[str, Any]:
-    return {**_capture_metadata(obs.frame), "captured_unix_ms": unix_ms, "cursor": list(obs.frame.cursor),
+    return {**capture_metadata(obs.frame), "captured_unix_ms": unix_ms, "cursor": list(obs.frame.cursor),
             "layout_coordinate_space": "window_physical_px", "layout": layout.model_dump(),
             "sheet_panel": {"left": 0, "top": sheet_top, "width": obs.panel.width, "height": obs.panel.height},
             "fields": obs.fields}
@@ -103,7 +103,7 @@ def _window_matches(a: Frame, b: Frame) -> bool:
 
 def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
     lease = inputs.lease(ctx)
-    target = FrameTarget(ctx.backends, lambda region: _capture_frame(ctx, region=region.as_monitor()))
+    target = frame_target(ctx)
     frames = FrameStore(lease)
     baselines: dict[str, _Baseline] = {}
 
@@ -147,11 +147,11 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
                     target.check(frame)
                     key = frames.issue(frame, retain_image=True, actionable=False)
                     data["review_id"] = key
-                    result = _image(tool, data, frame.pixels)
+                    result = image_result(tool, data, frame.pixels)
                     if isinstance(result, ImageToolResultEnvelope):
                         frames.discard(key)
                         data.pop("review_id")
-                        return _image(tool, data, error="review_image_unavailable")
+                        return image_result(tool, data, error="review_image_unavailable")
                     baselines[key] = _Baseline(tool, layout, intent, current.fields, unix_ms)
                     while len(baselines) > 4:
                         baselines.pop(next(iter(baselines)))
@@ -184,17 +184,17 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
                     changes[name] = {"before": old, "after": new}
             data.update(before=_metadata(before, baseline.layout, baseline.unix_ms, 0),
                         after=_metadata(current, layout, unix_ms, offset), field_changes=changes)
-            result = _image(tool, data, pixels)
+            result = image_result(tool, data, pixels)
             if isinstance(result, ImageToolResultEnvelope):
                 data["confirmation_gate"] = "blocked"
-                return _image(tool, data, error="review_image_unavailable")
+                return image_result(tool, data, error="review_image_unavailable")
             return result
         except FrameRefusal as exc:
             data["confirmation_gate"] = "blocked"
-            return _image(tool, data, error=str(exc))
+            return image_result(tool, data, error=str(exc))
         except (ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError):
             data["confirmation_gate"] = "blocked"
-            return _image(tool, data, error="gw2_review_observation_unavailable")
+            return image_result(tool, data, error="gw2_review_observation_unavailable")
 
     def gw2_trading_post_review(hwnd: Hwnd, layout: review.TradingPostLayout, item: review.Item,
                                 quantity: review.Quantity, max_unit_copper: review.Money,

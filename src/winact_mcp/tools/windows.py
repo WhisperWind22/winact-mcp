@@ -11,7 +11,7 @@ from typing import Annotated, Any, cast
 
 from pydantic import Field, StrictInt
 
-from winact_mcp.backends.win32 import ForegroundRequestRefused, _WindowUnavailable
+from winact_mcp.backends.win32 import ForegroundRequestRefused, WindowUnavailable
 from winact_mcp.config.settings import is_path_allowed, normalize_policy_mode
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.action_engine import ActionPlan, InputSecurityError
@@ -206,6 +206,11 @@ def _launch_config(context: ToolContext) -> Mapping[str, Any]:
     return {}
 
 
+def launch_targets(context: ToolContext) -> list[Any]:
+    """Explicit application targets, excluding legacy and directory permissions."""
+    return _as_list(_launch_config(context).get("allowed_targets"))
+
+
 def _configured_roots(context: ToolContext) -> list[Path]:
     cfg = _launch_config(context)
     values = [*_as_list(cfg.get("allowed_roots")), *_as_list(context.config.get("launch_allowed_roots"))]
@@ -228,8 +233,7 @@ def _canonical_path_key(path: Path) -> str:
 
 
 def _configured_targets(context: ToolContext) -> set[str]:
-    cfg = _launch_config(context)
-    values = [*_as_list(cfg.get("allowed_targets")), *_as_list(context.config.get("launch_allowed_targets"))]
+    values = [*launch_targets(context), *_as_list(context.config.get("launch_allowed_targets"))]
     targets: set[str] = set()
     for item in values:
         raw = str(item).strip()
@@ -559,7 +563,7 @@ def _window_action(
         except ForegroundRequestRefused:
             foreground_refused = True
             raise
-        except _WindowUnavailable as exc:
+        except WindowUnavailable as exc:
             if op == "foreground":
                 activation_prevented = exc.public_code
             raise
@@ -616,7 +620,7 @@ def _window_action(
             return sanitized_error(tool, exc.status)
         except ForegroundRequestRefused:
             return _foreground_refusal("foreground_request_refused", {})
-        except _WindowUnavailable as exc:
+        except WindowUnavailable as exc:
             if op == "foreground":
                 return _foreground_refusal(exc.public_code, {})
             return _error(tool, exc)

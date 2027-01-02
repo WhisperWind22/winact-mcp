@@ -12,7 +12,7 @@ from mcp.client.sse import sse_client
 from mcp.client.streamable_http import streamable_http_client
 
 from tests.integration.test_checked_tools import Desktop, rect, run
-from winact_mcp.backends.win32 import ForegroundRequestRefused, _WindowUnavailable
+from winact_mcp.backends.win32 import ForegroundRequestRefused, WindowUnavailable
 from winact_mcp import deployment
 from winact_mcp.core.operation_cancel import OperationCancellation, operation_cancelled
 from winact_mcp.desktop_dispatch import DesktopDispatch
@@ -92,7 +92,7 @@ class FocusDesktop(Desktop):
     def active_window(self):
         if self.temporary_no_foreground:
             self.temporary_no_foreground = False
-            raise _WindowUnavailable("no_foreground")
+            raise WindowUnavailable("no_foreground")
         return super().active_window()
 
     def select_game(self, deadline):

@@ -39,7 +39,7 @@ def test_large_raw_frame_returns_bounded_png(pixel_format: str) -> None:
     assert image.type == "image"
     payload = base64.b64decode(image.data)
     assert image.mimeType == "image/png"
-    assert len(payload) <= observe._MAX_BINARY_BYTES
+    assert len(payload) <= observe.MAX_BINARY_BYTES
     with Image.open(io.BytesIO(payload)) as decoded:
         assert decoded.size == (2560, 1440)
         assert decoded.getpixel((0, 0)) == (
@@ -63,7 +63,7 @@ def test_malformed_large_frame_is_rejected(changes: dict[str, Any]) -> None:
 
 
 def test_encoded_payload_limit_still_applies(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(observe, "_MAX_BINARY_BYTES", 8)
+    monkeypatch.setattr(observe, "MAX_BINARY_BYTES", 8)
     with pytest.raises(ValueError, match="payload_too_large"):
         observe._png_or_raw_payload(frame())
 

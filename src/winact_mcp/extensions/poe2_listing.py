@@ -16,13 +16,13 @@ from winact_mcp.core.item_evidence import ocr_session
 from winact_mcp.core.tooltip import _changed
 from winact_mcp.core.vision import RegionReading, RegionRequest, RegionSpec, read_observed_regions, region_points
 from winact_mcp.extensions.grid_calibration import calibrate
-from winact_mcp.extensions.poe2 import _DIVIDER, _ItemCopy, _validated_copy, matches_process, parse_item
+from winact_mcp.extensions.poe2 import ITEM_DIVIDER, ItemCopy, validated_copy, matches_process, parse_item
 from winact_mcp.extensions.slot_vision import tiled_slot_match
 from winact_mcp.ocr.reading import Language, normalize_text
 from winact_mcp.state.frames import Frame, FrameRefusal, FrameWindow, Point, Rectangle
 
 if TYPE_CHECKING:
-    from winact_mcp.tools.checked import _Checked
+    from winact_mcp.tools.checked import CheckedTools
 
 # A one-shot composition handoff: the comparison factory is loaded before
 # checked.py. Only its own checked instance can resolve its evidence later.
@@ -126,7 +126,7 @@ class _Pending:
     language: Language
     source_operation_id: str
     source_tool: str
-    source: _ItemCopy
+    source: ItemCopy
     empty_slot: bytes
     shop_context: bytes
 
@@ -262,7 +262,7 @@ def _report(row: RegionReading, box: Rectangle, value: str | None) -> dict[str, 
             'status': row.status if value is not None or row.status != 'confirmed' else 'uncertain'}
 
 
-def _split_note(text: str) -> tuple[_ItemCopy, tuple[Decimal | None, Currency | None] | None]:
+def _split_note(text: str) -> tuple[ItemCopy, tuple[Decimal | None, Currency | None] | None]:
     lines = text.rstrip().splitlines()
     notes = [(i, line[marker.end():]) for i, raw in enumerate(lines)
              if (marker := _NOTE_LABEL.match(line := raw.strip()))]
@@ -274,19 +274,19 @@ def _split_note(text: str) -> tuple[_ItemCopy, tuple[Decimal | None, Currency | 
         lines.pop()
         match = _PRICE_NOTE.fullmatch(note)
         price = (_amount(match[1]), _currency(match[2])) if match else (None, None)
-    body = '\n'.join(lines).rstrip().removesuffix('\n' + _DIVIDER).rstrip()
-    return _validated_copy(body), price
+    body = '\n'.join(lines).rstrip().removesuffix('\n' + ITEM_DIVIDER).rstrip()
+    return validated_copy(body), price
 
 
 class ListingChecks:
     """One bounded pending check; no retained pixels, price notes or credentials."""
 
     def __init__(self) -> None:
-        self.checked: _Checked | None = None
+        self.checked: CheckedTools | None = None
         self.pending: _Pending | None = None
 
     @staticmethod
-    def _authorize(app: _Checked, token: str) -> str:
+    def _authorize(app: CheckedTools, token: str) -> str:
         if not all(app.context.check_policy(tool, {}) for tool in (
             'compare_items', 'observe', 'screenshot', 'read_regions', 'operation_results', 'get_clipboard',
         )):
@@ -298,7 +298,7 @@ class ListingChecks:
         return str(lease['lease']['input_owner'])
 
     @staticmethod
-    def _copy(app: _Checked, ref: ScanCopy, token: str) -> _Copy:
+    def _copy(app: CheckedTools, ref: ScanCopy, token: str) -> _Copy:
         scan = app.scans.find(ref.operation_id, token)
         if (scan is None or scan.operation_id != ref.operation_id or scan.running
                 or scan.tool not in ('inspect_item', 'inspect_many')):
@@ -318,7 +318,7 @@ class ListingChecks:
             raise FrameRefusal('listing_copy_unavailable') from None
         return _Copy(text, frame, (row['x'], row['y']), row['confirmation'], scan.tool)
 
-    def _read(self, app: _Checked, frame: Frame, fields: dict[str, Rectangle], token: str,
+    def _read(self, app: CheckedTools, frame: Frame, fields: dict[str, Rectangle], token: str,
               language: Language) -> dict[str, RegionReading]:
         regions: list[RegionRequest] = [
             RegionSpec(id=name, **_local(frame, box).model_dump()) for name, box in fields.items()
@@ -345,7 +345,7 @@ class ListingChecks:
                 return self._before(app, request, owner, token)
             return self._after(app, request, owner, token)
 
-    def _before(self, app: _Checked, req: ListingBefore, owner: str, token: str) -> dict[str, Any]:
+    def _before(self, app: CheckedTools, req: ListingBefore, owner: str, token: str) -> dict[str, Any]:
         copy = self._copy(app, req.source, token)
         source, note = _split_note(copy.text)
         expected = _amount(req.expected.amount)
@@ -415,7 +415,7 @@ class ListingChecks:
             data['check_id'] = key
         return data
 
-    def _after(self, app: _Checked, req: ListingAfter, owner: str, token: str) -> dict[str, Any]:
+    def _after(self, app: CheckedTools, req: ListingAfter, owner: str, token: str) -> dict[str, Any]:
         pending = self.pending
         if (pending is None or pending.key != req.check_id or pending.owner != owner
                 or pending.expires <= time.monotonic() or not app.context.check_policy(pending.source_tool, {})):

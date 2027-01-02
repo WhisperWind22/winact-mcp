@@ -62,7 +62,7 @@ def test_probe_keeps_crops_local_and_rejects_combat(monkeypatch):
     monkeypatch.setattr(gw2, 'read_state', read)
     clock = iter([10., 10.18])
     monkeypatch.setattr(gw2, 'time', SimpleNamespace(sleep=lambda _: None))
-    original = gw2._target
+    original = gw2.frame_target
 
     def target(ctx):
         real = original(ctx)
@@ -70,7 +70,7 @@ def test_probe_keeps_crops_local_and_rejects_combat(monkeypatch):
             return replace(real.observe(*args, **kwargs), captured_at=next(clock))
         return SimpleNamespace(observe=observe, check=real.check)
 
-    monkeypatch.setattr(gw2, '_target', target)
+    monkeypatch.setattr(gw2, 'frame_target', target)
 
     async def scenario(observe, call):
         result, blocks = await call('gw2_scene_probe', hwnd=10, pid=51)

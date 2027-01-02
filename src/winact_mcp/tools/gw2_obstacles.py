@@ -2,24 +2,22 @@
 from __future__ import annotations
 
 import math
-from ntpath import basename
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from winact_mcp.backends.capture import CaptureBackendUnavailableError
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.action_engine import ActionTargetMismatchError
-from winact_mcp.core.display_topology import DisplayTopologyUnavailable
-from winact_mcp.core.vision import bounds, require_read
+from winact_mcp.core.capture import frame_target
+from winact_mcp.core.vision import (
+    OBSERVATION_ERRORS, evidence_regions, require_observation_lease, require_read, unknown_evidence,
+)
 from winact_mcp.core.vision_state import StateProbe
 from winact_mcp.extensions import gw2_routes as routes
 from winact_mcp.extensions.gw2_hud import Signature
-from winact_mcp.extensions.gw2_state import delta
-from winact_mcp.state.control_state import ControlLeaseExpiredError
-from winact_mcp.state.frames import FrameRefusal, Rectangle
+from winact_mcp.core.navigation import delta
+from winact_mcp.extensions.game_profiles import GW2
+from winact_mcp.state.frames import FrameRefusal
 from winact_mcp.tools.context import ToolContext
-from winact_mcp.tools.vision import _lease_check, _target
 
 
 class ObstacleView(BaseModel):
@@ -37,7 +35,7 @@ class ObstacleView(BaseModel):
     def _independent(self) -> ObstacleView:
         if self.blocked.region != self.opened.region or self.landmark.region.overlaps(self.blocked.region):
             raise ValueError("Use one obstacle crop and a separate landmark")
-        if not any((a.x, a.y) == (b.x, b.y) and max(abs(x - y) for x, y in zip(a.rgb, b.rgb)) > a.tolerance + b.tolerance
+        if not any((a.x, a.y) == (b.x, b.y) and a.distinct_from(b)
                    for a in self.blocked.samples for b in self.opened.samples):
             raise ValueError("Obstacle states must disagree at a shared sample")
         return self
@@ -53,29 +51,25 @@ def observe_obstacle(ctx: ToolContext, view: ObstacleView, row: routes.Sample) -
         return {"status": "unknown", "reason": "viewpoint_unverified"}
     regions = [view.landmark.region, view.blocked.region]
     try:
-        crop = bounds(regions)
+        crop, local = evidence_regions(regions, max_pixels=2_000_000)
     except FrameRefusal as exc:
         return {"status": "unknown", "reason": str(exc)}
-    if crop.width * crop.height > 2_000_000:
-        return {"status": "unknown", "reason": "evidence_regions_too_large"}
-    local = tuple(Rectangle(left=r.left - crop.left, top=r.top - crop.top, width=r.width, height=r.height)
-                  for r in regions)
     lease = inputs.lease(ctx)
     with lease.operation():
         try:
             require_read(ctx, "gw2_route_guidance")
-            _lease_check(lease, view.control_lease_token)
-            target = _target(ctx)
+            require_observation_lease(lease, view.control_lease_token)
+            target = frame_target(ctx)
             probes = [StateProbe(s) for s in (view.landmark, view.blocked, view.opened)]
             points = tuple(dict.fromkeys(p for probe in probes for p in probe.points_in(crop)))
             frame = target.observe(view.hwnd, crop, actionable=False, visible_regions=local, sample_points=points)
-            if frame.window.pid != row.pid or basename(frame.window.process).casefold() not in {"gw2.exe", "gw2-64.exe"}:
+            if frame.window.pid != row.pid or not GW2.matches_process(frame.window.process):
                 raise FrameRefusal("target_mismatch")
             landmark, obstacle = (region.crop(frame.pixels) for region in local)
             anchor, blocked, opened = (probe.evaluate(ctx, pixels, frame.captured_at)
                                        for probe, pixels in zip(probes, (landmark, obstacle, obstacle)))
             end = routes.sample(row.pid)
-            _lease_check(lease, view.control_lease_token)
+            require_observation_lease(lease, view.control_lease_token)
             frame.check_age()
             target.check(frame, *(frame.screen(point) for point in points))
             if (not view.aligned(end) or end.mount != row.mount or not 0 < (end.tick - row.tick) % (1 << 32) < (1 << 31)
@@ -86,11 +80,7 @@ def observe_obstacle(ctx: ToolContext, view: ObstacleView, row: routes.Sample) -
                 return {"status": "unknown", "reason": "landmark_unverified" if not anchor else "state_unverified"}
             return {"status": "blocked" if blocked else "opened", "source": "calibrated_pixels",
                     "observed_at": frame.captured_at}
-        except (FrameRefusal, routes.RouteRefusal) as exc:
+        except routes.RouteRefusal as exc:
             return {"status": "unknown", "reason": str(exc)}
-        except ControlLeaseExpiredError:
-            return {"status": "unknown", "reason": "control_lease_expired"}
-        except ActionTargetMismatchError:
-            return {"status": "unknown", "reason": "target_mismatch"}
-        except (CaptureBackendUnavailableError, DisplayTopologyUnavailable, ImportError, OSError):
-            return {"status": "unknown", "reason": "observation_unavailable"}
+        except OBSERVATION_ERRORS as exc:
+            return unknown_evidence(exc)

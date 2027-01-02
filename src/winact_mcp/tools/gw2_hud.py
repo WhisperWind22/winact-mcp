@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ntpath
 import time
 from typing import Annotated, Any
 
@@ -12,26 +11,22 @@ from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core.action_engine import ActionTargetMismatchError
 from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.core.frame_images import overview
-from winact_mcp.core.frame_target import ForegroundChanged, FrameTarget
+from winact_mcp.core.capture import frame_target
+from winact_mcp.core.frame_target import ForegroundChanged
 from winact_mcp.core.native_calibration import observed_dpi
 from winact_mcp.extensions.gw2_hud import Destination, HudFrame, Layouts, PositiveId, unknown_fields
 from winact_mcp.extensions.gw2_state import read_state
 from winact_mcp.ocr.reading import Language
+from winact_mcp.extensions.game_profiles import GW2
 from winact_mcp.schemas import ImageToolResultEnvelope
 from winact_mcp.state.frames import Frame, FrameRefusal, Rectangle
-from winact_mcp.tools.checked_images import _image
+from winact_mcp.tools.checked_images import image_result
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
-from winact_mcp.tools.observe import _capture_frame
 
 _Hwnd = Annotated[StrictInt, Field(gt=0, description="Expected foreground Guild Wars 2 HWND.")]
 _Pid = Annotated[PositiveId, Field(description="Expected Guild Wars 2 process ID; MumbleLink must report the same PID.")]
 _Calibration = Annotated[Layouts, Field(description="One to six layouts in native window pixels, with optional monitor DPI.")]
-_PROCESSES = frozenset({"gw2-64.exe", "gw2.exe"})
-
-
-def _process_name(value: str) -> str:
-    return ntpath.basename(value).casefold()
 
 
 class _Capture:
@@ -40,7 +35,7 @@ class _Capture:
         args = {"hwnd": hwnd, "pid": pid}
         if not all(ctx.check_policy(name, args) for name in (tool, "active_window", "observe", "screenshot", "gw2_state")):
             raise FrameRefusal("policy_denied")
-        self.target = FrameTarget(ctx.backends, lambda region: _capture_frame(ctx, region=region.as_monitor()))
+        self.target = frame_target(ctx)
 
     def fresh(self, prior: Frame | None) -> Frame:
         if prior is not None:
@@ -50,7 +45,7 @@ class _Capture:
             raise FrameRefusal("focus_lost")
         if foreground.get("process_id") != self.pid:
             raise FrameRefusal("target_changed")
-        if _process_name(foreground.get("process") or "") not in _PROCESSES:
+        if not GW2.matches_process(foreground.get("process") or ""):
             raise FrameRefusal("unsupported_process")
         if not foreground.get("visible") or foreground.get("minimized") or not foreground.get("rect"):
             raise FrameRefusal("focus_lost")
@@ -59,7 +54,7 @@ class _Capture:
         scope = Rectangle(left=0, top=0, width=window.width, height=window.height)
         frame = self.target.observe(self.hwnd, scope, actionable=False, visible_regions=(scope,))
         if (frame.window.pid != self.pid or frame.window.bounds != window or
-                _process_name(frame.window.process) not in _PROCESSES or
+                not GW2.matches_process(frame.window.process) or
                 (prior is not None and frame.window != prior.window)):
             raise FrameRefusal("target_changed")
         return frame
@@ -99,7 +94,7 @@ def _result(tool: str, hwnd: int, pid: int, data: dict[str, Any], frame: Frame |
             else:
                 data.update(image_scale_x=pixels.shape[1] / frame.region.width,
                             image_scale_y=pixels.shape[0] / frame.region.height)
-    return _image(tool, data, pixels, error=error)
+    return image_result(tool, data, pixels, error=error)
 
 
 def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:

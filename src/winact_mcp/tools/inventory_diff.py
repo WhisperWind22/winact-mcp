@@ -40,7 +40,7 @@ class CopyEvidence:
 
 
 def _copy(row: dict[str, Any]) -> CopyEvidence:
-    from winact_mcp.extensions.poe2 import _validated_copy
+    from winact_mcp.extensions.poe2 import validated_copy
 
     text = row["text"]
     lines = text.splitlines()
@@ -53,7 +53,7 @@ def _copy(row: dict[str, Any]) -> CopyEvidence:
             count = value
             lines[index] = f"stack capacity: {capacity}"
     try:
-        stable_sha256 = sha256("\n".join(_validated_copy(text).stable).encode()).hexdigest()
+        stable_sha256 = sha256("\n".join(validated_copy(text).stable).encode()).hexdigest()
     except ValueError:
         stable_sha256 = None
     kind = currency_type(row.get("item", {})) if count is not None and stable_sha256 is not None else None

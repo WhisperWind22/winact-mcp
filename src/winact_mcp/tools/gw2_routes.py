@@ -7,21 +7,19 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, model_validator
 
-from winact_mcp.backends.capture import CaptureBackendUnavailableError
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.action_engine import ActionTargetMismatchError
-from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.core.item_evidence import ocr_session
-from winact_mcp.core.vision import bounds, require_read
+from winact_mcp.core.capture import frame_target
+from winact_mcp.core.vision import (
+    OBSERVATION_ERRORS, evidence_regions, require_observation_lease, require_read, unknown_evidence,
+)
 from winact_mcp.extensions import gw2_routes as routes
 from winact_mcp.ocr.reading import Language, read_crop
 from winact_mcp.schemas import ToolResultEnvelope, envelope_for_tool
-from winact_mcp.state.control_state import ControlLeaseExpiredError
-from winact_mcp.state.frames import FrameRefusal, Rectangle
+from winact_mcp.state.frames import Rectangle
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
 from winact_mcp.tools.gw2_obstacles import ObstacleView, observe_obstacle
-from winact_mcp.tools.vision import _lease_check, _target
 
 _Pid = Annotated[StrictInt, Field(gt=0, le=0xffffffff, description="GW2 process ID as reported by WinAct.")]
 _Id = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
@@ -126,7 +124,7 @@ def _screen_evidence(ctx: ToolContext, pid: int, screen: _VendorScreen | _BossSc
     with lease.operation():
         try:
             require_read(ctx, tool)
-            _lease_check(lease, screen.control_lease_token)
+            require_observation_lease(lease, screen.control_lease_token)
             if isinstance(screen, _VendorScreen):
                 fields = [("npc_name", screen.npc_name_region, route.target_name),
                           ("interaction_prompt", screen.interaction_region, screen.prompt_text)]
@@ -134,16 +132,12 @@ def _screen_evidence(ctx: ToolContext, pid: int, screen: _VendorScreen | _BossSc
                 if routes.normalize(screen.active_event_text) == routes.normalize(route.target_name):
                     return {"status": "unknown", "reason": "boss_name_is_not_event_status"}
                 fields = [("event_status", screen.event_region, screen.active_event_text)]
-            rect = bounds([region for _, region, _ in fields])
-            if rect.width * rect.height > 2_000_000:
-                return {"status": "unknown", "reason": "evidence_regions_too_large"}
+            rect, relative = evidence_regions([region for _, region, _ in fields], max_pixels=2_000_000)
             start = routes.sample(pid)
             if start.map_open or routes.position_evidence(route, start, radius, height_limit)["status"] != "within_tolerance":
                 return {"status": "unknown", "reason": "location_changed"}
-            relative = [Rectangle(left=area.left - rect.left, top=area.top - rect.top,
-                                  width=area.width, height=area.height) for _, area, _ in fields]
-            target = _target(ctx)
-            frame = target.observe(screen.hwnd, rect, actionable=False, visible_regions=tuple(relative))
+            target = frame_target(ctx)
+            frame = target.observe(screen.hwnd, rect, actionable=False, visible_regions=relative)
             if frame.window.pid != pid:
                 return {"status": "unknown", "reason": "target_mismatch"}
             evidence = []
@@ -162,7 +156,7 @@ def _screen_evidence(ctx: ToolContext, pid: int, screen: _VendorScreen | _BossSc
                     evidence.append({"field": label, "matched": matched, "ocr_status": reading.status,
                                      "confidence": reading.confidence, "backend": reading.backend,
                                      "region": window_rect.model_dump()})
-            _lease_check(lease, screen.control_lease_token)
+            require_observation_lease(lease, screen.control_lease_token)
             frame.check_age()
             target.check(frame, *(frame.screen(local.center) for local in relative))
             end = routes.sample(pid)
@@ -170,14 +164,10 @@ def _screen_evidence(ctx: ToolContext, pid: int, screen: _VendorScreen | _BossSc
             if (end.tick <= start.tick or end.observed_at <= start.observed_at or end.map_open
                     or routes.position_evidence(route, end, radius, height_limit)["status"] != "within_tolerance"):
                 return {"status": "unknown", "reason": "location_not_reconfirmed"}
-        except (FrameRefusal, routes.RouteRefusal) as exc:
+        except routes.RouteRefusal as exc:
             return {"status": "unknown", "reason": str(exc)}
-        except ControlLeaseExpiredError:
-            return {"status": "unknown", "reason": "control_lease_expired"}
-        except ActionTargetMismatchError:
-            return {"status": "unknown", "reason": "target_mismatch"}
-        except (CaptureBackendUnavailableError, DisplayTopologyUnavailable, ImportError, OSError):
-            return {"status": "unknown", "reason": "observation_unavailable"}
+        except OBSERVATION_ERRORS as exc:
+            return unknown_evidence(exc)
     matched = all(row["matched"] for row in evidence)
     return {"status": "confirmed" if matched and not inactive else "inactive" if inactive and not matched else "unknown",
             "source": "window_ocr", "observed_at": frame.captured_at, "fields": evidence}

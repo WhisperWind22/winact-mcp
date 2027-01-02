@@ -21,25 +21,25 @@ from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
 from winact_mcp.state.input_state import OwnerScopedHeldInputRegistry
 
 
-_KEYS = frozenset({
+SUPPORTED_KEYS = frozenset({
     *ascii_lowercase, *digits, *(f"f{i}" for i in range(1, 13)),
     "esc", "enter", "tab", "space", "backspace", "delete", "up", "down", "left", "right",
     "home", "end", "pageup", "pagedown",
 })
-_MODIFIERS = frozenset({"ctrl", "shift", "alt"})
+SUPPORTED_MODIFIERS = frozenset({"ctrl", "shift", "alt"})
 DEFAULT_MODIFIER_DWELL_MS = 100
 MAX_MODIFIER_DWELL_MS = 500
 
 
 def validate_keypress(key: str, modifiers: Sequence[str]) -> None:
     """Also used before consuming the first action of a sequence."""
-    if not key.isascii() or key.lower() not in _KEYS:
+    if not key.isascii() or key.lower() not in SUPPORTED_KEYS:
         raise FrameRefusal("unsupported_key")
     _validate_modifiers(modifiers)
 
 
 def _validate_modifiers(modifiers: Sequence[str]) -> None:
-    if len(modifiers) > len(_MODIFIERS) or any(m.lower() not in _MODIFIERS for m in modifiers):
+    if len(modifiers) > len(SUPPORTED_MODIFIERS) or any(m.lower() not in SUPPORTED_MODIFIERS for m in modifiers):
         raise FrameRefusal("unsupported_modifier")
     if len({m.lower() for m in modifiers}) != len(modifiers):
         raise FrameRefusal("duplicate_modifier")

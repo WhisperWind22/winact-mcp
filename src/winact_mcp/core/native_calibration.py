@@ -31,7 +31,7 @@ class Landmark(VisibleCondition):
     @model_validator(mode='after')
     def _contrast(self) -> Landmark:
         if not any(
-            max(abs(x - y) for x, y in zip(a.rgb, b.rgb)) > a.tolerance + b.tolerance
+            a.distinct_from(b)
             for i, a in enumerate(self.samples) for b in self.samples[i + 1:]
         ):
             raise ValueError('signature must distinguish at least two colors even at its stated tolerance')

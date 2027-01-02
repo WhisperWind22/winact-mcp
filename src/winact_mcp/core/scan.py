@@ -15,8 +15,9 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.core.scan_guard import ScanGuard, _delivery_match
+from winact_mcp.core.scan_guard import ScanGuard, delivery_match
 from winact_mcp.core.scan_vision import card_present, guard_diagnostics, same_card
+from winact_mcp.extensions.game_profiles import DARK_TOOLTIP_CLIENTS
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.scan_results import Scan
@@ -141,7 +142,7 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard
     deadline = time.monotonic() + op.timeout / 1000
     interval = 0.05 if adaptive else 0.06
     initial = min(delay, 60) if adaptive else delay
-    dark_rim = adaptive and op.frame.window.process.lower() == "gw2-64.exe"
+    dark_rim = adaptive and op.frame.window.process.lower() in DARK_TOOLTIP_CLIENTS
     inputs.sleep(op.context, initial / 1000)
     first = _sample(op, point, guard)
     for _ in range(1 + int(op.timeout / (interval * 1000))):
@@ -203,7 +204,7 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
                   capture_fallback: bool = True, transfer: bool = False,
                   on_copy: Callable[[], None] | None = None,
                   expected_fingerprint: str | None = None) -> tuple[dict[str, Any], tuple[Rectangle, Any] | None]:
-    from winact_mcp.extensions.poe2 import _MAX_CHARS, ItemFormatError, parse_item
+    from winact_mcp.extensions.poe2 import MAX_ITEM_CHARS, ItemFormatError, parse_item
 
     baseline = guard.begin(point)
     row: dict[str, Any] = {"usable": False, "fresh": False}
@@ -242,8 +243,8 @@ def inspect_point(op: CheckedAction, point: Point, guard: ScanGuard, *, allow_ow
             if transfer:
                 row["status"] = "invalid_item_format"
             else:
-                row.update(status="unparsed", raw_text=update.text[:_MAX_CHARS])
-                if len(update.text) > _MAX_CHARS:
+                row.update(status="unparsed", raw_text=update.text[:MAX_ITEM_CHARS])
+                if len(update.text) > MAX_ITEM_CHARS:
                     row["raw_text_truncated"] = True
         else:
             row["format_valid"] = True
@@ -316,7 +317,7 @@ def park_cursor(op: CheckedAction, guard: Rectangle, mode: GuardMode) -> None:
     if mode == "off":
         op.execute(guard.center, (), hover=True)
     else:
-        op.execute(guard.center, (guard,), hover=True, pixel_match=_delivery_match(op, (guard,), (guard,), exact=True))
+        op.execute(guard.center, (guard,), hover=True, pixel_match=delivery_match(op, (guard,), (guard,), exact=True))
     op.frame = replace(op.frame, cursor=op.frame.screen(guard.center))
     inputs.sleep(op.context, 0.12)
 

@@ -637,7 +637,7 @@ def _process_basename(pid: int | None) -> str | None:
         return None
 
 
-class _WindowUnavailable(ActionTargetMismatchError):
+class WindowUnavailable(ActionTargetMismatchError):
     """Never supply an uncertain window identity to a guarded action."""
 
     def __init__(self, reason: str) -> None:
@@ -782,19 +782,19 @@ class PyWin32WindowBackend:
         """Reject missing or changing identities rather than returning a stale target."""
         hwnd = self.active_window_handle()
         if not hwnd:
-            raise _WindowUnavailable("no_foreground")
+            raise WindowUnavailable("no_foreground")
         row = self._row(hwnd)
         current = self.active_window_handle()
         if not current:
-            raise _WindowUnavailable("no_foreground")
+            raise WindowUnavailable("no_foreground")
         if current != hwnd:
-            raise _WindowUnavailable("foreground_changed")
+            raise WindowUnavailable("foreground_changed")
         if not row["process_id"] or not row.get("process"):
-            raise _WindowUnavailable("process_unavailable")
+            raise WindowUnavailable("process_unavailable")
         if self._process_id(hwnd) != row["process_id"]:
-            raise _WindowUnavailable("foreground_changed")
+            raise WindowUnavailable("foreground_changed")
         if row.get("minimized"):
-            raise _WindowUnavailable("window_minimized")
+            raise WindowUnavailable("window_minimized")
         return row
 
     @contextmanager
@@ -802,7 +802,7 @@ class PyWin32WindowBackend:
         """Pin the original owner before WM_CLOSE. Never reopen a recycled PID."""
         pid = self._process_id(hwnd)
         if not pid:
-            raise _WindowUnavailable("target_unavailable")
+            raise WindowUnavailable("target_unavailable")
         try:
             event = self._module_loader("win32event")
             api = self._module_loader("win32api")
@@ -824,7 +824,7 @@ class PyWin32WindowBackend:
 
         try:
             if self._process_id(hwnd) != pid:
-                raise _WindowUnavailable("target_changed")
+                raise WindowUnavailable("target_changed")
             yield wait if process else None
         finally:
             if process:
@@ -1106,7 +1106,7 @@ class PyWin32WindowBackend:
                 pass
         if (self.active_window_handle() != foreground or int(gui.WindowFromPoint(point) or 0) != hit
                 or any(self._process_id(handle) != value["process_id"] for handle, value in rows.items())):
-            raise _WindowUnavailable("routing_changed")
+            raise WindowUnavailable("routing_changed")
         return {
             "point": {"x": x, "y": y},
             "target": target,
@@ -1198,7 +1198,7 @@ class PyWin32WindowBackend:
             show_window_fn(hwnd, 3)
         elif normalized in {"foreground", "activate"}:
             if self._gui.IsIconic(hwnd):
-                raise _WindowUnavailable("window_minimized")
+                raise WindowUnavailable("window_minimized")
             try:
                 self._gui.SetForegroundWindow(hwnd)
             except Exception as exc:

@@ -8,7 +8,7 @@ from winact_mcp.state import operation_history
 from winact_mcp.state.control_state import ControlLeaseManager
 from winact_mcp.state.frames import Frame, FrameWindow, Rectangle
 from winact_mcp.state.operation_history import OperationHistory
-from winact_mcp.tools.checked import _Checked
+from winact_mcp.tools.checked import CheckedTools
 from winact_mcp.tools.checked_operations import OperationTools
 from winact_mcp.tools.context import ToolContext
 
@@ -64,7 +64,7 @@ def test_receipts_expire_independently_without_reads_extending_lifetime(monkeypa
 
 def test_replayed_frame_never_replaces_original_receipt():
     lease = ControlLeaseManager()
-    checked = _Checked(ToolContext(backends={"control_lease": lease}), compact=False)
+    checked = CheckedTools(ToolContext(backends={"control_lease": lease}), compact=False)
     try:
         token = lease.acquire(owner="test", ttl_ms=30000)["lease"]["token"]
         bounds = CaptureRegion(0, 0, 1, 1)

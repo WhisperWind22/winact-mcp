@@ -69,6 +69,12 @@ def public_json(value: Mapping[str, Any] | list[Any]) -> str:
     return json.dumps(public_redacted(value), ensure_ascii=False, sort_keys=True)
 
 
+def structured_result(tool: str, data: dict[str, Any], error: str | None = None) -> ToolResultEnvelope:
+    """Keep typed public fields intact; redact the legacy JSON text projection."""
+    return ToolResultEnvelope(tool=tool, status="error" if error else "ok", data=data,
+                              text=public_json(data), error=error)
+
+
 def public_envelope(
     tool: str,
     data: dict[str, Any],

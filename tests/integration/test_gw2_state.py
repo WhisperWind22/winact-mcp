@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from tests.integration.test_checked_tools import Desktop, rect, run
+from winact_mcp.backends import win32_probe
+from winact_mcp.core.navigation import delta
 from winact_mcp.extensions import gw2_state as link
 
 
@@ -28,7 +30,7 @@ def record(tick, pid=51, map_id=15, front=(0, 0, 1), mount=5):
 
 def feed(monkeypatch, *frames):
     @contextmanager
-    def mapping():
+    def mapping(_name, _size):
         i = 0
 
         def sample():
@@ -37,7 +39,7 @@ def feed(monkeypatch, *frames):
             i += 1
             return value
         yield sample
-    monkeypatch.setattr(link, '_mapping', mapping)
+    monkeypatch.setattr(win32_probe, 'read_mapping', mapping)
 
 
 def test_tick_rollover_map_change_and_redaction(monkeypatch):
@@ -57,19 +59,19 @@ def test_tick_rollover_map_change_and_redaction(monkeypatch):
 def test_no_coordinates_on_failure(monkeypatch, pid, expected):
     feed(monkeypatch, record(3))
     assert link.read_state(pid, 10) == {'status': expected}
-    monkeypatch.setattr(link, '_mapping', lambda: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(win32_probe, 'read_mapping', lambda *_: (_ for _ in ()).throw(OSError()))
     assert link.read_state(pid) == {'status': 'unavailable'}
 
 
 @pytest.mark.parametrize('code,reason', [(2, 'mapping_not_found'), (5, 'access_denied'), (99, 'mapping_unavailable')])
 def test_probe_explains_mapping_failure_without_leaking_host_details(monkeypatch, code, reason):
-    def fail():
+    def fail(_name, _size):
         error = OSError('private host detail')
         error.winerror = code
         raise error
 
-    monkeypatch.setattr(link, '_mapping', fail)
-    monkeypatch.setattr(link.sys, 'platform', 'win32')
+    monkeypatch.setattr(win32_probe, 'read_mapping', fail)
+    monkeypatch.setattr(win32_probe.sys, 'platform', 'win32')
     assert link._read_state(51, 100, diagnostic=True) == {'status': 'unavailable', 'reason': reason}
     assert link.read_state(51) == {'status': 'unavailable'}
 
@@ -114,9 +116,9 @@ def readiness_apis(monkeypatch, windows, foreground, bounds, *, origins=None, en
     def dll(name):
         return {'ntdll': ntdll, 'user32': user, 'gdi32': gdi}[name]
 
-    monkeypatch.setattr(link.sys, 'platform', 'win32')
-    monkeypatch.setattr(link.ctypes, 'WinDLL', dll, raising=False)
-    monkeypatch.setattr(link.ctypes, 'WINFUNCTYPE', link.ctypes.CFUNCTYPE, raising=False)
+    monkeypatch.setattr(win32_probe.sys, 'platform', 'win32')
+    monkeypatch.setattr(win32_probe.ctypes, 'WinDLL', dll, raising=False)
+    monkeypatch.setattr(win32_probe.ctypes, 'WINFUNCTYPE', win32_probe.ctypes.CFUNCTYPE, raising=False)
     return user, gdi
 
 
@@ -142,12 +144,12 @@ def capture_apis(user, gdi, *, failure=None):
 
 
 def test_optional_readiness_checks_pid_and_redacts_telemetry(monkeypatch, capsys):
-    hwnd = 0x100000001 if link.ctypes.sizeof(link.ctypes.c_void_p) == 8 else 1
+    hwnd = 0x100000001 if win32_probe.ctypes.sizeof(win32_probe.ctypes.c_void_p) == 8 else 1
     user, gdi = readiness_apis(monkeypatch,
                                {hwnd: (51, True, False), 2: (51, False, False), 3: (51, True, True),
                                 4: (52, True, False)},
                                hwnd, {hwnd: (0, 0, 1000, 700)}, origins={hwnd: (-1430, 20)})
-    context = 0x100000005 if link.ctypes.sizeof(link.ctypes.c_void_p) == 8 else 5
+    context = 0x100000005 if win32_probe.ctypes.sizeof(win32_probe.ctypes.c_void_p) == 8 else 5
     user.GetDpiForWindow = lambda handle: {hwnd: 144}[handle]
     user.GetWindowDpiAwarenessContext = lambda handle: {hwnd: context}[handle]
     user.GetThreadDpiAwarenessContext = lambda: 9
@@ -180,7 +182,7 @@ def test_default_probe_keeps_legacy_output_without_window_queries(monkeypatch, c
     def unexpected_dll(*args):
         pytest.fail('legacy probe queried desktop APIs')
 
-    monkeypatch.setattr(link.ctypes, 'WinDLL', unexpected_dll, raising=False)
+    monkeypatch.setattr(win32_probe.ctypes, 'WinDLL', unexpected_dll, raising=False)
     feed(monkeypatch, record(3), record(4))
     assert link._main(['51']) == 0
     assert json.loads(capsys.readouterr().out) == {'status': 'ok', 'process_id': 51, 'tick': 4, 'map_id': 15}
@@ -203,7 +205,7 @@ def test_default_probe_keeps_legacy_output_without_window_queries(monkeypatch, c
 def test_window_readiness_preserves_independent_unknowns(
         monkeypatch, windows, foreground, bounds, enumerated, expected):
     user, _ = readiness_apis(monkeypatch, windows, foreground, bounds, enumerated=enumerated)
-    actual, _, _ = link._window_probe(user, 51)
+    actual, _, _ = win32_probe._window_probe(user, 51)
     assert actual == dict(zip(('visible', 'client_size', 'foreground'), expected), client_origin=None)
 
 
@@ -212,7 +214,7 @@ def test_readiness_skips_capture_without_unique_foreground_client(monkeypatch, o
     user, gdi = readiness_apis(monkeypatch, {1: (51, True, False), 2: (other_pid, other_visible, False)},
                                2, {1: (0, 0, 800, 600)})
     calls = capture_apis(user, gdi)
-    result = link._readiness_probe(51)
+    result = win32_probe.readiness_probe(51)
     assert result['window']['foreground'] is (other_pid == 51)
     assert result['capture'] == {'gdi_api_available': True, 'gdi_blit_1x1': None, 'content_verified': False}
     assert not calls
@@ -229,7 +231,7 @@ def test_readiness_skips_capture_without_unique_foreground_client(monkeypatch, o
 def test_readiness_distinguishes_capture_failure_from_api_availability(monkeypatch, failure, cleanup):
     user, gdi = readiness_apis(monkeypatch, {1: (51, True, False)}, 1, {1: (0, 0, 800, 600)})
     calls = capture_apis(user, gdi, failure=failure)
-    result = link._readiness_probe(51)
+    result = win32_probe.readiness_probe(51)
     assert result['capture'] == {'gdi_api_available': True, 'gdi_blit_1x1': False, 'content_verified': False}
     assert [call for call in calls if call[0] in ('DeleteDC', 'DeleteObject', 'ReleaseDC')] == cleanup
 
@@ -239,7 +241,7 @@ def test_readiness_preserves_independent_diagnostics_with_missing_exports(monkey
     user.GetDpiForWindow = lambda hwnd: 0
     user.GetThreadDpiAwarenessContext = lambda: 9
     user.GetAwarenessFromDpiAwarenessContext = lambda context: 1
-    result = link._readiness_probe(51)
+    result = win32_probe.readiness_probe(51)
     assert result['window'] == {'visible': True, 'client_size': None, 'client_origin': [0, 0], 'foreground': True}
     assert result['dpi'] == {'window_dpi': None, 'window_awareness': None, 'probe_awareness': 'system'}
     assert result['capture'] == {'gdi_api_available': False, 'gdi_blit_1x1': None, 'content_verified': False}
@@ -253,8 +255,8 @@ def test_readiness_keeps_wine_separate_from_loading_and_unavailable_window(monke
             return SimpleNamespace()
         raise OSError('private host path')
 
-    monkeypatch.setattr(link.sys, 'platform', platform)
-    monkeypatch.setattr(link.ctypes, 'WinDLL', dll, raising=False)
+    monkeypatch.setattr(win32_probe.sys, 'platform', platform)
+    monkeypatch.setattr(win32_probe.ctypes, 'WinDLL', dll, raising=False)
     feed(monkeypatch, record(3, map_id=0), record(4, map_id=0))
     assert link._main(['51', '--readiness']) == 1
     captured = capsys.readouterr()
@@ -293,7 +295,7 @@ def state(i, heading=0, camera=0, position=(0, 0, 0), mount=0):
 @pytest.mark.parametrize('angle,x,z', [(45, 1, 1), (-45, -1, 1), (90, 1, 0), (-90, -1, 0), (180, 0, -1)])
 @pytest.mark.parametrize('mount', [0, 5, 8])
 def test_turn_requires_actual_step(angle, x, z, mount):
-    assert link.delta(359, 1) == 2
+    assert delta(359, 1) == 2
     a, b, c = state(1, mount=mount), state(2, angle, mount=mount), state(3, angle, position=(x, 0, z), mount=mount)
     assert link.measure_turn(a, b, c, angle)['verified']
     for change in [dict(tick=2), dict(position=(0, 0, 0)), dict(map_id=1), dict(mount_index=7),
@@ -435,9 +437,9 @@ def test_steam_launch_single_attempt(monkeypatch, tmp_path):
     from winact_mcp.runtime import RuntimePolicy
     ctx.policy = RuntimePolicy(input_enabled=True)
     launch = gw2.tool_handlers(ctx)['gw2_launch']
-    monkeypatch.setattr(gw2, '_client_running', lambda: True)
+    monkeypatch.setattr(gw2, 'client_running', lambda _: True)
     assert launch().error and launch(True).data['status'] == 'already_running'
-    monkeypatch.setattr(gw2, '_client_running', lambda: False)
+    monkeypatch.setattr(gw2, 'client_running', lambda _: False)
 
     def request(ctx, target, args, force):
         calls.append((target, args, force))

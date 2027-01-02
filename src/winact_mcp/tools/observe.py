@@ -15,14 +15,8 @@ from mcp.shared.version import SUPPORTED_PROTOCOL_VERSIONS
 from mcp.types import CallToolResult, ImageContent
 
 from winact_mcp.backends.capabilities import public_capability_projection
-from winact_mcp.backends.capture import (
-    CaptureBackendUnavailableError,
-    CaptureRegion,
-    adapt_capture_frame,
-    select_capture_backend,
-)
 from winact_mcp.backends.input import InputValidationError, validate_input_sequence
-from winact_mcp.core.timing import timed_stage
+from winact_mcp.core.capture import MAX_BINARY_BYTES, MAX_FRAME_PIXELS, capture_frame
 from winact_mcp.core.safe_output import (
     OutputMode,
     SafeOutputError,
@@ -39,10 +33,8 @@ from winact_mcp.schemas import (
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler, bind_tool_handler
 
-_MAX_BINARY_BYTES = 8 * 1024 * 1024
 _MAX_RECORD_FRAMES = 120
-_MAX_FRAME_PIXELS = 16_000_000
-_MAX_RAW_FRAME_BYTES = _MAX_FRAME_PIXELS * 4
+_MAX_RAW_FRAME_BYTES = MAX_FRAME_PIXELS * 4
 _CAPTURE_ERROR_CODES = frozenset(
     {"capture_backend_unavailable", "capture_backend_mismatch"}
 )
@@ -79,62 +71,10 @@ def _output_roots(context: ToolContext, *keys: str) -> list[Path]:
     return roots
 
 
-def _json(data: dict[str, Any]) -> str:
-    return public_json(data)
-
-
 def _capture_error_code(exc: Exception) -> str:
     """Return a stable public capture error code without exception details."""
     code = getattr(exc, "code", None)
     return str(code) if code in _CAPTURE_ERROR_CODES else "capture_unavailable"
-
-
-def _region(value: dict[str, Any] | None) -> CaptureRegion | None:
-    return CaptureRegion.from_mapping(value) if value is not None else None
-
-
-def _region_in_window(region: CaptureRegion, window: CaptureRegion) -> dict[str, int]:
-    return {
-        "left": region.left - window.left, "top": region.top - window.top,
-        "width": region.width, "height": region.height,
-    }
-
-
-def _capture_backend(context: ToolContext) -> Any:
-    backend = context.backends.get("capture")
-    if backend is None:
-        raise RuntimeError("capture backend is unavailable")
-    return backend
-
-
-@timed_stage("capture")
-def _capture_frame(
-    context: ToolContext,
-    *,
-    region: dict[str, Any] | None = None,
-    target: dict[str, Any] | int | str | None = None,
-    monitor: int | None = None,
-    backend: str | None = None,
-) -> Any:
-    selector = context.backends.get("capture_selector")
-    if selector is not None:
-        return selector.capture(
-            requested_backend=backend,
-            region=_region(region),
-            target=target,
-            monitor=monitor,
-        )
-    capture_backend = _capture_backend(context)
-    frame = capture_backend.capture(region=_region(region), target=target, monitor=monitor)
-    selected = select_capture_backend(explicit=getattr(frame, "backend", "unknown"))
-    if backend is not None and select_capture_backend(explicit=backend) != selected:
-        raise CaptureBackendUnavailableError()
-    return adapt_capture_frame(
-        frame,
-        requested_backend=backend or selected,
-        selected_backend=selected,
-        fallback_used=False,
-    )
 
 
 def _png_or_raw_payload(frame: Any) -> tuple[str, bytes, str]:
@@ -143,7 +83,7 @@ def _png_or_raw_payload(frame: Any) -> tuple[str, bytes, str]:
     pixel_format = str(getattr(frame, "pixel_format", "RGB8"))
     width = int(getattr(frame, "width", 0))
     height = int(getattr(frame, "height", 0))
-    if width < 0 or height < 0 or width * height > _MAX_FRAME_PIXELS:
+    if width < 0 or height < 0 or width * height > MAX_FRAME_PIXELS:
         raise ValueError("frame_dimensions_too_large")
     if raw_len > _MAX_RAW_FRAME_BYTES:
         raise ValueError("frame_payload_too_large")
@@ -168,10 +108,10 @@ def _png_or_raw_payload(frame: Any) -> tuple[str, bytes, str]:
                 image = image.convert("RGB")
             image.save(buffer, format="PNG")
             payload = buffer.getvalue()
-            if len(payload) > _MAX_BINARY_BYTES:
+            if len(payload) > MAX_BINARY_BYTES:
                 raise ValueError("payload_too_large")
             return "image/png", payload, "base64"
-    if raw_len > _MAX_BINARY_BYTES:
+    if raw_len > MAX_BINARY_BYTES:
         raise ValueError("frame_payload_too_large")
     return "application/octet-stream", bytes(raw), "base64"
 
@@ -418,7 +358,7 @@ def server_info(context: ToolContext, *, available_tools: tuple[str, ...] = ()) 
         },
     }
     return ToolResultEnvelope(
-        status="ok", tool="server_info", text=_json(data), data=data
+        status="ok", tool="server_info", text=public_json(data), data=data
     )
 
 
@@ -434,7 +374,7 @@ def screen_info(context: ToolContext) -> ToolResultEnvelope:
         "capture_backend": getattr(backend, "name", None),
     }
     return ToolResultEnvelope(
-        status="ok", tool="screen_info", text=_json(data), data=data
+        status="ok", tool="screen_info", text=public_json(data), data=data
     )
 
 
@@ -447,18 +387,18 @@ def screenshot(
 ) -> ImageToolResultEnvelope:
     """Capture one frame and return explicit image metadata."""
     try:
-        frame = _capture_frame(
+        frame = capture_frame(
             context, region=region, target=target, monitor=monitor, backend=backend
         )
         media_type, payload, _ = _png_or_raw_payload(frame)
-        if len(payload) > _MAX_BINARY_BYTES:
+        if len(payload) > MAX_BINARY_BYTES:
             raise ValueError("payload_too_large")
         meta = _frame_metadata(context, frame)
         meta["media_type"] = media_type
         envelope = ImageToolResultEnvelope(
             status="ok",
             tool="screenshot",
-            text=_json(meta),
+            text=public_json(meta),
             data=meta,
             image=ImagePayload(
                 media_type=media_type,
@@ -506,7 +446,7 @@ def capture_diagnostics(
             data = backend.diagnostics(target=target, monitor=monitor)
         else:
             started = time.monotonic()
-            frame = _capture_frame(context, target=target, monitor=monitor)
+            frame = capture_frame(context, target=target, monitor=monitor)
             data = {
                 "status": "ok",
                 "recommended": getattr(frame, "backend", "unknown"),
@@ -516,7 +456,7 @@ def capture_diagnostics(
                 ],
             }
         return ToolResultEnvelope(
-            status="ok", tool="capture_diagnostics", text=_json(data), data=data
+            status="ok", tool="capture_diagnostics", text=public_json(data), data=data
         )
     except Exception as exc:
         error = _capture_error_code(exc)
@@ -524,7 +464,7 @@ def capture_diagnostics(
         return ToolResultEnvelope(
             status="unavailable",
             tool="capture_diagnostics",
-            text=_json(data),
+            text=public_json(data),
             data=data,
             error=error,
         )
@@ -546,7 +486,7 @@ def record_region(
         interval = max(0.01, int(interval_ms) / 1000.0)
         deadline = time.monotonic() + max(0, int(duration_ms)) / 1000.0
         while len(frames) < limit:
-            frame = _capture_frame(
+            frame = capture_frame(
                 context, region=region, monitor=monitor, backend=backend
             )
             frames.append(_frame_metadata(context, frame))
@@ -555,7 +495,7 @@ def record_region(
             time.sleep(interval)
         data = {"status": "ok", "frames": frames, "count": len(frames)}
         return ToolResultEnvelope(
-            status="ok", tool="record_region", text=_json(data), data=data
+            status="ok", tool="record_region", text=public_json(data), data=data
         )
     except Exception as exc:
         error = _capture_error_code(exc)
@@ -563,7 +503,7 @@ def record_region(
         return ToolResultEnvelope(
             status="unavailable",
             tool="record_region",
-            text=_json(data),
+            text=public_json(data),
             data=data,
             error=error,
         )
@@ -591,7 +531,7 @@ def save_screenshot(
             return BinaryToolResultEnvelope(
                 status="error",
                 tool="save_screenshot",
-                text=_json(data),
+                text=public_json(data),
                 data=data,
                 error=reason,
             )
@@ -611,12 +551,12 @@ def save_screenshot(
             return BinaryToolResultEnvelope(
                 status="error",
                 tool="save_screenshot",
-                text=_json(data),
+                text=public_json(data),
                 data=data,
                 error=reason,
             )
     try:
-        frame = _capture_frame(context, region=region)
+        frame = capture_frame(context, region=region)
         media_type, payload, encoding = _png_or_raw_payload(frame)
     except Exception as exc:
         if reservation is not None:
@@ -626,18 +566,18 @@ def save_screenshot(
         return BinaryToolResultEnvelope(
             status="unavailable",
             tool="save_screenshot",
-            text=_json(data),
+            text=public_json(data),
             data=data,
             error=error,
         )
-    if len(payload) > _MAX_BINARY_BYTES:
+    if len(payload) > MAX_BINARY_BYTES:
         if reservation is not None:
             reservation.abort()
-        data = {"status": "error", "error": "payload_too_large", "bytes": len(payload), "max_bytes": _MAX_BINARY_BYTES}
+        data = {"status": "error", "error": "payload_too_large", "bytes": len(payload), "max_bytes": MAX_BINARY_BYTES}
         return BinaryToolResultEnvelope(
             status="error",
             tool="save_screenshot",
-            text=_json(data),
+            text=public_json(data),
             error="payload_too_large",
             data=data,
         )
@@ -663,7 +603,7 @@ def save_screenshot(
                 return BinaryToolResultEnvelope(
                     status="error",
                     tool="save_screenshot",
-                    text=_json(data),
+                    text=public_json(data),
                     data=data,
                     error=exc.reason,
                 )
@@ -671,7 +611,7 @@ def save_screenshot(
             return BinaryToolResultEnvelope(
                 status="error",
                 tool="save_screenshot",
-                text=_json(data),
+                text=public_json(data),
                 data=data,
                 error=type(exc).__name__,
             )
@@ -680,7 +620,7 @@ def save_screenshot(
             return BinaryToolResultEnvelope(
                 status="error",
                 tool="save_screenshot",
-                text=_json(data),
+                text=public_json(data),
                 data=data,
                 error=type(exc).__name__,
             )
@@ -700,7 +640,7 @@ def save_screenshot(
     return BinaryToolResultEnvelope(
         status="ok",
         tool="save_screenshot",
-        text=_json(data),
+        text=public_json(data),
         data=data,
         payload=binary,
     )

@@ -34,7 +34,7 @@ from winact_mcp.state.control_state import ControlLeaseExpiredError, LeaseActivi
 from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, Rectangle
 from winact_mcp.state.move_journal import MoveJournal
 from winact_mcp.state.scan_results import Checkpoint, Scan
-from winact_mcp.tools.checked_images import ImageFormat, Quality, _TARGET_FAILURES, _frame_remaining_ms, _image
+from winact_mcp.tools.checked_images import ImageFormat, Quality, TARGET_FAILURES, frame_remaining_ms, image_result
 from winact_mcp.tools.checked_observation import ObservationTools
 from winact_mcp.tools.checked_operations import OperationTools
 from winact_mcp.tools.checked_result_capture import ResultCapture
@@ -42,7 +42,7 @@ from winact_mcp.tools.checked_session import CheckedSession
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
 from winact_mcp.tools.inventory_diff import InventoryDiff
-from winact_mcp.tools.observe import _json
+from winact_mcp.policy import structured_result
 
 ModifierDwell = Annotated[StrictInt, Field(ge=0, le=gestures.MAX_MODIFIER_DWELL_MS)]
 PageLimit = Annotated[StrictInt, Field(ge=1, le=50)]
@@ -86,7 +86,7 @@ def _save_details(scan: Scan, data: dict[str, Any], error: str | None) -> None:
             del data["action_receipt"]["cadence"]
 
 
-class _Checked(CheckedSession):
+class CheckedTools(CheckedSession):
     def __init__(self, context: ToolContext, *, compact: bool, poe2: bool = False) -> None:
         super().__init__(context)
         self.poe2 = poe2
@@ -266,7 +266,7 @@ class _Checked(CheckedSession):
             with self.lease.operation():
                 if error == "stale_frame" and "frame_invalid_reason" not in data:
                     data["frame_invalid_reason"] = self.frames.invalid_reason(frame_id)
-                if error in _TARGET_FAILURES:
+                if error in TARGET_FAILURES:
                     self.frames.discard(reason=error)
                 if activity is not None:
                     data.update(self.lease.finish_activity(activity))
@@ -301,7 +301,7 @@ class _Checked(CheckedSession):
                 from winact_mcp.core.tooltip import contact_sheet
 
                 sheet = contact_sheet(entries, columns)
-        return _image(tool, data, sheet, error)
+        return image_result(tool, data, sheet, error)
 
     async def inspect_many(self, frame_id: str, points: list[ScanPoint], guard: Rectangle,
                            control_lease_token: str, timeout_ms: StrictInt = 800,
@@ -369,10 +369,10 @@ class _Checked(CheckedSession):
                         self.grid_changes = GridChanges()
                     self.grid_changes.compare(frame, region, size, rows, data, since_id)
                 frame.check_age()
-                return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
+                return structured_result(tool, data)
             except FrameRefusal as exc:
                 data = {"guard_check": exc.detail} if isinstance(exc, GuardChanged) else {}
-                return ToolResultEnvelope(tool=tool, status="error", error=str(exc), text=_json(data), data=data)
+                return structured_result(tool, data, str(exc))
 
     def inventory_diff(
         self,
@@ -447,11 +447,11 @@ class _Checked(CheckedSession):
                         self.lease.check_expiry()
                     data = self.inventory.capture(frame_id, frame, region, size, rows, empty_reference, outline_rgb,
                                                   tab_guard, previous_id, token=token, summary=summary)
-                return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
+                return structured_result(tool, data)
             except (FrameRefusal, ControlLeaseExpiredError) as exc:
                 reason = str(exc) if isinstance(exc, FrameRefusal) else "control_lease_expired"
                 data = {"guard_check": exc.detail} if isinstance(exc, GuardChanged) else {}
-                return ToolResultEnvelope(tool=tool, status="error", error=reason, text=_json(data), data=data)
+                return structured_result(tool, data, reason)
 
     def pan_checked(self, frame_id: str, start: tuple[StrictInt, StrictInt], end: tuple[StrictInt, StrictInt],
                     guard: Rectangle, landmarks: list[Rectangle], control_lease_token: str,
@@ -573,11 +573,11 @@ class _Checked(CheckedSession):
                 data["frame_invalid_reason"] = "expired" if consumed else self.frames.invalid_reason(frame_id)
                 if data["frame_invalid_reason"] == "expired":
                     data["source_expires_in_ms"] = 0
-            if error in _TARGET_FAILURES:
+            if error in TARGET_FAILURES:
                 self.frames.discard(reason=error)
             # A stale replay or wrong owner must never overwrite the original receipt.
             if consumed:
-                data["source_expires_in_ms"] = _frame_remaining_ms(frame)
+                data["source_expires_in_ms"] = frame_remaining_ms(frame)
                 self.history.record(frame_id, token, tool, data, error)
                 if tool == "move_verified" and not error and data.get("mode") in ("poe2", "recover"):
                     self.move_journal.record(token, frame_id, data)
@@ -605,7 +605,7 @@ class _Checked(CheckedSession):
                 step.pop("action_receipt", None)
         thumbnail = op.guard_image() if op and error == "guard_changed" else None
         pixels = thumbnail if thumbnail is not None else op.last if op and show_evidence else None
-        return _image(tool, data, pixels, error,
+        return image_result(tool, data, pixels, error,
                       image_format="png" if thumbnail is not None or return_regions else image_format,
                       jpeg_quality=jpeg_quality)
 
@@ -878,7 +878,7 @@ class _Checked(CheckedSession):
                             first, source, equipment_cursor_motion,
                         )
                         self.lease.check_expiry()
-                        return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
+                        return structured_result(tool, data)
                     assert gem_motion is not None
                     original = None
                     if gem_motion.source_observation_id is not None or gem_motion.source_inspection_id is not None:
@@ -956,13 +956,13 @@ class _Checked(CheckedSession):
                         assert baseline is not None and verify_empty is not None
                         data = self.cursor_calibrations.verify(frame, baseline, verify_empty)
                 self.lease.check_expiry()
-                return ToolResultEnvelope(tool=tool, status="ok", text=_json(data), data=data)
+                return structured_result(tool, data)
             except (FrameRefusal, ControlLeaseExpiredError) as exc:
                 reason = str(exc) if isinstance(exc, FrameRefusal) else "control_lease_expired"
                 detail: dict[str, Any] = {"guard_check": exc.detail} if isinstance(exc, GuardChanged) else {}
                 if isinstance(exc, GemMotionUnsettled):
                     detail.update(visual_settle_reads=exc.reads, reason=exc.reason)
-                return ToolResultEnvelope(tool=tool, status="error", error=reason, text=_json(detail), data=detail)
+                return structured_result(tool, detail, reason)
 
     def move_verified(self, frame_id: str, mode: Literal["drag", "pick", "place", "poe2", "recover", "recover_pending"],
                       source: Rectangle, destination: Rectangle, empty_reference: Rectangle,
@@ -1077,7 +1077,7 @@ class _Checked(CheckedSession):
 
 
 def tool_handlers(context: ToolContext, *, compact: bool = False, poe2: bool = False) -> dict[str, ToolHandler]:
-    app = _Checked(context, compact=compact, poe2=poe2)
+    app = CheckedTools(context, compact=compact, poe2=poe2)
     observations = ObservationTools(app)
     operations = OperationTools(app)
     handlers: dict[str, ToolHandler] = {fn.__name__: fn for fn in (

@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from winact_mcp.extensions.gw2_state import delta, heading
+from winact_mcp.core.navigation import delta, heading
 
 
 def expansion(before: Any, after: Any) -> dict[str, Any]:

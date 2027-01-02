@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
 
-TOOL_PROFILES = ("full", "desktop", "observe", "poe2", "gw2", "wow", "diagnostics")
+from .game_profiles import GAME_PROFILES
+
+TOOL_PROFILES = ("full", "desktop", "observe", *(game.name for game in GAME_PROFILES), "diagnostics")
 COMPACT_PROFILES = frozenset(TOOL_PROFILES) - {"full", "observe"}
 ExtensionGate = Literal["wow", "ufo", "native", "semantic", "semantic_actions", "checked", "inventory", "poe2", "gw2"]
 

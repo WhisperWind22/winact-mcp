@@ -8,16 +8,15 @@ from typing import Any, TYPE_CHECKING
 from pydantic import BaseModel, ConfigDict, Field
 
 from winact_mcp.core.frame_target import GuardChanged, same_pixels
-from winact_mcp.core.vision import region_points, require_read
+from winact_mcp.core.vision import observation_error, region_points, require_read
 from winact_mcp.extensions.poe2 import matches_process
 from winact_mcp.ocr.reading import normalize_text, read_crop
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.frames import Frame, FrameRefusal, Rectangle
-from winact_mcp.tools.observe import _json
-from winact_mcp.tools.vision import _error
+from winact_mcp.policy import structured_result
 
 if TYPE_CHECKING:
-    from winact_mcp.tools.checked import _Checked
+    from winact_mcp.tools.checked import CheckedTools
 
 
 class CurrencyLayout(BaseModel):
@@ -38,7 +37,7 @@ def _fingerprint(frame: Frame, box: Rectangle) -> bytes:
 _BOX_NAMES = ('title', 'stack', 'sockets', 'indicator', 'clear_reference', 'empty_stack_reference')
 
 
-def _measure(app: _Checked, frame: Frame, layout: CurrencyLayout) -> tuple[dict[str, int | None], dict[str, str]]:
+def _measure(app: CheckedTools, frame: Frame, layout: CurrencyLayout) -> tuple[dict[str, int | None], dict[str, str]]:
     boxes = tuple(box for name in _BOX_NAMES if (box := getattr(layout, name)) is not None)
     if any(a.overlaps(b) for i, a in enumerate(boxes) for b in boxes[:i]):
         raise FrameRefusal('currency_regions_overlap')
@@ -74,10 +73,9 @@ def _measure(app: _Checked, frame: Frame, layout: CurrencyLayout) -> tuple[dict[
 
 
 class CurrencyReview:
-    def __init__(self, app: _Checked) -> None:
+    def __init__(self, app: CheckedTools) -> None:
         self.app = app
         self._baseline: dict[str, Any] | None = None
-
     def poe2_currency_status(self, frame_id: str, control_lease_token: str, layout: CurrencyLayout,
                              click_frame_id: str | None = None) -> ToolResultEnvelope:
         """Sample the armed state or reconcile it with act_checked and a fresh observation. Never sends input."""
@@ -162,8 +160,8 @@ class CurrencyReview:
                         data['reason'] = 'expected_counts_still_armed'
                     else:
                         data.update(verified=True, next='complete')
-                return ToolResultEnvelope(tool=tool, status='ok', data=data, text=_json(data))
+                return structured_result(tool, data)
             except Exception as exc:
                 if isinstance(exc, GuardChanged):
                     data['changed_region'] = _BOX_NAMES[exc.detail['guard_index']]
-                return ToolResultEnvelope(tool=tool, status='error', data=data, text=_json(data), error=_error(exc))
+                return structured_result(tool, data, observation_error(exc))

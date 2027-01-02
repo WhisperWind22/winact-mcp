@@ -12,7 +12,7 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.operation_cancel import check_cancelled
-from winact_mcp.core.scan_guard import ScanGuard, _delivery_match
+from winact_mcp.core.scan_guard import ScanGuard, delivery_match
 from winact_mcp.core.scan_vision import guard_diagnostics, guard_pixels_match, visible_pixels_match
 from winact_mcp.extensions.equipment_motion import RecoveryIdentity
 from winact_mcp.extensions.equipment_templates import empty_backpack_cell
@@ -210,7 +210,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         else:
             visible()
         op.target.validate(trusted, checks, (trusted.cursor,), trusted.cursor, {},
-                           pixel_match=_delivery_match(op, checks, controls, exact=True))
+                           pixel_match=delivery_match(op, checks, controls, exact=True))
 
     def final_witness() -> None:
         assert recovery is not None
@@ -230,7 +230,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         tracker.begin(source.center)
         visible()
         hover.execute(source.center, pickup_checks, hover=True,
-                      pixel_match=_delivery_match(op, pickup_checks, tracker.controls, exact=positioned))
+                      pixel_match=delivery_match(op, pickup_checks, tracker.controls, exact=positioned))
         op.data["pointer_moved"] = True
         inputs.sleep(op.context, min(.08, op.timeout / 1000))
         try:
@@ -275,7 +275,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         try:
             deliver_pickup(op, lambda: op.execute(
                 source.center, pickup_checks,
-                pixel_match=_delivery_match(op, pickup_checks, tracker.controls, exact=positioned),
+                pixel_match=delivery_match(op, pickup_checks, tracker.controls, exact=positioned),
                 before_press=(lambda: before_press(op, pickup_checks, native_source=native_source))
                 if exact_press or native_source else None,
                 before_delivery=final_witness if recovery else None,
@@ -309,7 +309,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
         stamp = require_witness(op, recovery.witness, quiet=True) if recovery else None
         if recovery is None or op.frame.cursor != frame.screen(slot.center):
             action.execute(slot.center, checks, hover=True, witnessed_hover=recovery is not None,
-                           pixel_match=_delivery_match(op, checks, controls, exact=positioned))
+                           pixel_match=delivery_match(op, checks, controls, exact=positioned))
             if recovery is not None:
                 recovery.witness = require_witness(op, stamp, moved=True)
         op.data["pointer_moved"] = True
@@ -423,7 +423,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
     place = CheckedAction(op.context, op.target, op.frame, op.token, op.timeout, {})
     witness_error = None
     try:
-        place.execute(dest.center, regions, pixel_match=_delivery_match(op, regions, controls, exact=positioned),
+        place.execute(dest.center, regions, pixel_match=delivery_match(op, regions, controls, exact=positioned),
                       before_press=(lambda: before_press(place)) if exact_press else None,
                       before_delivery=final_witness if recovery else None)
     finally:
@@ -603,7 +603,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
             preflight = ((source, destination, empty_reference, positioned.clearance, *positioned.edges, *controls)
                          if positioned else regions) + unchanged
             op.target.validate(frame, preflight, points, frame.cursor, {},
-                               pixel_match=_delivery_match(op, preflight, controls, exact=positioned is not None))
+                               pixel_match=delivery_match(op, preflight, controls, exact=positioned is not None))
             op.data["transfer_stage"] = "source_description"
             fingerprint = sha256(_description(
                 op, source, guard, exact_footprint=positioned is not None or recovery_identity is not None,
@@ -618,7 +618,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
                 inputs.sleep(op.context, min(.08, op.timeout / 1000))
             recheck = preflight if positioned is not None else (*cells, *unchanged)
             op.target.validate(op.frame, recheck, points, op.frame.cursor, {},
-                               pixel_match=_delivery_match(op, recheck, controls, exact=True))
+                               pixel_match=delivery_match(op, recheck, controls, exact=True))
         if expected_fingerprint is not None and fingerprint != expected_fingerprint:
             raise FrameRefusal("source_description_mismatch")
         op.data.update(source_confirmed=True, fingerprint=fingerprint, last_confirmed_step="source_confirmed")
@@ -718,7 +718,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
                 checks = (guard,) if poe else (guard, empty_reference, cursor_probe)
                 stamp = require_witness(op, recovery.witness) if recovery else None
                 final.execute(cursor_probe.center, checks, hover=True, witnessed_hover=recovery is not None,
-                              pixel_match=_delivery_match(op, checks, (guard,), exact=not poe),
+                              pixel_match=delivery_match(op, checks, (guard,), exact=not poe),
                               baseline=expected, observe=sample, condition=exact)
                 if recovery is not None:
                     recovery.witness = require_witness(op, stamp, moved=True)

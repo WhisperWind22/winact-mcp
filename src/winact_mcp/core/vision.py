@@ -9,11 +9,14 @@ from typing import Annotated, Any
 
 from pydantic import Field, model_validator
 
-from winact_mcp.backends.capture import MAX_CAPTURE_HEIGHT, MAX_CAPTURE_PIXELS, MAX_CAPTURE_WIDTH
+from winact_mcp.backends.capture import MAX_CAPTURE_HEIGHT, MAX_CAPTURE_PIXELS, MAX_CAPTURE_WIDTH, CaptureBackendUnavailableError
+from winact_mcp.core.action_engine import ActionTargetMismatchError
+from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.native_calibration import Landmark, NativeProfile, native_candidates, observed_dpi, select_profile
-from winact_mcp.core.vision_calibration import POE2_REGION_NAMES, _PASSIVE_POINTS, NamedRegion, calibrate_named
+from winact_mcp.core.vision_calibration import POE2_REGION_NAMES, PASSIVE_POINTS, NamedRegion, calibrate_named
 from winact_mcp.ocr.reading import Language, OCRReading, ReadKind, ReadStatus, ReadValue, normalize_text, parse_value, read_crop
+from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.tools.context import ToolContext
 
@@ -77,6 +80,30 @@ class RegionReading:
         return row
 
 
+OBSERVATION_ERRORS = (FrameRefusal, ControlLeaseExpiredError, ActionTargetMismatchError,
+                      CaptureBackendUnavailableError, DisplayTopologyUnavailable, ImportError, OSError)
+
+
+def unknown_evidence(exc: Exception) -> dict[str, str]:
+    """For multi-frame checks, distinguish a changed target from missing observations."""
+    reason = 'target_mismatch' if isinstance(exc, ActionTargetMismatchError) else observation_error(exc)
+    return {'status': 'unknown', 'reason': reason}
+
+
+def require_observation_lease(lease: ControlLeaseManager, token: str) -> None:
+    lease.check_expiry()
+    if not token.isascii() or not lease.validate(token=token)['ok']:
+        raise FrameRefusal('control_lease_required')
+
+
+def observation_error(exc: Exception) -> str:
+    if isinstance(exc, FrameRefusal):
+        return str(exc)
+    if isinstance(exc, ControlLeaseExpiredError):
+        return 'control_lease_expired'
+    return 'observation_unavailable'
+
+
 def require_read(context: ToolContext, tool: str) -> None:
     if not all(context.check_policy(name, {}) for name in (tool, 'observe', 'screenshot')):
         raise FrameRefusal('policy_denied')
@@ -89,6 +116,14 @@ def bounds(regions: list[Rectangle]) -> Rectangle:
     if width > MAX_CAPTURE_WIDTH or height > MAX_CAPTURE_HEIGHT or width * height > MAX_CAPTURE_PIXELS:
         raise FrameRefusal('regions_too_large')
     return Rectangle(left=left, top=top, width=width, height=height)
+
+
+def evidence_regions(regions: list[Rectangle], *, max_pixels: int) -> tuple[Rectangle, tuple[Rectangle, ...]]:
+    """Bound one window capture and express its evidence boxes relative to that crop."""
+    crop = bounds(regions)
+    if crop.width * crop.height > max_pixels:
+        raise FrameRefusal('evidence_regions_too_large')
+    return crop, tuple(_offset(box, -crop.left, -crop.top) for box in regions)
 
 
 def region_points(frame: Frame, region: Rectangle, *, sample_points: tuple[Point, ...] = ()) -> tuple[Point, ...]:
@@ -118,7 +153,7 @@ def _offset(box: Rectangle, dx: int, dy: int) -> Rectangle:
 
 
 _RESISTANCE_KEYS = ('fire', 'cold', 'lightning', 'chaos')
-_POINTS_ROW = re.compile(rf'(?:{_PASSIVE_POINTS})[: ]+([0-9]{{1,3}})|([0-9]{{1,3}}) (?:{_PASSIVE_POINTS})')
+_POINTS_ROW = re.compile(rf'(?:{PASSIVE_POINTS})[: ]+([0-9]{{1,3}})|([0-9]{{1,3}}) (?:{PASSIVE_POINTS})')
 
 
 def _read_named(identifier: str, region: NamedRegion, read: Callable[[Rectangle, ReadKind], OCRReading]

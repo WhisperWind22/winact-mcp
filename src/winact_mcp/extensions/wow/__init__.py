@@ -16,7 +16,6 @@ import uuid
 from pathlib import Path
 from typing import Any, cast
 
-from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.backends.input import InputBackend
 from winact_mcp.core import input_service as inputs
 from winact_mcp.policy import public_json, public_redacted
@@ -25,6 +24,7 @@ from winact_mcp.core.action_engine import (
     ActionResult,
     InputSecurityError,
 )
+from winact_mcp.core.capture import capture_region_frame
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.safe_output import (
     OutputMode,
@@ -154,14 +154,6 @@ def _safe_tag(value: str | None) -> str:
     return tag[:80] or "wow-drag-drop"
 
 
-def _capture_frame(context: ToolContext, region: dict[str, Any] | None = None) -> Any:
-    backend = context.backends.get("capture")
-    if backend is None:
-        raise RuntimeError("capture_backend_unavailable")
-    capture_region = CaptureRegion.from_mapping(region) if region is not None else None
-    return backend.capture(region=capture_region)
-
-
 def _frame_bytes(frame: Any) -> tuple[bytes, str]:
     data = bytes(getattr(frame, "data", b""))
     if len(data) > _MAX_EVIDENCE_BYTES:
@@ -170,7 +162,7 @@ def _frame_bytes(frame: Any) -> tuple[bytes, str]:
 
 
 def _frame_array(context: ToolContext, region: dict[str, Any] | None = None) -> Any:
-    frame = _capture_frame(context, region)
+    frame = capture_region_frame(context, region)
     from winact_mcp.backends.capture import capture_frame_to_rgb_array
 
     return capture_frame_to_rgb_array(frame)
@@ -186,7 +178,7 @@ def _save_evidence(context: ToolContext, *, label: str, region: dict[str, Any] |
     payload: bytes | None = None
     pixel_format = "raw"
     try:
-        frame = _capture_frame(context, region)
+        frame = capture_region_frame(context, region)
         payload, pixel_format = _frame_bytes(frame)
         committed = reservation.commit_bytes(payload)
     except SafeOutputError as exc:

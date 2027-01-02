@@ -61,6 +61,18 @@ does not prove that an application accepted the input or completed its work.
 `UNVERIFIED` and failed explicit postconditions remain visible to the caller.
 Cleanup paths remain available when normal input is refused.
 
+## Shared game services
+
+- `core/capture.py` selects the capture path and constructs frame targets. `core/vision.py`
+  checks observation leases and maps window-relative regions to a single bounded crop.
+- `core/navigation.py` works on positions and headings, not game state. GW2 owns route
+  semantics and MumbleLink decoding; `backends/win32_probe.py` owns native resources.
+- `extensions/game_profiles.py` declares desktop capabilities and executable names.
+  PoE 2 requires an ASCII basename; GW2 also accepts Windows paths. Neither replaces
+  foreground, PID, policy or lease checks.
+- `extensions/game_projections.py` shapes brief discovery and successful game replies.
+  The MCP layer keeps lease tokens, receipt retention and error handling.
+
 ## Maintenance boundaries
 
 Pure imports must work on Linux/macOS without initializing Windows GUI libraries.

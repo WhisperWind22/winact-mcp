@@ -62,6 +62,10 @@ class ColorSample(BaseModel):
     rgb: Annotated[list[Annotated[StrictInt, Field(ge=0, le=255)]], Field(min_length=3, max_length=3)]
     tolerance: int = Field(default=0, ge=0, le=48)
 
+    def distinct_from(self, other: ColorSample) -> bool:
+        """The two permitted RGB ranges must be disjoint in at least one channel."""
+        return any(abs(a - b) > self.tolerance + other.tolerance for a, b in zip(self.rgb, other.rgb))
+
 
 class VisibleCondition(_RegionCondition):
     kind: Literal['color', 'panel', 'tooltip', 'checkbox', 'button', 'loading']

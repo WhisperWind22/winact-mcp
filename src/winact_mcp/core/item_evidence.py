@@ -224,7 +224,7 @@ def _tokens(line: str) -> tuple[str, ...]:
 
 def _requirements(tokens: tuple[str, ...], expected: dict[str, int],
                   remaining: dict[str, int]) -> Literal["match", "requirements", "unknown"]:
-    from winact_mcp.extensions.poe2 import _ATTRIBUTES
+    from winact_mcp.extensions.poe2 import ITEM_ATTRIBUTES
 
     parts = [t for t in tokens if t not in {",", "."}]
     if not parts or len(parts) % 2:
@@ -233,7 +233,7 @@ def _requirements(tokens: tuple[str, ...], expected: dict[str, int],
         label, amount = parts[i:i + 2]
         if label.isdecimal():
             label, amount = amount, label
-        key = _ATTRIBUTES.get(label)
+        key = ITEM_ATTRIBUTES.get(label)
         if not key or not amount.isdecimal():
             return "unknown"
         if key not in expected or str(expected[key]) != amount:
@@ -302,13 +302,13 @@ def _visible_properties(lines: list[str]) -> Counter[tuple[str, ...]]:
 
 def _different_title(seen: tuple[str, ...], expected: tuple[str, ...],
                      properties: Counter[tuple[str, ...]]) -> bool:
-    from winact_mcp.extensions.poe2 import _REQUIREMENTS
+    from winact_mcp.extensions.poe2 import ITEM_REQUIREMENTS
 
     # A fragment, a stat label whose value was lost, or a broken glyph
     # must not turn a missing title or base into a conflicting one.
     return (any(len(t) >= 2 and t.isalpha() for t in seen)
             and all(t.isalpha() or t in {"-", "'"} for t in seen)
-            and seen[0] not in _REQUIREMENTS
+            and seen[0] not in ITEM_REQUIREMENTS
             and seen not in {("item", "level"), ("уровень", "предмета"),
                              ("required", "level"), ("требуемый", "уровень")}
             and " ".join(seen) not in " ".join(expected)
@@ -337,7 +337,7 @@ def _stat_conflict(line: tuple[str, ...], properties: Counter[tuple[str, ...]]) 
 
 
 def _verdict(text: str, item: dict[str, Any]) -> _Verdict:
-    from winact_mcp.extensions.poe2 import _REQUIREMENTS
+    from winact_mcp.extensions.poe2 import ITEM_REQUIREMENTS
 
     # Windows OCR can put a right-aligned stat value on its own line.
     text = re.sub(r":[ \t]*\r?\n[ \t]*(?=[+-]?\d)", ": ", text)
@@ -392,7 +392,7 @@ def _verdict(text: str, item: dict[str, Any]) -> _Verdict:
                 complete = False
             item_level = None
         else:
-            heading = bool(line) and (line[0] in _REQUIREMENTS or line[0] in {"required", "требуемый"})
+            heading = bool(line) and (line[0] in ITEM_REQUIREMENTS or line[0] in {"required", "требуемый"})
             numeric = any(t[0].isdecimal() for t in line)
             # A standalone Level can be a gem property, not a requirement.
             if heading or (in_requirements and numeric):

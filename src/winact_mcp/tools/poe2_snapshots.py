@@ -16,7 +16,7 @@ from winact_mcp.extensions.poe2_snapshot_session import Session
 from winact_mcp.extensions.poe2_snapshots import character_snapshot, passive_snapshot, skills_values, validate_skills
 from winact_mcp.schemas import ImageToolResultEnvelope
 from winact_mcp.state.frames import FrameRefusal, Rectangle
-from winact_mcp.tools.checked import _Checked
+from winact_mcp.tools.checked import CheckedTools
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
 
@@ -32,7 +32,7 @@ _Skills = Annotated[SkillsLayout, Field(description="Calibrated Skills title, sc
 _Constraints = Annotated[Constraints, Field(description="Caller-supplied inclusive stat floors, evaluated separately per weapon set.")]
 
 
-def tool_handlers(context: ToolContext, *, checked: _Checked) -> dict[str, ToolHandler]:
+def tool_handlers(context: ToolContext, *, checked: CheckedTools) -> dict[str, ToolHandler]:
     def _run(tool: str, frame_id: str, token: str, guard: Rectangle, language: Language,
              settle: int, timeout: int, execute: Callable[[Session], None]) -> ImageToolResultEnvelope:
         def action(op: CheckedAction) -> None:

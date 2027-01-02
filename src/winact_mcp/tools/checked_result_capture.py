@@ -11,7 +11,7 @@ from winact_mcp.core.frame_target import FrameTarget, same_pixels
 from winact_mcp.core.region_capture import NamedRegion
 from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
 from winact_mcp.state.frames import Frame, FrameRefusal, FrameStore, Rectangle
-from winact_mcp.tools.checked_images import _TARGET_FAILURES, _capture_metadata, _whole_frame
+from winact_mcp.tools.checked_images import TARGET_FAILURES, capture_metadata, whole_frame
 
 
 class ResultCapture:
@@ -97,9 +97,9 @@ class ResultCapture:
             if guards and (dx or dy):
                 guards = tuple(Rectangle(left=r.left + dx, top=r.top + dy, width=r.width, height=r.height)
                                for r in guards)
-            fresh = replace(fresh, guards=guards or regions or (_whole_frame(fresh),),
+            fresh = replace(fresh, guards=guards or regions or (whole_frame(fresh),),
                             required_guard_count=original.required_guard_count)
-            details = _capture_metadata(fresh)
+            details = capture_metadata(fresh)
             pixels = None
             comparison = None
             if check_pair and failure is None:
@@ -128,7 +128,7 @@ class ResultCapture:
         except ControlLeaseExpiredError:
             op.data["result_frame_status"] = "control_lease_expired"
         except FrameRefusal as exc:
-            if str(exc) in _TARGET_FAILURES:
+            if str(exc) in TARGET_FAILURES:
                 self._frames.discard(reason=str(exc))
             op.data["result_frame_status"] = str(exc)
         except Exception:

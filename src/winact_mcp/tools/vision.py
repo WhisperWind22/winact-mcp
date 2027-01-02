@@ -10,21 +10,20 @@ from mcp.types import CallToolResult, ImageContent
 from pydantic import Field, StrictBool, StrictInt
 
 from winact_mcp.core import input_service as inputs
-from winact_mcp.core.frame_target import FrameTarget
+from winact_mcp.core.capture import frame_target
 from winact_mcp.core.item_evidence import ocr_session
 from winact_mcp.core.vision import (
     MAX_READ_REGIONS,
     RegionCalibration, RegionRequest, RegionSpec, bounds, read_observed_regions, region_points, require_read, sample_region,
-    validate_requests,
+    observation_error, require_observation_lease, validate_requests,
 )
 from winact_mcp.core.vision_state import Condition, Confidence, PollInterval, StateProbe, poll_state
 from winact_mcp.ocr.reading import Language
 from winact_mcp.schemas import ImageToolResultEnvelope, ToolResultEnvelope
-from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
 from winact_mcp.state.frames import FrameRefusal, Rectangle
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler, bind_tool_handler
-from winact_mcp.tools.observe import _capture_frame, _json
+from winact_mcp.policy import public_json
 
 Hwnd = Annotated[StrictInt, Field(gt=0, description='Foreground window handle (HWND).')]
 Token = Annotated[str, Field(description='Current exclusive desktop control lease token; no input is sent.')]
@@ -33,24 +32,6 @@ Regions = Annotated[list[RegionRequest], Field(
     description='Built-in PoE 2 or user-calibrated region IDs, or explicit window-relative pixel rectangles. '
                 'Named coordinates require current visual landmarks.',
 )]
-
-
-def _lease_check(lease: ControlLeaseManager, token: str) -> None:
-    lease.check_expiry()
-    if not token.isascii() or not lease.validate(token=token)['ok']:
-        raise FrameRefusal('control_lease_required')
-
-
-def _target(context: ToolContext) -> FrameTarget:
-    return FrameTarget(context.backends, lambda region: _capture_frame(context, region=region.as_monitor()))
-
-
-def _error(exc: Exception) -> str:
-    if isinstance(exc, FrameRefusal):
-        return str(exc)
-    if isinstance(exc, ControlLeaseExpiredError):
-        return 'control_lease_expired'
-    return 'observation_unavailable'
 
 
 def _image(row: dict[str, Any], pixels: Any, blocks: list[ImageContent]) -> None:
@@ -86,9 +67,9 @@ def read_regions(context: ToolContext, hwnd: Hwnd, regions: Regions, control_lea
     with lease.operation():
         try:
             require_read(context, tool)
-            _lease_check(lease, control_lease_token)
+            require_observation_lease(lease, control_lease_token)
             validate_requests(regions)
-            target = _target(context)
+            target = frame_target(context)
             explicit = [r for r in regions if isinstance(r, RegionSpec)]
             scope = None if len(explicit) != len(regions) else bounds(list(explicit))
             frame = target.observe(hwnd, scope, actionable=False)
@@ -106,7 +87,7 @@ def read_regions(context: ToolContext, hwnd: Hwnd, regions: Regions, control_lea
                     requests.append(r)
 
             def check() -> None:
-                _lease_check(lease, control_lease_token)
+                require_observation_lease(lease, control_lease_token)
                 frame.check_age()
                 target.check(frame)
 
@@ -126,14 +107,14 @@ def read_regions(context: ToolContext, hwnd: Hwnd, regions: Regions, control_lea
                     _image(row, reading.pixels, blocks)
                 rows.append(row)
             data = {'regions': rows, 'confirmed': all(r.status == 'confirmed' for r in readings)}
-            result = ImageToolResultEnvelope(tool=tool, status='ok', data=data, text=_json(data))
+            result = ImageToolResultEnvelope(tool=tool, status='ok', data=data, text=public_json(data))
             if not blocks:
                 return result
             return cast(ImageToolResultEnvelope, CallToolResult(
                 content=[*blocks], structuredContent=result.model_dump(mode='json'),
             ))
         except Exception as exc:
-            return ImageToolResultEnvelope(tool=tool, status='error', error=_error(exc), text='{}')
+            return ImageToolResultEnvelope(tool=tool, status='error', error=observation_error(exc), text='{}')
 
 
 def wait_for_state(context: ToolContext, hwnd: Hwnd,
@@ -148,8 +129,8 @@ def wait_for_state(context: ToolContext, hwnd: Hwnd,
     with lease.operation():
         try:
             require_read(context, tool)
-            _lease_check(lease, control_lease_token)
-            target = _target(context)
+            require_observation_lease(lease, control_lease_token)
+            target = frame_target(context)
             probe = StateProbe(condition)
             samples = probe.points_in(condition.region)
             origin = target.observe(hwnd, condition.region, sample_points=samples, actionable=False)
@@ -158,7 +139,7 @@ def wait_for_state(context: ToolContext, hwnd: Hwnd,
             first = True
 
             def check() -> None:
-                _lease_check(lease, control_lease_token)
+                require_observation_lease(lease, control_lease_token)
                 origin.check_age()
                 target.check(origin, *points)
 
@@ -172,9 +153,9 @@ def wait_for_state(context: ToolContext, hwnd: Hwnd,
             result = poll_state(context, probe, sample, check, timeout_ms=timeout_ms, poll_ms=poll_ms)
             data = {**result.as_dict(), 'input_sent': False}
             return ToolResultEnvelope(tool=tool, status='ok' if result.matched else 'error',
-                                      error=None if result.matched else 'state_timeout', text=_json(data), data=data)
+                                      error=None if result.matched else 'state_timeout', text=public_json(data), data=data)
         except Exception as exc:
-            return ToolResultEnvelope(tool=tool, status='error', error=_error(exc), text='{"input_sent":false}',
+            return ToolResultEnvelope(tool=tool, status='error', error=observation_error(exc), text='{"input_sent":false}',
                                       data={'input_sent': False})
 
 

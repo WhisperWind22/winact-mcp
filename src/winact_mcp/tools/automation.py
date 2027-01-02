@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from winact_mcp.config.settings import is_path_allowed
 from winact_mcp.core.action_engine import INPUT_SECURITY_STATUSES, InputSecurityError
+from winact_mcp.core.capture import capture_direct_frame
 from winact_mcp.core.operation_cancel import operation_cancelled
 from winact_mcp.core.safe_output import (
     OutputMode,
@@ -26,7 +27,6 @@ from winact_mcp.core import verification
 from winact_mcp.extensions import FRAME_TOOL_NAMES
 from winact_mcp.ocr.backend import run_ocr
 from winact_mcp.outcomes import ToolOutcome, normalize_result
-from winact_mcp.core.timing import timed_stage
 from winact_mcp.extensions import SEMANTIC_MUTATIONS
 from winact_mcp.policy import public_json, public_redacted
 from winact_mcp.schemas import ToolResultEnvelope
@@ -88,13 +88,9 @@ def _resolve_input_file(
     return target
 
 
-def _json(data: dict[str, Any]) -> str:
-    return public_json(data)
-
-
 def _ok(tool: str, data: dict[str, Any]) -> ToolResultEnvelope:
     public_data = cast(dict[str, Any], public_redacted(data))
-    return ToolResultEnvelope(status="ok", tool=tool, text=_json(public_data), data=public_data)
+    return ToolResultEnvelope(status="ok", tool=tool, text=public_json(public_data), data=public_data)
 
 
 def _err(tool: str, exc: Exception) -> ToolResultEnvelope:
@@ -261,27 +257,6 @@ def _batch_child_result(result: ToolOutcome, tool: str) -> tuple[str, str | None
     return status, error, refusal or pickup
 
 
-def _capture_backend(context: ToolContext) -> Any:
-    backend = context.backends.get("capture")
-    if backend is None:
-        raise RuntimeError("capture backend is unavailable")
-    return backend
-
-
-@timed_stage("capture")
-def _capture_frame(
-    context: ToolContext,
-    region: dict[str, Any] | None = None,
-    target: Any = None,
-    backend: str | None = None,
-) -> Any:
-    del backend
-    from winact_mcp.backends.capture import CaptureRegion
-
-    capture_region = CaptureRegion.from_mapping(region) if region is not None else None
-    return _capture_backend(context).capture(region=capture_region, target=target)
-
-
 def _frame_array(frame: Any) -> Any:
     from winact_mcp.backends.capture import capture_frame_to_rgb_array
 
@@ -381,7 +356,7 @@ def wait_for_region_change(
     timeout_s = max(0.0, min(float(timeout), _MAX_WAIT_SECONDS))
     poll_s = max(0.01, min(float(poll_interval), 10.0))
     try:
-        before = _frame_array(_capture_frame(context, region=region))
+        before = _frame_array(capture_direct_frame(context, region=region))
         started = time.monotonic()
         polls = 0
         ratio = 0.0
@@ -389,7 +364,7 @@ def wait_for_region_change(
         while True:
             time.sleep(poll_s)
             polls += 1
-            after = _frame_array(_capture_frame(context, region=region))
+            after = _frame_array(capture_direct_frame(context, region=region))
             ratio = verification.pixel_diff_ratio_arrays(before, after)
             changed = verification.is_changed(ratio, diff_threshold)
             if changed or (time.monotonic() - started) >= timeout_s:
@@ -406,7 +381,7 @@ def wait_for_region_change(
         return ToolResultEnvelope(
             status="unavailable",
             tool="wait_for_region_change",
-            text=_json({"status": "unavailable", "error": type(exc).__name__}),
+            text=public_json({"status": "unavailable", "error": type(exc).__name__}),
             data={"status": "unavailable", "error": type(exc).__name__},
             error=type(exc).__name__,
         )
@@ -424,7 +399,7 @@ def color_probe(
 ) -> ToolResultEnvelope:
     try:
         array = _frame_array(
-            _capture_frame(context, region=region, target=target, backend=backend)
+            capture_direct_frame(context, region=region, target=target, backend=backend)
         )
         sampled = (
             verification.color_at(array, point)
@@ -471,7 +446,7 @@ def save_template(
         )
         path = reservation.target_path
         array = _frame_array(
-            _capture_frame(context, region=region, target=target, backend=backend)
+            capture_direct_frame(context, region=region, target=target, backend=backend)
         )
         from PIL import Image
 
@@ -514,7 +489,7 @@ def save_template(
             return ToolResultEnvelope(
                 status="error",
                 tool="save_template",
-                text=_json(data),
+                text=public_json(data),
                 data=data,
                 error=exc.reason,
             )
@@ -542,7 +517,7 @@ def template_match(
             template_id, template_png_path, template_png_b64, context
         )
         array = _frame_array(
-            _capture_frame(context, region=region, target=target, backend=backend)
+            capture_direct_frame(context, region=region, target=target, backend=backend)
         )
         thr = (
             verification.DEFAULT_TEMPLATE_THRESHOLD
@@ -611,14 +586,14 @@ def ocr_region(
 ) -> ToolResultEnvelope:
     try:
         array = _frame_array(
-            _capture_frame(context, region=region, target=target, backend=backend)
+            capture_direct_frame(context, region=region, target=target, backend=backend)
         )
         result = run_ocr(array, backend=ocr_backend_name)
         data = {"status": "ok" if result.get("available") else "unavailable", **result}
         return ToolResultEnvelope(
             status="ok" if result.get("available") else "unavailable",
             tool="ocr_region",
-            text=_json(data),
+            text=public_json(data),
             data=data,
         )
     except Exception as exc:

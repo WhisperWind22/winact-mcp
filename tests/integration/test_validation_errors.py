@@ -11,7 +11,7 @@ import pytest
 
 from winact_mcp.server import AppConfig, create_app
 from winact_mcp.diagnostics.log_policy import private_transport_logs
-from winact_mcp.tools.checked import _Checked
+from winact_mcp.tools.checked import CheckedTools
 
 SECRET_FIELD = "private_parameter_123"  # pragma: allowlist secret -- Synthetic redaction sentinel.
 SECRET_VALUE = "private_value_456"  # pragma: allowlist secret -- Synthetic redaction sentinel.
@@ -45,8 +45,8 @@ def execution_calls(monkeypatch):
         calls.append(True)
         pytest.fail("invalid arguments reached checked execution")
 
-    monkeypatch.setattr(_Checked, "_run", no_execution)
-    monkeypatch.setattr(_Checked, "_scan", no_execution)
+    monkeypatch.setattr(CheckedTools, "_run", no_execution)
+    monkeypatch.setattr(CheckedTools, "_scan", no_execution)
     return calls
 
 
@@ -114,15 +114,15 @@ def test_ambiguous_or_untrusted_validation_path_reports_only_the_parent():
 @pytest.mark.parametrize("profile", ["full", "poe2"])
 def test_keypress_duration_boundary_never_echoes_lease(profile, monkeypatch, caplog):
     """Exercise the server transport, independently of client argument diagnostics."""
-    from winact_mcp.tools.checked_images import _image
+    from winact_mcp.tools.checked_images import image_result
 
     calls = []
 
     def range_accepted(*args, **kwargs):
         calls.append(True)
-        return _image("keypress_checked", {"input_sent": False}, error="test_execution_stopped")
+        return image_result("keypress_checked", {"input_sent": False}, error="test_execution_stopped")
 
-    monkeypatch.setattr(_Checked, "_run", range_accepted)
+    monkeypatch.setattr(CheckedTools, "_run", range_accepted)
 
     async def scenario():
         app = create_app(AppConfig(tool_profile=profile, enabled_extensions=frozenset({"checked"})))
@@ -171,7 +171,7 @@ def test_handler_validation_error_does_not_claim_no_input(monkeypatch):
     def fail_after_dispatch(*args, **kwargs):
         TypeAdapter(int).validate_python(SECRET_VALUE)
 
-    monkeypatch.setattr(_Checked, "_run", fail_after_dispatch)
+    monkeypatch.setattr(CheckedTools, "_run", fail_after_dispatch)
 
     async def scenario():
         app = create_app(AppConfig(tool_profile="full", enabled_extensions=frozenset({"checked"})))

@@ -14,7 +14,7 @@ from tests.integration.test_frame_delivery import _pixels
 from winact_mcp.core import frame_target, region_capture
 from winact_mcp.deployment import _close_context
 from winact_mcp.state.frames import FrameRefusal
-from winact_mcp.tools.checked import _Checked
+from winact_mcp.tools.checked import CheckedTools
 from winact_mcp.tools.checked_observation import ObservationTools
 
 
@@ -156,8 +156,8 @@ def test_uncertain_capture_never_claims_unchanged(fault, error, grabs, monkeypat
 def test_waiting_comparison_cannot_revive_reference_after_window_recovers():
     desktop = ComparisonDesktop()
     context = desktop.context()
-    first = _Checked(context, compact=True)
-    second = _Checked(context, compact=True)
+    first = CheckedTools(context, compact=True)
+    second = CheckedTools(context, compact=True)
     regions = [region_capture.NamedRegion(**r) for r in REGIONS]
     baseline_data, _, evidence = first.region_comparisons.prepare(first.target, 10, regions, ["tab"])
     key = baseline_data["capture_id"]
@@ -196,7 +196,7 @@ def test_waiting_comparison_cannot_revive_reference_after_window_recovers():
 def test_idle_expiry_and_shutdown_clear_metadata_and_cancel_timers(monkeypatch):
     desktop = ComparisonDesktop()
     context = desktop.context()
-    checked = _Checked(context, compact=True)
+    checked = CheckedTools(context, compact=True)
     store = checked.region_comparisons
     expired = Event()
     timers = []

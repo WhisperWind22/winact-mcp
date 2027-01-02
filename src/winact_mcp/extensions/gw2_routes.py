@@ -15,9 +15,11 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
 
-from winact_mcp.extensions.gw2_state import delta, heading, read_state
+from winact_mcp.core.navigation import (
+    Position, delta, height_and_radius, is_turn, project_trail, trail_length_outside_sphere, travel_course,
+)
+from winact_mcp.extensions.gw2_state import read_state
 
-Position = tuple[float, float, float]
 TargetType = Literal["boss", "vendor", "other"]
 MAX_ROUTES = 16
 MAX_SAMPLES = 3000
@@ -44,7 +46,7 @@ class ExclusionZone(BaseModel):
         if self.map_id != section.map_id:
             return False
         center = (self.position[0], self.position[1], self.position[2])
-        return _unblocked_length(section.points, center, self.radius_m) is None
+        return trail_length_outside_sphere((p.position for p in section.points), center, self.radius_m) is None
 
 
 class _PortablePoint(BaseModel):
@@ -409,7 +411,7 @@ class RouteStore:
             if (not section.navigable() or math.dist(trail[0].position, points[0].position) > 2
                     or math.dist(trail[-1].position, points[-1].position) > 2):
                 continue
-            length = _unblocked_length(trail, row.position, 2.)
+            length = trail_length_outside_sphere((p.position for p in trail), row.position, 2.)
             if length is not None:
                 found.append({"route_id": candidate.id, "start": trail[0].position,
                               "length_m": round(length, 2), "required_mount_indices": sorted(section.mounts())})
@@ -455,60 +457,20 @@ def normalize(text: str) -> str:
     return " ".join(text.casefold().split())
 
 
-def _height_and_radius(position: Position, endpoint: Position) -> tuple[float, float]:
-    return abs(position[1] - endpoint[1]), math.hypot(position[0] - endpoint[0], position[2] - endpoint[2])
-
-
 def position_evidence(route: Route, row: Sample, radius: float, height_limit: float) -> dict[str, Any]:
     if not route.destination_attested:
         return {"status": "destination_not_attested"}
     section = route.sections[-1]
     if row.map_id != section.map_id:
         return {"status": "wrong_map", "target_map_id": section.map_id}
-    height, horizontal = _height_and_radius(row.position, section.points[-1].position)
+    height, horizontal = height_and_radius(row.position, section.points[-1].position)
     return {"status": "within_tolerance" if horizontal <= radius and height <= height_limit else "outside_tolerance",
             "target_map_id": section.map_id, "horizontal_m": horizontal, "height_delta_m": height,
             "radius_m": radius, "height_limit_m": height_limit}
 
 
-def _project(position: Position, a: Position, b: Position, length: float) -> tuple[float, Position]:
-    x, y, z = (b[i] - a[i] for i in range(3))
-    fraction = min(1., max(0., ((position[0] - a[0]) * x + (position[1] - a[1]) * y
-                                + (position[2] - a[2]) * z) / (length * length)))
-    return fraction, (a[0] + fraction * x, a[1] + fraction * y, a[2] + fraction * z)
-
-
-def _unblocked_length(points: list[Point], center: Position, radius: float) -> float | None:
-    """A segment can cross a forbidden area even when neither recorded endpoint does."""
-    if math.dist(points[0].position, center) <= radius:
-        return None
-    length = 0.
-    for a, b in zip(points, points[1:]):
-        span = math.dist(a.position, b.position)
-        if not span:
-            continue
-        _, near = _project(center, a.position, b.position, span)
-        if math.dist(center, near) <= radius:
-            return None
-        length += span
-    return length
-
-
-def _turn(a: Position, b: Position, c: Position, flight_legs: float) -> bool:
-    ux, uz = b[0] - a[0], b[2] - a[2]
-    vx, vz = c[0] - b[0], c[2] - b[2]
-    legs = math.hypot(ux, uz) * math.hypot(vx, vz)
-    dot = ux * vx + uz * vz
-    if legs > .25 and dot <= .9063 * legs:  # 25 degrees in the horizontal plane
-        return True
-    # A climb followed by level flight has no horizontal corner.
-    return flight_legs > .25 and dot + (b[1] - a[1]) * (c[1] - b[1]) <= .9063 * flight_legs
-
-
 def _next_leg(row: Sample, point: Position) -> dict[str, float | None]:
-    dx, dy, dz = (end - start for start, end in zip(row.position, point))
-    horizontal = math.hypot(dx, dz)
-    course = heading(dx, dz) if horizontal >= .1 else None
+    horizontal, dy, course = travel_course(row.position, point, min_horizontal=.1)
     body = delta(row.avatar_heading, course)
     camera = delta(row.camera_heading, course)
     return {"horizontal_m": round(horizontal, 3), "rise_m": round(dy, 3),
@@ -534,34 +496,33 @@ def guidance(route: Route, section_index: int, before: Sample | None, after: Sam
     result["position_evidence"] = position_evidence(route, after, radius, height_limit)
     if section.map_id != after.map_id:
         return {**result, "guidance_status": "wrong_map", "section_map_id": section.map_id}
-    walked = 0.
     projections = []
     turns = []
     points = section.points
     incoming: Position | None = None
     previous_length = 0.
-    for a, b in zip(points, points[1:]):
-        length = math.dist(a.position, b.position)
-        if not length:
-            continue
+    last = None
+    for leg in project_trail(after.position, (point.position for point in points)):
+        a = points[leg.segment_index]
         if "jump" in a.marks:
-            turns.append((walked, a.position, "jump"))
-        elif incoming is not None and _turn(incoming, a.position, b.position,
-                                            previous_length * length if a.mount_index == 8 else 0.):
-            turns.append((walked, a.position, "turn"))
-        fraction, near = _project(after.position, a.position, b.position, length)
-        projections.append((math.dist(after.position, near), walked + fraction * length, near, a.mount_index))
-        walked += length
+            turns.append((leg.start_progress, a.position, "jump"))
+        elif incoming is not None and is_turn(
+                incoming, a.position, points[leg.segment_index + 1].position,
+                spatial_leg_product=previous_length * leg.length if a.mount_index == 8 else 0.):
+            turns.append((leg.start_progress, a.position, "turn"))
+        projections.append((leg.deviation, leg.progress, leg.nearest, a.mount_index))
         incoming = a.position
-        previous_length = length
-    if not projections:
+        previous_length = leg.length
+        last = leg
+    if last is None:
         return {**result, "guidance_status": "section_without_trail"}
+    walked = last.start_progress + last.length
     deviation, along, closest, required_mount = min(projections)
     if any(distance <= deviation + .75 and abs(progress - along) > 8.
            for distance, progress, _, _ in projections):
         return {**result, "guidance_status": "ambiguous_trail_position", "deviation_m": deviation,
                 "hint": "Identify the intended leg on the recorded trail before proceeding."}
-    height_delta, horizontal = _height_and_radius(after.position, closest)
+    height_delta, horizontal = height_and_radius(after.position, closest)
     result.update(deviation_m=deviation, horizontal_deviation_m=horizontal, height_deviation_m=height_delta,
                   progress_m=along, progress_fraction=along / walked, section_length_m=walked,
                   recorded_mount_index=required_mount)

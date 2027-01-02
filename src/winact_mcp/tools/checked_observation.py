@@ -15,7 +15,7 @@ from winact_mcp.core.region_capture import NamedRegion, capture_regions
 from winact_mcp.schemas import ImageToolResultEnvelope
 from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, Rectangle
 from winact_mcp.tools.checked_images import (
-    ImageFormat, Quality, _TARGET_FAILURES, _capture_metadata, _image, _whole_frame,
+    ImageFormat, Quality, TARGET_FAILURES, capture_metadata, image_result, whole_frame,
 )
 from winact_mcp.tools.checked_session import CheckedSession
 from winact_mcp.tools.focus import tile_bounds
@@ -61,7 +61,7 @@ class ObservationTools:
                 if recovery is not None and (
                     capture_mode != "overview" or region != scope or original_ref or image_format != "png"
                 ):
-                    return _image("observe", {}, error="focus_preview_requires_exact_png")
+                    return image_result("observe", {}, error="focus_preview_requires_exact_png")
                 if not self.session.context.check_policy("observe", {}) or not self.session.context.check_policy("screenshot", {}):
                     raise FrameRefusal("policy_denied")
                 self.session.scans.require_idle()
@@ -70,9 +70,9 @@ class ObservationTools:
                     if hwnd != frame.window.hwnd:
                         raise FrameRefusal("image_reference_mismatch")
                     self.session.target.check(replace(frame, foreground_generation=None))
-                    data = _capture_metadata(frame)
+                    data = capture_metadata(frame)
                     del data["expires_in_ms"]
-                    return _image("observe", {**data, "image_ref": original_ref, "historical": True,
+                    return image_result("observe", {**data, "image_ref": original_ref, "historical": True,
                                               "actionable": False}, frame.pixels)
                 if capture_mode != "delta" and (baseline_frame_id is not None or ignore_regions):
                     raise FrameRefusal("delta_options_require_delta")
@@ -97,7 +97,7 @@ class ObservationTools:
                     pixels = None
                 guards = tuple(guard_regions or ())
                 if capture_mode == "id_only" and not guards:
-                    guards = (_whole_frame(frame),)
+                    guards = (whole_frame(frame),)
                 for guard in guards:
                     guard.crop(frame.pixels)
                 if guards:
@@ -115,7 +115,7 @@ class ObservationTools:
                     capture_lease = None
                 key = self.session.frames.issue(frame, retain_image=True, actionable=actionable,
                                         capture_lease_generation=capture_lease)
-                data = {**_capture_metadata(frame), "image_ref": self.session.frames.image_ref(key), **delta_data}
+                data = {**capture_metadata(frame), "image_ref": self.session.frames.image_ref(key), **delta_data}
                 if capture_mode == "overview":
                     # Evidence only, including when another HWND owns the lease.
                     data["actionable"] = False
@@ -131,7 +131,7 @@ class ObservationTools:
                              "observed_region": guard_coordinates(frame, guard)}
                             for index, guard in enumerate(guards)
                         ]
-                result = _image("observe", data, pixels, image_format=image_format, jpeg_quality=jpeg_quality)
+                result = image_result("observe", data, pixels, image_format=image_format, jpeg_quality=jpeg_quality)
                 if view is not None:
                     self.session.frames.mark_view(key, view)
                 if recovery is not None and pixels is not None:
@@ -141,10 +141,10 @@ class ObservationTools:
                 if recovery is not None:
                     recovery.close()
                 code = str(exc) if isinstance(exc, FrameRefusal) else "observation_unavailable"
-                if code in _TARGET_FAILURES or key is not None:
-                    self.session.frames.discard(None if code in _TARGET_FAILURES else key, reason=code)
+                if code in TARGET_FAILURES or key is not None:
+                    self.session.frames.discard(None if code in TARGET_FAILURES else key, reason=code)
                 data = {"target_transition": {"stage": "capture", **exc.detail}} if isinstance(exc, TargetChanged) else {}
-                return _image("observe", data, error=code)
+                return image_result("observe", data, error=code)
 
     def _delta(self, frame: Frame, ttl: int, baseline_id: str | None, padding: int, max_regions: int,
                ignore: list[Rectangle]) -> tuple[Any, Frame, dict[str, Any]]:
@@ -208,16 +208,16 @@ class ObservationTools:
                 elif landmarks is not None:
                     assert regions is not None
                     data, sheet, baseline = self.session.region_comparisons.prepare(self.session.target, hwnd, regions, landmarks)
-                    result = _image("observe_regions", data, sheet)
+                    result = image_result("observe_regions", data, sheet)
                     self.session.region_comparisons.remember(data["capture_id"], baseline)
                     return result
                 else:
                     assert regions is not None
                     data, sheet = capture_regions(self.session.target, hwnd, regions)
-                return _image("observe_regions", data, sheet)
+                return image_result("observe_regions", data, sheet)
             except Exception as exc:
                 if compare_to is not None and isinstance(exc, FrameRefusal) and str(exc) == "image_unavailable":
                     self.session.region_comparisons.discard(compare_to)
                 code = str(exc) if isinstance(exc, FrameRefusal) else "observation_unavailable"
                 data = {"comparison": "unknown", "visual_required": True, "actionable": False} if tracked else {}
-                return _image("observe_regions", data, error=code)
+                return image_result("observe_regions", data, error=code)
