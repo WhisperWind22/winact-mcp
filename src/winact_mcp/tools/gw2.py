@@ -12,7 +12,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field, StrictBool, StrictInt
 
 from winact_mcp.core.vision import require_read
-from winact_mcp.extensions.gw2_state import measure_turn, read_state
+from winact_mcp.extensions.gw2_state import measure_turn, read_state, skyscale_motion
 from winact_mcp.schemas import ImageToolResultEnvelope, ToolResultEnvelope
 from winact_mcp.state.frames import FrameRefusal, Rectangle
 from winact_mcp.tools import gw2_hud, gw2_review, gw2_routes, windows
@@ -79,6 +79,8 @@ def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:
             return _result('gw2_state', state, state['status'])
         if previous and all(previous[k] == state[k] for k in ('map_id', 'process_id')):
             state['displacement_m'] = [v - u for u, v in zip(previous['position'], state['position'], strict=True)]
+            if motion := skyscale_motion(previous, state):
+                state['skyscale_motion'] = motion
         previous = state
         return _result('gw2_state', state)
 

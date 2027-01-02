@@ -121,21 +121,42 @@ def _read_state(pid: int, timeout_ms: int, *, diagnostic: bool) -> dict[str, Any
         return {'status': 'unavailable', 'reason': 'invalid_mapping_data'} if diagnostic else {'status': 'unavailable'}
 
 
+def _sample_error(samples: tuple[dict[str, Any], ...]) -> str | None:
+    if any(s['status'] != 'ok' for s in samples):
+        return 'telemetry_unavailable'
+    if any(len({s[key] for s in samples}) != 1 for key in ('process_id', 'map_id', 'mount_index')):
+        return 'context_changed'
+    # Compare successive uint32 ticks across wrap, rejecting repeats and backwards jumps.
+    for a, b in pairwise(samples):
+        if not 0 < (b['tick'] - a['tick']) % (1 << 32) < (1 << 31) or b['observed_at'] <= a['observed_at']:
+            return 'stale'
+    if any(not s['game_focus'] or any(s[k] for k in ('in_combat', 'competitive', 'map_open', 'text_focus'))
+           for s in samples):
+        return 'unsafe_context'
+    return None
+
+
+def skyscale_motion(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any] | None:
+    """Signed rise and ground-plane course between observations, not clearance or airborne status."""
+    if after['mount_index'] != 8 or _sample_error((before, after)):
+        return None
+    elapsed = after['observed_at'] - before['observed_at']
+    if elapsed > 3:
+        return None
+    dx, dy, dz = after['displacement_m']
+    horizontal = math.hypot(dx, dz)
+    course = heading(dx, dz) if horizontal >= .1 else None
+    return dict(elapsed_ms=round(elapsed * 1000), rise_m=round(dy, 3),
+                horizontal_m=round(horizontal, 3), distance_m=round(math.hypot(horizontal, dy), 3),
+                course_deg=None if course is None else round(course, 2) % 360)
+
+
 def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[str, Any] | None,
                  requested: float) -> dict[str, Any]:
     """Measure motion, not input delivery. Only a subsequent step can confirm the turn."""
     samples = (before, turned) if stepped is None else (before, turned, stepped)
-    if any(s['status'] != 'ok' for s in samples):
-        return {'status': 'telemetry_unavailable', 'verified': False}
-    if any(len({s[key] for s in samples}) != 1 for key in ('process_id', 'map_id', 'mount_index')):
-        return {'status': 'context_changed', 'verified': False}
-    # Compare successive uint32 ticks across wrap, rejecting repeats and backwards jumps.
-    for a, b in pairwise(samples):
-        if not 0 < (b['tick'] - a['tick']) % (1 << 32) < (1 << 31) or b['observed_at'] <= a['observed_at']:
-            return {'status': 'stale', 'verified': False}
-    if any(not s['game_focus'] or any(s[k] for k in ('in_combat', 'competitive', 'map_open', 'text_focus'))
-           for s in samples):
-        return {'status': 'unsafe_context', 'verified': False}
+    if reason := _sample_error(samples):
+        return {'status': reason, 'verified': False}
 
     x0, _, z0 = before['position']
     x1, _, z1 = turned['position']

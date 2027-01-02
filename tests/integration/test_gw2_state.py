@@ -143,6 +143,36 @@ def test_live_call_sequence_returns_crops_without_input(monkeypatch):
     run(d, scenario, 'gw2')
 
 
+def test_skyscale_motion_separates_vertical_change_from_course(monkeypatch):
+    from winact_mcp.tools import gw2
+
+    samples = iter([state(1), state(2, mount=8), state(3, mount=8, position=(0, 4, 0)),
+                    state(4, mount=8, position=(-3, 0, 0)), state(5, mount=8, position=(-3, 0, 0)),
+                    state(9, mount=8), {**state(10, mount=8), 'map_open': True}, state(11, mount=8),
+                    state(12, mount=8), {**state(13, mount=8), 'map_id': 22}])
+    monkeypatch.setattr(gw2, 'read_state', lambda *_: next(samples))
+
+    async def scenario(observe, call):
+        async def sample():
+            result, _ = await call('gw2_state', pid=51, response_mode='minimal')
+            assert result['status'] == 'ok'
+            return result['data'].get('skyscale_motion')
+
+        assert await sample() is None
+        assert await sample() is None  # mounting is not a climb
+        assert await sample() == dict(elapsed_ms=1000, rise_m=4, horizontal_m=0, distance_m=4, course_deg=None)
+        assert await sample() == dict(elapsed_ms=1000, rise_m=-4, horizontal_m=3, distance_m=5, course_deg=270)
+        stationary = await sample()
+        assert stationary['distance_m'] == 0 and stationary['course_deg'] is None
+        assert await sample() is None  # long gap
+        assert await sample() is None  # map open
+        assert await sample() is None  # first usable sample after closing
+        assert await sample() == stationary
+        assert await sample() is None  # different map
+
+    run(Desktop(), scenario, 'gw2')
+
+
 def test_minimal_telemetry_keeps_unknown_course_and_focus_flags(monkeypatch):
     async def scenario(observe, call):
         feed(monkeypatch, record(1), record(2, front=(0, 1, 0)))

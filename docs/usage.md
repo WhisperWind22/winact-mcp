@@ -555,6 +555,13 @@ was confirmed. Do not infer a position or game readiness from either.
   XYZ are map metres, Y up. Headings run from +Z toward +X; the shortest signed
   camera offset is not a movement direction. Monotonic timestamps are local.
   `text_focus` need not mean chat. No API key, server address or character name.
+  On Skyscale (`mount_index=8`), two consecutive focused, noncombat PvE
+  `gw2_state` observations on the same map within 3 seconds can also return
+  `skyscale_motion` in minimal and full responses. `rise_m` is signed Y change,
+  `horizontal_m` and `distance_m` are horizontal and 3D displacement, not path
+  lengths. `course_deg` is null below 0.1 m horizontal movement. `elapsed_ms`
+  includes time between calls. Missing evidence is not zero motion. Use the
+  game view to distinguish flight from climbing terrain or resting on ground.
 * For an optional launch, allowlist one absolute Steam.exe path under
   `[launch_app].allowed_targets` and call `gw2_launch(confirm=true)`. It requests
   only App 1284210. Recheck the new HWND and PID after the launcher. A running
