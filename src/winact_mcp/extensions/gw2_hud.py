@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 import time
 from typing import Annotated, Any, Generic, Literal, TypeVar
 
@@ -58,6 +59,15 @@ class TextRegion(_Model):
         if self.region.width > 640 or self.region.height > 120:
             raise ValueError("OCR crop must be at most 640 by 120 native pixels")
         return self
+
+
+def _meter_count(text: str) -> int | None:
+    # GW2 displays whole hit points. Keep grouping intact until both OCR renderings agree.
+    if re.fullmatch(r"[0-9]{1,9}", text):
+        return int(text)
+    if re.fullmatch(r"[1-9][0-9]{0,2}([, \u00a0\u202f])[0-9]{3}(?:\1[0-9]{3})?", text):
+        return int("".join(text.replace(",", "").split()))
+    return None
 
 
 class NumericRegion(TextRegion):
@@ -234,13 +244,11 @@ class HudFrame:
                                  reason="unreadable" if percent is None else None)
         if time.monotonic() >= deadline:
             return self.evidence(source, region=field.region, reason="read_budget_expired")
-        numeric = isinstance(field, NumericRegion)
-        ocr = read_crop(self.context, crop, language=language, kind="number" if numeric else "text", deadline=deadline)
-        value = ocr.value if ocr.status == "confirmed" else None
-        if numeric and (type(value) is not int or value < 0):
-            value = None
-        return self.evidence(source, value, region=field.region, confidence=ocr.confidence,
-                             reason="unreadable" if value is None else None)
+        ocr = read_crop(self.context, crop, language=language, kind="text", deadline=deadline)
+        value = ocr.text if ocr.status == "confirmed" else None
+        reading = _meter_count(value) if isinstance(field, NumericRegion) and value is not None else value
+        return self.evidence(source, reading, region=field.region, confidence=ocr.confidence,
+                             reason="unreadable" if reading is None else None)
 
     def _combat_readout(self, fields: dict[str, Any]) -> dict[str, Any]:
         """Summarize visibility, never permission to act or target hostility."""

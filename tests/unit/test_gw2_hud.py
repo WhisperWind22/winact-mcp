@@ -85,7 +85,10 @@ def desktop(monkeypatch):
         desktop.on_sleep()
 
     def ocr(pixels, *, language, kind):
-        return {"available": True, "confidence": .99, "text": str(int(pixels[0, 0, 0]))} if pixels.any() else None
+        if not pixels.any():
+            return None
+        return {"available": True, "confidence": getattr(desktop, "confidence", .99),
+                "text": getattr(desktop, "ocr_text", str(int(pixels[0, 0, 0])))}
 
     topology = SimpleNamespace(generation=3, virtual_bounds=(0, 0, 1920, 1080))
     ctx = ToolContext(backends={"active_window": active, "capture": SimpleNamespace(capture=capture),
@@ -126,6 +129,23 @@ def test_no_target_covered_panel_and_zero_hp_are_independent(desktop):
     assert fields["target"]["value"] == "occluded"
     assert fields["defiance_bar"]["reason"] == "target_panel_occluded"
     assert fields["endurance"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("2,337", 2337), ("2,000", 2000), ("1,234,567", 1234567), ("2\u202f337", 2337),
+    ("0", 0), ("2,33", None), ("2.337", None), ("2,000.0", None), ("0,123", None),
+    ("2,33O", None), ("1,234 567", None), ("2,337/3,000", None),
+])
+def test_gw2_health_requires_confirmed_integer_groups(desktop, text, expected):
+    desktop.pixels = _screen(_HUD, _MINIMAP)
+    desktop.pixels[38, 3] = (185, 1, 1)
+    desktop.ocr_text = text
+    tool = desktop.tools["gw2_hud"]
+    health = _data(tool(_HWND, _PID, [_layout()]))["fields"]["health"]
+    assert health["value"] == expected
+    assert health["status"] == ("confirmed" if expected is not None else "unknown")
+    desktop.confidence = .3
+    assert _data(tool(_HWND, _PID, [_layout()]))["fields"]["health"]["value"] is None
 
 
 def test_combat_readout_separates_visibility_from_control_and_skill_availability(desktop):

@@ -586,7 +586,9 @@ was confirmed. Do not infer a position or game readiness from either.
 * `gw2_hud(hwnd,pid,layouts)` uses one native frame. Calibrate `width`, `height`,
   `ui_size`, separate `hud` and `minimap` landmarks and the desired fields
   from visible samples, not a resized overview. Supply alternative layouts for
-  other UI sizes. Missing or ambiguous evidence is unknown. The Mechanist panel
+  other UI sizes. Crop only the current numeric meter value. `2,337` and
+  `2 337` mean 2337 HP, not a decimal. Fractions and malformed groups are
+  unknown. Missing or ambiguous evidence is unknown. The Mechanist panel
   is not the mount panel. `combat_readout.coverage` summarizes basic visibility:
   health, downed state, endurance, target presence (and name if selected),
   configured skill slots, mech state, combat and focus/competitive flags.
