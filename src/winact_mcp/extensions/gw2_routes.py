@@ -102,6 +102,7 @@ class Sample:
     map_open: bool
     avatar_heading: float | None = None
     camera_heading: float | None = None
+    movement_context: bool = False
 
 
 def sample(pid: int, timeout_ms: int = 350) -> Sample:
@@ -125,7 +126,9 @@ def sample(pid: int, timeout_ms: int = 350) -> Sample:
         raise RouteRefusal("stale")
     return Sample((pos[0], pos[1], pos[2]), map_id, pid, tick, observed_at, mount,
                   state.get("in_combat") is True, state.get("map_open") is True,
-                  state.get("avatar_heading"), state.get("camera_heading"))
+                  state.get("avatar_heading"), state.get("camera_heading"),
+                  state.get("game_focus") is True and all(state.get(k) is False for k in
+                                                         ("competitive", "text_focus", "in_combat", "map_open")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +376,38 @@ class RouteStore:
                 raise RouteRefusal("recording_in_progress")
             return route
 
+    def detours(self, route: Route, row: Sample) -> list[dict[str, Any]]:
+        """Return whole recorded alternatives, never an inferred connection from the stop."""
+        if not route.destination_attested or len(route.sections) != 1:
+            return []
+        points = route.sections[0].points
+        with self._lock:
+            candidates = [r for r in self._routes.values()
+                          if r.id != route.id and r.status != "recording" and r.destination_attested
+                          and r.source == "manual_pass_mumblelink" and len(r.sections) == 1
+                          and r.sections[0].map_id == row.map_id and r.target_type == route.target_type
+                          and normalize(r.target_name) == normalize(route.target_name)]
+        found: list[dict[str, Any]] = []
+        for candidate in candidates:
+            section = candidate.sections[0]
+            trail = section.points
+            if (not section.navigable() or math.dist(trail[0].position, points[0].position) > 2
+                    or math.dist(trail[-1].position, points[-1].position) > 2):
+                continue
+            length = 0.
+            for a, b in zip(trail, trail[1:]):
+                span = math.dist(a.position, b.position)
+                if not span:
+                    continue
+                _, near = _project(row.position, a.position, b.position, span)
+                if math.dist(row.position, near) <= 2:
+                    break
+                length += span
+            else:
+                found.append({"route_id": candidate.id, "start": trail[0].position,
+                              "length_m": round(length, 2), "required_mount_indices": sorted(section.mounts())})
+        return sorted(found, key=lambda item: item["length_m"])[:3]
+
     def plan(self, name: str, target_type: TargetType, available_mounts: list[int],
              unlocked_waypoints: list[str], map_id: int | None, include_unverified_imports: bool = False) -> dict[str, Any]:
         wanted = normalize(name)
@@ -518,6 +553,31 @@ def guidance(route: Route, section_index: int, before: Sample | None, after: Sam
     if status == "section_end" and section_index + 1 < len(route.sections):
         result["hint"] = "The next section starts after a break. Verify the transition manually; no connection is verified."
     return result
+
+
+def movement_check(before: Sample | None, middle: Sample | None, after: Sample,
+                   result: dict[str, Any]) -> str:
+    """A requested translation that didn't happen is evidence of a stall, not a wall."""
+    if (before is None or middle is None or result["guidance_status"] != "on_trail"
+            or result["position_evidence"]["status"] == "within_tolerance"):
+        return "unknown"
+    rows = before, middle, after
+    if (not all(s.movement_context and (s.pid, s.map_id, s.mount) == (after.pid, after.map_id, after.mount)
+                for s in rows) or not .6 <= after.observed_at - before.observed_at <= MAX_AGE):
+        return "unknown"
+    turned = False
+    moved = False
+    for a, b in ((before, middle), (middle, after)):
+        if not (0 < (b.tick - a.tick) % (1 << 32) < (1 << 31) and a.observed_at < b.observed_at):
+            return "unknown"
+        rotation = delta(a.avatar_heading, b.avatar_heading)
+        if rotation is None:
+            return "unknown"
+        turned |= abs(rotation) >= 1
+        moved |= math.dist(a.position, b.position) >= .1
+    if moved or math.dist(before.position, after.position) >= .1:
+        return "moved"
+    return "turning" if turned else "possible_obstruction"
 
 
 def blish_pack(route: Route) -> tuple[bytes, int]:

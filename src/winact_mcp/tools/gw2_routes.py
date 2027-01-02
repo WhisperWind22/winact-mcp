@@ -236,6 +236,9 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
         arrival_radius_m: Annotated[float, Field(gt=0, le=30)] = 4.,
         arrival_height_m: Annotated[float, Field(gt=0, le=10)] = 1.5,
         screen_evidence: _ScreenEvidence | None = None,
+        movement_expected: Annotated[StrictBool, Field(
+            description="Only while manually trying to move throughout the check. Samples for 0.7 s; no input."
+        )] = False,
     ) -> ToolResultEnvelope:
         """Read fresh position, advise along one known trail section, and independently verify arrival evidence."""
         def run() -> dict[str, Any]:
@@ -246,10 +249,24 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
                 before = routes.sample(pid)
             except routes.RouteRefusal:
                 before = None
+            middle = None
             if before is not None:
-                time.sleep(.3)
+                if movement_expected:
+                    time.sleep(.35)
+                    middle = routes.sample(pid)
+                    time.sleep(.35)
+                else:
+                    time.sleep(.3)
             after = routes.sample(pid)
             result = routes.guidance(route, section_index, before, after, off_trail_m, arrival_radius_m, arrival_height_m)
+            if movement_expected:
+                check = routes.movement_check(before, middle, after, result)
+                result["movement_check"] = check
+                if check == "possible_obstruction":
+                    result.pop("next_leg")
+                    result["alternatives"] = store.detours(route, after)
+                    result["hint"] = ("Check the scene. No collision confirmed. Alternatives start at their recorded "
+                                      "origins; backtrack only by a known safe path.")
             within = result["position_evidence"]["status"] == "within_tolerance"
             if screen_evidence is not None and within:
                 visual = _screen_evidence(ctx, pid, screen_evidence, route, arrival_radius_m, arrival_height_m)

@@ -87,6 +87,49 @@ def test_skyscale_guidance_preserves_vertical_corner_and_separate_headings(monke
         assert "next_leg" not in routes.guidance(route, 0, None, row, 3., 4., 1.5)
 
 
+@pytest.mark.parametrize(("middle", "expected"), [
+    ({}, "possible_obstruction"), ({"avatar_heading": 355.}, "turning"),
+    ({"position": [6., 2., 1.]}, "moved"), ({"tick": 1}, "unknown"),
+    ({"game_focus": False}, "unknown"), ({"in_combat": True}, "unknown"),
+    ({"mount_index": 8}, "unknown"), ({"map_id": 16}, "unknown"),
+])
+def test_movement_check_needs_continuous_safe_telemetry(monkeypatch, middle, expected):
+    store = routes.RouteStore()
+
+    def record(name, offset=None):
+        route = routes.Route(name, "Ridge", "other", None, 7, 10., status="completed", destination_attested=True)
+        route.accept(observation(1))
+        if offset:
+            route.accept(observation(6, z=1 + offset, tick=2))
+        route.accept(observation(11, tick=3))
+        store._routes[name] = route
+        return route
+
+    record("main")
+    record("crosses-between-samples")
+    record("long", 8)
+    record("short", 5)
+    record("untrusted", 4).source = "client_import_unverified"
+    record("unconfirmed", 7).destination_attested = False
+    handlers = tools.handlers(ToolContext(backends={"gw2_routes": store}))
+    state = dict(status="ok", position=[6., 1., 1.], map_id=15, process_id=7, mount_index=0,
+                 game_focus=True, map_open=False, text_focus=False, in_combat=False, competitive=False,
+                 avatar_heading=5.)
+    rows = iter([state | dict(tick=i, observed_at=10 + i * .35) | (middle if i == 2 else {})
+                 for i in (1, 2, 3)])
+    monkeypatch.setattr(routes, "read_state", lambda *_: next(rows))
+    monkeypatch.setattr(routes.time, "monotonic", lambda: 11.1)
+    monkeypatch.setattr(tools.time, "sleep", lambda _: None)
+    data = handlers["gw2_route_guidance"]("main", 0, 7, movement_expected=True).data
+    assert data["movement_check"] == expected
+    assert not data["input_sent"]
+    if expected == "possible_obstruction":
+        assert "next_leg" not in data
+        assert [r["route_id"] for r in data["alternatives"]] == ["short", "long"]
+    else:
+        assert "alternatives" not in data
+
+
 def test_record_stop_refreshes_endpoint_and_export_can_be_imported(monkeypatch):
     rows = iter([observation(2, tick=1), observation(7, tick=2, mount=5)])
     monkeypatch.setattr(routes, "sample", lambda *_: next(rows))

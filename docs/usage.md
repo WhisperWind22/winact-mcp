@@ -600,6 +600,14 @@ was confirmed. Do not infer a position or game readiness from either.
   include vertical bends, such as leveling off after a climb. These are
   straight-line measurements, not proof of clearance; `distance_to_next_m`
   follows the recorded trail. No movement is sent.
+  Set `movement_expected=true` only while manually attempting to move for the
+  entire check (three samples over about 0.7 s). `movement_check` distinguishes
+  `moved`, `turning`, `unknown` and `possible_obstruction`. A suspected stall
+  suppresses `next_leg`; inspect the scene, since stopping or hovering can
+  look identical. `alternatives` lists up to three shortest single-section
+  local recordings to the same attested target, with matching endpoints
+  within 2 m and no segment within 2 m of the stop. Check required mounts
+  and return to the recorded start by a known path. No shortcut is inferred.
   Position, radius and height establish location, not an event or NPC;
   supply `screen_evidence` for the event or both vendor name and prompt.
   Use `gw2_route_export(format=blish)` and decode `data_base64` into the
