@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from itertools import pairwise
 from typing import Any
 
 # LinkedMem uses 2-byte Windows wchar_t even on hosts running offline fixtures.
@@ -120,33 +121,59 @@ def _read_state(pid: int, timeout_ms: int, *, diagnostic: bool) -> dict[str, Any
         return {'status': 'unavailable', 'reason': 'invalid_mapping_data'} if diagnostic else {'status': 'unavailable'}
 
 
-def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[str, Any],
+def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[str, Any] | None,
                  requested: float) -> dict[str, Any]:
-    samples = (before, turned, stepped)
+    """Measure motion, not input delivery. Only a subsequent step can confirm the turn."""
+    samples = (before, turned) if stepped is None else (before, turned, stepped)
     if any(s['status'] != 'ok' for s in samples):
         return {'status': 'telemetry_unavailable', 'verified': False}
     if any(len({s[key] for s in samples}) != 1 for key in ('process_id', 'map_id', 'mount_index')):
         return {'status': 'context_changed', 'verified': False}
-    if len({s['tick'] for s in samples}) != 3 or not before['observed_at'] < turned['observed_at'] < stepped['observed_at']:
-        return {'status': 'stale', 'verified': False}
+    # Compare successive uint32 ticks across wrap, rejecting repeats and backwards jumps.
+    for a, b in pairwise(samples):
+        if not 0 < (b['tick'] - a['tick']) % (1 << 32) < (1 << 31) or b['observed_at'] <= a['observed_at']:
+            return {'status': 'stale', 'verified': False}
+    if any(not s['game_focus'] or any(s[k] for k in ('in_combat', 'competitive', 'map_open', 'text_focus'))
+           for s in samples):
+        return {'status': 'unsafe_context', 'verified': False}
+
     x0, _, z0 = before['position']
     x1, _, z1 = turned['position']
-    x2, _, z2 = stepped['position']
     drift = math.hypot(x1-x0, z1-z0)
-    distance = math.hypot(x2-x1, z2-z1)
-    course = heading(x2-x1, z2-z1) if distance >= .1 else None
-    avatar = delta(before['avatar_heading'], turned['avatar_heading'])
+    initial = before['avatar_heading']
+    avatar = delta(initial, turned['avatar_heading'])
     camera = delta(before['camera_heading'], turned['camera_heading'])
     error = delta(requested, avatar)
+    lateral = None
+    if initial is not None:
+        angle = math.radians(initial)
+        lateral = (x1-x0)*math.cos(angle) - (z1-z0)*math.sin(angle)
+    if avatar is None:
+        motion = 'heading_unknown'
+    elif drift > .1:
+        motion = 'lateral_drift' if lateral is not None and abs(lateral) > .1 else 'position_drift'
+    elif abs(avatar) >= 1:
+        motion = 'avatar_turn'
+    elif camera is None:
+        motion = 'camera_unknown'
+    else:
+        motion = 'camera_only' if abs(camera) >= 1 else 'no_rotation'
+
+    result: dict[str, Any] = dict(status='ok', verified=False, requested_deg=requested, motion=motion,
+                                  avatar_delta_deg=avatar, camera_delta_deg=camera, error_deg=error,
+                                  drift_m=drift, lateral_m=lateral, camera_only=motion == 'camera_only')
+    if stepped is None:
+        return result
+
+    x2, _, z2 = stepped['position']
+    distance = math.hypot(x2-x1, z2-z1)
+    course = heading(x2-x1, z2-z1) if distance >= .1 else None
     step_error = delta(turned['avatar_heading'], course)
-    safe = all(s['game_focus'] and not any(s[k] for k in ('in_combat', 'competitive', 'map_open', 'text_focus'))
-               for s in samples)
-    verified = (safe and error is not None and abs(error) <= 5 and drift <= .1
-                and step_error is not None and abs(step_error) <= 5)
-    return dict(status='ok' if safe else 'unsafe_context', verified=verified, requested_deg=requested,
-                avatar_delta_deg=avatar, camera_delta_deg=camera, error_deg=error, step_heading=course,
-                step_error_deg=step_error, step_m=distance, drift_m=drift,
-                camera_only=avatar is not None and abs(avatar) < 1 and camera is not None and abs(camera) >= 1)
+    target_error = delta(requested, delta(initial, course))
+    result.update(step_heading=course, step_error_deg=step_error, target_error_deg=target_error, step_m=distance,
+                  verified=motion == 'avatar_turn' and all(
+                      e is not None and abs(e) <= 5 for e in (error, step_error, target_error)))
+    return result
 
 
 if __name__ == '__main__':

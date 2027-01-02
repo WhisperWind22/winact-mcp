@@ -562,7 +562,14 @@ was confirmed. Do not infer a position or game readiness from either.
 * To measure a turn, call `gw2_turn_sample` with `hwnd`, `pid`, a window-relative
   `region`, `camera_mode`, `method`, `requested_deg` and `phase=before`. Retain
   the returned crop. After one manual or checked turn, sample `turned` with the
-  same arguments and `trial_id`; after a short forward step sample `stepped`.
+  same arguments and `trial_id`. Read `measurement.motion` before stepping:
+  `lateral_drift` indicates sideways displacement (`lateral_m` is positive
+  to the initial right), not a key binding. `camera_only` and `no_rotation`
+  do not confirm a turn. Check the input receipt separately. Stop on drift,
+  stale telemetry or an unsafe context. After a safe short forward step,
+  sample `stepped`. `target_error_deg` compares the step to the original
+  requested course; the turn and step errors cannot add up to more than 5°
+  of final deviation and still pass.
   Keep all three crops. Compare avatar, camera, drift and course error. Repeat
   separately for ±45°, ±90°, 180°, Action Camera, Raptor and Skyscale. A camera
   change alone never passes. Do not reuse a calibration across modes.

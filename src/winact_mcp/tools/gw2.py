@@ -116,10 +116,12 @@ def tool_handlers(context: ToolContext) -> dict[str, ToolHandler]:
             trial['samples'].append(state)
             data = dict(trial_id=trial['id'], phase=phase, telemetry=state, camera_mode=camera_mode,
                         method=method, requested_deg=requested_deg, input_sent=False)
-            if phase == 'stepped':
-                before, turned, stepped = trial['samples']
-                data['measurement'] = measure_turn(before, turned, stepped, requested_deg)
-                trial = None
+            if phase != 'before':
+                samples = trial['samples']
+                measurement = measure_turn(samples[0], samples[1], state if phase == 'stepped' else None, requested_deg)
+                data['measurement'] = measurement
+                if phase == 'stepped' or measurement['status'] != 'ok':
+                    trial = None
             return _image(tool, data, frame.pixels)
         except Exception as exc:
             trial = None

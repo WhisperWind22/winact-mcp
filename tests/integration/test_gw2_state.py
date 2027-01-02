@@ -1,6 +1,7 @@
 """Binary MumbleLink fixtures and supervised, non-interactive MCP trials."""
 from contextlib import contextmanager
 import json
+import math
 import struct
 
 import pytest
@@ -91,6 +92,30 @@ def test_turn_requires_actual_step(angle, x, z, mount):
     assert not camera['verified'] and camera['camera_only']
 
 
+def test_turn_diagnoses_translation_without_assuming_key_bindings():
+    before = state(1, 90)
+    turned = state(2, 90, 45, position=(0, 0, -1.25))
+    result = link.measure_turn(before, turned, None, 45)
+    assert result['motion'] == 'lateral_drift' and result['lateral_m'] == pytest.approx(1.25)
+    assert not result['camera_only'] and not result['verified']
+    assert link.measure_turn(before, state(2, 90), None, 45)['motion'] == 'no_rotation'
+    assert link.measure_turn(before, state(2, 90, 45), None, 45)['motion'] == 'camera_only'
+
+
+def test_turn_checks_absolute_course_and_tick_wrap():
+    before = {**state(1, 359), 'tick': 0xffffffff}
+    turned = {**state(2, 48), 'tick': 0}
+    def step(degrees):
+        angle = math.radians(degrees)
+        return {**state(3, degrees, position=(math.sin(angle), 0, math.cos(angle))), 'tick': 1}
+
+    result = link.measure_turn(before, turned, step(52), 45)
+    assert result['target_error_deg'] == pytest.approx(8) and not result['verified']
+    assert link.measure_turn(before, turned, step(45), 45)['verified']
+    assert link.measure_turn(before, turned, {**step(45), 'tick': 0xfffffffe}, 45)['status'] == 'stale'
+    assert link.measure_turn(before, {**turned, 'avatar_heading': 1}, None, 45)['avatar_delta_deg'] == 2
+
+
 def test_live_call_sequence_returns_crops_without_input(monkeypatch):
     from winact_mcp.tools import gw2
     d = Desktop()
@@ -107,6 +132,9 @@ def test_live_call_sequence_returns_crops_without_input(monkeypatch):
                                         phase=phase, method='mouse', requested_deg=90, camera_mode='action', trial_id=trial)
             assert result['status'] == 'ok' and blocks[0].type == 'image', result
             trial = result['data']['trial_id']
+            if phase == 'turned':
+                assert result['data']['measurement']['motion'] == 'avatar_turn'
+                assert not result['data']['measurement']['verified']
         assert result['data']['measurement']['verified']
         for expected in (None, [1, 0, 0], None):
             result, _ = await call('gw2_state', pid=51)
