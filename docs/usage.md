@@ -543,6 +543,11 @@ This read-only probe needs no MCP installation, API key or network listener.
 Success requires the existing named mapping and an advancing tick for that PID.
 It does not establish that capture, focus, Steam launch or input work under Wine.
 Do not use the Windows desktop installer in a bottle.
+The probe reports `windows_python_required` for a host interpreter,
+`mapping_not_found` if the Windows mapping is absent, and `access_denied`
+if the process cannot read it. Check the bottle and user session first.
+`target_mismatch` means the mapped PID differs; `stale` means no fresh tick
+was confirmed. Do not infer a position or game readiness from either.
 
 * `gw2_state(pid)` reads the existing [MumbleLink mapping](https://wiki.guildwars2.com/wiki/API:MumbleLink)
   alongside Blish HUD. Each read waits for a changed tick (default 500 ms).
@@ -577,7 +582,10 @@ Do not use the Windows desktop installer in a bottle.
   other UI sizes. Missing or ambiguous evidence is unknown. The Mechanist panel
   is not the mount panel. `gw2_wait_transition` also needs `destination.ready`
   (a distinctive result signature), optionally `occluded` and `expected_map_id`.
-  Require `outcome=ready`, not a stationary frame. Inspect elapsed time and last
+  Set `include_frame=false` to omit the final overview without skipping
+  verification. The default includes it. Read `capture_available` as capture
+  status, not an attachment indicator. Require `outcome=ready` on two distinct
+  ticks, not a stationary frame. Inspect elapsed time and last
   phase change; if loading persists, check `server_info` separately. Never send
   another portal click, close a window or restart the game on timeout.
 * For a paired panel review, pass `hwnd`, `layout` (window pixels) and the

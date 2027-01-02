@@ -130,6 +130,7 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
         timeout_ms: Annotated[StrictInt, Field(ge=100, le=30000)] = 5000,
         poll_ms: Annotated[StrictInt, Field(ge=50, le=1000)] = 150,
         return_on_loading: StrictBool = False,
+        include_frame: Annotated[StrictBool, Field(description="Attach the final overview. False still verifies native frames and telemetry.")] = True,
     ) -> ImageToolResultEnvelope:
         """Wait for the calibrated destination, or report loading, occlusion, lost focus, or timeout; no input."""
         tool = "gw2_wait_transition"
@@ -146,7 +147,7 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
                 "elapsed_ms": int((now - started) * 1000), "last_phase_changed_at": changed_at,
                 "last_phase_change_elapsed_ms": int((changed_at - started) * 1000) if changed_at is not None else None,
                 "capture_available": frame is not None, "destination_region": destination.ready.region.model_dump(),
-            }, frame, error=error)
+            }, frame, include_frame=include_frame, error=error)
 
         try:
             capture = _Capture(ctx, tool, hwnd, pid)

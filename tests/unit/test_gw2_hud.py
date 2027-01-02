@@ -155,12 +155,14 @@ def test_loading_map_title_cannot_be_ready_and_timeout_returns_the_last_frame(de
     assert result.content[0].type == "image"
 
 
+@pytest.mark.parametrize("include_frame", [False, True])
 @pytest.mark.parametrize(("next_pixels", "next_hwnd", "expected", "captures"), [
     ((_READY, _HUD, _MINIMAP), _HWND, "ready", 3),
     ((_COVERED,), _HWND, "occluded", 2),
     ((_READY, _HUD, _MINIMAP), _HWND + 1, "focus_lost", 1),
 ])
-def test_loading_exits_only_on_checked_result_or_focus_stop(desktop, next_pixels, next_hwnd, expected, captures):
+def test_loading_exits_only_on_checked_result_or_focus_stop(desktop, next_pixels, next_hwnd, expected, captures,
+                                                          include_frame):
     desktop.pixels = _screen(_LOADING, _READY)
 
     def advance():
@@ -170,17 +172,24 @@ def test_loading_exits_only_on_checked_result_or_focus_stop(desktop, next_pixels
 
     desktop.on_sleep = advance
     destination = Destination.model_validate(dict(ready=_READY, occluded=_COVERED, expected_map_id=42))
-    result = desktop.tools["gw2_wait_transition"](_HWND, _PID, [_layout()], destination, timeout_ms=200, poll_ms=50)
+    result = desktop.tools["gw2_wait_transition"](_HWND, _PID, [_layout()], destination, timeout_ms=200,
+                                                  poll_ms=50, include_frame=include_frame)
     assert _data(result)["outcome"] == expected
     assert desktop.capture_count == captures
-    assert result.content[0].type == "image"
+    if include_frame:
+        assert result.content[0].type == "image"
+    else:
+        assert result.image is None and _data(result)["capture_available"]
+        assert "image_scale_x" not in _data(result)
 
 
 def test_ready_pixels_with_one_telemetry_tick_never_complete_wait(desktop):
     desktop.pixels = _screen(_HUD, _MINIMAP, _READY)
     destination = Destination.model_validate(dict(ready=_READY))
-    result = desktop.tools["gw2_wait_transition"](_HWND, _PID, [_layout()], destination, timeout_ms=200, poll_ms=50)
+    result = desktop.tools["gw2_wait_transition"](_HWND, _PID, [_layout()], destination, timeout_ms=200,
+                                                  poll_ms=50, include_frame=False)
     data = _data(result)
+    assert result.image is None
     assert data["outcome"] == "timeout"
     assert data["phase"] == "confirming_ready"
 

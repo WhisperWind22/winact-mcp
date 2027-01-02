@@ -59,6 +59,19 @@ def test_no_coordinates_on_failure(monkeypatch, pid, expected):
     assert link.read_state(pid) == {'status': 'unavailable'}
 
 
+@pytest.mark.parametrize('code,reason', [(2, 'mapping_not_found'), (5, 'access_denied'), (99, 'mapping_unavailable')])
+def test_probe_explains_mapping_failure_without_leaking_host_details(monkeypatch, code, reason):
+    def fail():
+        error = OSError('private host detail')
+        error.winerror = code
+        raise error
+
+    monkeypatch.setattr(link, '_mapping', fail)
+    monkeypatch.setattr(link.sys, 'platform', 'win32')
+    assert link._read_state(51, 100, diagnostic=True) == {'status': 'unavailable', 'reason': reason}
+    assert link.read_state(51) == {'status': 'unavailable'}
+
+
 def state(i, heading=0, camera=0, position=(0, 0, 0), mount=0):
     return dict(status='ok', process_id=51, map_id=15, tick=i, observed_at=i, position=position,
                 avatar_heading=heading, camera_heading=camera, mount_index=mount, game_focus=True,

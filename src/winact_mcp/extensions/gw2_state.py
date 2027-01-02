@@ -30,11 +30,11 @@ def _mapping() -> Iterator[Callable[[], bytes]]:
     read_only = 4  # FILE_MAP_READ
     handle = kernel.OpenFileMappingW(read_only, False, 'MumbleLink')
     if not handle:
-        raise OSError('unavailable')
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
         view = kernel.MapViewOfFile(handle, read_only, 0, 0, _SIZE)
         if not view:
-            raise OSError('unavailable')
+            raise ctypes.WinError(ctypes.get_last_error())
         try:
             yield lambda: ctypes.string_at(view, _SIZE)
         finally:
@@ -83,6 +83,10 @@ def _decode(raw: bytes, pid: int) -> dict[str, Any]:
 
 def read_state(pid: int, timeout_ms: int = 500) -> dict[str, Any]:
     """Require a new tick on every attachment, including after a map change."""
+    return _read_state(pid, timeout_ms, diagnostic=False)
+
+
+def _read_state(pid: int, timeout_ms: int, *, diagnostic: bool) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_ms / 1000
     previous = None
     try:
@@ -93,6 +97,8 @@ def read_state(pid: int, timeout_ms: int = 500) -> dict[str, Any]:
                 if raw == sample():
                     state = _decode(raw, pid)
                     if state['status'] != 'ok':
+                        if diagnostic and state['status'] == 'unavailable':
+                            return {'status': 'unavailable', 'reason': 'invalid_mapping_data'}
                         return state
                     now = time.monotonic()
                     if previous and previous['map_id'] == state['map_id'] and previous['tick'] != state['tick']:
@@ -104,8 +110,14 @@ def read_state(pid: int, timeout_ms: int = 500) -> dict[str, Any]:
                 if remaining <= 0:
                     return {'status': 'stale' if previous else 'unavailable'}
                 time.sleep(min(.01, remaining))
-    except (OSError, ValueError, struct.error, RecursionError):
-        return {'status': 'unavailable'}
+    except OSError as exc:
+        if not diagnostic:
+            return {'status': 'unavailable'}
+        code = getattr(exc, 'winerror', 0)
+        reason = {2: 'mapping_not_found', 5: 'access_denied'}.get(code, 'mapping_unavailable')
+        return {'status': 'unavailable', 'reason': reason if sys.platform == 'win32' else 'windows_python_required'}
+    except (ValueError, struct.error, RecursionError):
+        return {'status': 'unavailable', 'reason': 'invalid_mapping_data'} if diagnostic else {'status': 'unavailable'}
 
 
 def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[str, Any],
@@ -145,6 +157,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if not 0 < args.pid <= 0xffffffff:
         parser.error('expected a positive Windows PID up to 4294967295')
-    result = read_state(args.pid)
-    print(json.dumps({k: result[k] for k in ('status', 'process_id', 'tick', 'map_id') if k in result}))
+    result = _read_state(args.pid, 500, diagnostic=True)
+    print(json.dumps({k: result[k] for k in ('status', 'reason', 'process_id', 'tick', 'map_id') if k in result}))
     sys.exit(0 if result['status'] == 'ok' else 1)

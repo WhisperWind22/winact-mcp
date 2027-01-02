@@ -23810,6 +23810,12 @@
               "title": "Hwnd",
               "type": "integer"
             },
+            "include_frame": {
+              "default": true,
+              "description": "Include the game window image. May contain private UI text.",
+              "title": "Include Frame",
+              "type": "boolean"
+            },
             "layouts": {
               "description": "Native window and UI-scale calibrations with independent HUD and minimap signatures.",
               "items": {
