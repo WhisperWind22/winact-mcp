@@ -710,7 +710,7 @@ class _Checked(CheckedSession):
 
     def drag_checked(self, frame_id: str, start: Position, end: Position, control_lease_token: str,
                      button: Button = "left", duration_ms: Duration = 400,
-                     motion: Literal["absolute", "relative"] = "absolute",
+                     motion: Literal["absolute", "relative", "camera"] = "absolute",
                      guard: Rectangle | None = None, guard_mode: GuardMode = "strict",
                      return_frame: StrictBool = False, compact: StrictBool = False,
                      image_format: ImageFormat = "png", jpeg_quality: Quality = 85,

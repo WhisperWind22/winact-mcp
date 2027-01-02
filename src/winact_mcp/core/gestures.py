@@ -15,7 +15,7 @@ from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.operation_cancel import operation_cancelled
-from winact_mcp.core.scan_vision import guard_metrics
+from winact_mcp.core.scan_vision import guard_metrics, guard_pixels_match
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
 from winact_mcp.state.input_state import OwnerScopedHeldInputRegistry
@@ -68,7 +68,7 @@ class _Delivery:
     counts: dict[str, int]
 
     def check(self, regions: tuple[Rectangle, ...] = (), mode: GuardMode = "off",
-              guard: Rectangle | None = None) -> None:
+              guard: Rectangle | None = None, *, camera: bool = False) -> None:
         op = self.op
         index = 0
 
@@ -76,9 +76,10 @@ class _Delivery:
             nonlocal index
             slot = index
             index += 1
-            if same_pixels(new, old):
-                return True
             box = regions[slot]
+            compare = guard_pixels_match if camera and box != guard else same_pixels
+            if compare(new, old):
+                return True
             detail = guard_metrics(slot, old, new, "control_changed" if box == guard else "item_patch_changed")
             detail["region"] = box.model_dump()
             if mode == "relaxed":
@@ -153,7 +154,7 @@ class _Delivery:
 def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangle | None,
              mode: GuardMode, send: Callable[[_Delivery], None], *, points: tuple[Point, ...] = (),
              keys: tuple[str, ...] = (), modifiers: tuple[str, ...] = (), button: str | None = None,
-             modifier_lead_ms: int = 0, modifier_tail_ms: int = 0) -> None:
+             modifier_lead_ms: int = 0, modifier_tail_ms: int = 0, camera: bool = False) -> None:
     frame, context = op.frame, op.context
     screen = tuple(frame.screen(point) for point in points)
     regions: tuple[Rectangle, ...] = ()
@@ -162,7 +163,8 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
         if mode != "off":
             regions = (guard,)
     if mode != "off":
-        regions += tuple(frame.patch(*point) for point in points)
+        # A camera delta has no on-screen drop target. Still route-check both endpoints.
+        regions += tuple(frame.patch(*point) for point in (points[:1] if camera else points))
     x, y = screen[0] if screen else (None, None)
     check = inputs.preflight(context, tool, args, x=x, y=y, expected_hwnd=frame.window.hwnd,
                              fail_on_mismatch=True, require_control_lease=True, control_lease_token=op.token,
@@ -206,13 +208,13 @@ def _execute(op: CheckedAction, tool: str, args: dict[str, Any], guard: Rectangl
         nonlocal refusal
         delivery = _Delivery(op, backend, name, held, frame.cursor, hits, counts)
         try:
-            delivery.check(regions, mode, guard)
+            delivery.check(regions, mode, guard, camera=camera)
             op.data["last_confirmed_step"] = "preflight"
             if screen and frame.cursor != screen[0]:
                 backend.move_to(*screen[0], 0.0)
                 op.data["pointer_moved"] = True
                 delivery.cursor = screen[0]
-                delivery.check(regions, mode, guard)
+                delivery.check(regions, mode, guard, camera=camera)
             if op.before_gesture:
                 op.before_gesture()
                 delivery.check()
@@ -355,8 +357,13 @@ def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: 
     _validate_modifiers(modifiers)
     keys = tuple(key.lower() for key in modifiers)
     origin, dest = op.frame.screen(start), op.frame.screen(end)
-    relative = motion == "relative"
-    if motion not in ("absolute", "relative") or relative and (
+    camera = motion == "camera"
+    relative = camera or motion == "relative"
+    if camera:
+        if (button != "right" or modifiers or start == end or guard_mode != "strict" or not guard
+                or min(guard.width, guard.height) < 3 or guard.overlaps(op.frame.patch(*start))):
+            raise FrameRefusal("camera_requires_right_drag_and_separate_strict_guard")
+    elif motion not in ("absolute", "relative") or relative and (
         guard_mode != "strict" or not guard or min(guard.width, guard.height) < 3
         or not (guard.left <= start[0] < guard.left + guard.width
                 and guard.top <= start[1] < guard.top + guard.height)
@@ -403,4 +410,4 @@ def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: 
     _execute(op, "drag", {"button": button, "start_x": origin[0], "start_y": origin[1],
                           "end_x": dest[0], "end_y": dest[1]},
              guard, guard_mode, send, points=(start, end), modifiers=keys, button=button,
-             modifier_lead_ms=modifier_lead_ms, modifier_tail_ms=modifier_tail_ms)
+             modifier_lead_ms=modifier_lead_ms, modifier_tail_ms=modifier_tail_ms, camera=camera)

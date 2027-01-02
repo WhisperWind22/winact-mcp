@@ -15551,10 +15551,11 @@
             },
             "motion": {
               "default": "absolute",
-              "description": "Absolute positions or relative SendInput counts. Relative requires a strict guard covering start.",
+              "description": "Absolute pixels; relative counts with strict start guard; camera counts with right button, no modifiers and separate strict HUD guard.",
               "enum": [
                 "absolute",
-                "relative"
+                "relative",
+                "camera"
               ],
               "title": "Motion",
               "type": "string"
@@ -50447,7 +50448,7 @@
         }
       },
       {
-        "description": "One drag. Relative counts require strict start guard; verify the effect.",
+        "description": "One drag. Use camera for a right-button turn with a separate strict HUD guard. Verify the effect.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -50516,7 +50517,8 @@
               "default": "absolute",
               "enum": [
                 "absolute",
-                "relative"
+                "relative",
+                "camera"
               ]
             },
             "options": {

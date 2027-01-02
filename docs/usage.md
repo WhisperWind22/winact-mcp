@@ -635,6 +635,12 @@ Play. Set `guard_regions` at observation time and inspect guard diagnostics
 rather than weakening checks on a moving map. For a supervised rotation only,
 `drag_checked(motion=relative)` requires SendInput and a strict guard around
 the start. Deltas are relative counts, not degrees. Check release and cleanup.
+For a mouse-look turn in a moving scene use `drag_checked(motion="camera",
+button="right", guard_mode="strict")` with a separate, unchanged HUD landmark
+(at least 3×3 pixels) and no modifiers. Choose a clear point in the world.
+The start patch tolerates small brightness changes; the end encodes relative
+movement, not a drop target. Both points still need to belong to the window.
+Check the resulting heading before walking. No Action Camera binding is needed.
 
 
 Use `full` with `--extension checked` and region capture (`mss`), or the

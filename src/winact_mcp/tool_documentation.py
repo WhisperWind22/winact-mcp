@@ -41,7 +41,7 @@ COMPACT_TOOL_DESCRIPTIONS = {
     "plan_inventory": "Offline grid sort with temporary moves and conservation checks.",
     "grid_scan": "Read stash or manual inventory occupancy. Inspect changed points.",
     "inventory_diff": "Compare grids. Pixels alone never prove identity.",
-    "drag_checked": "One drag. Relative counts require strict start guard; verify the effect.",
+    "drag_checked": "One drag. Use camera for a right-button turn with a separate strict HUD guard. Verify the effect.",
     "poe2_currency_status": "Check spend receipt and outcome. Never repeat currency input.",
     "control_lease_acquire": (
         "For an ordinary lease omit enqueue and target fields. For a window use enqueue=true, target_hwnd "
@@ -311,7 +311,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "direction": "Wheel direction: up, down, left or right.",
         "modifiers": ("Hold distinct ctrl, shift, alt keys across the drag and its edge waits. Requires SendInput."
                       if name == "drag_checked" else "Distinct modifiers: ctrl, shift, alt."),
-        "motion": "Absolute positions or relative SendInput counts. Relative requires a strict guard covering start.",
+        "motion": "Absolute pixels; relative counts with strict start guard; camera counts with right button, no modifiers and separate strict HUD guard.",
         "poe2_stash_source": "Rebind Ctrl-click to a visible stash cell and title on a fresh PoE 2 frame.",
         "stash_binding": "Revalidate the current stash panel and endpoint before pickup.",
         "click_frame_id": "Omit for the armed baseline. After the click use that original frame ID, never a retry.",

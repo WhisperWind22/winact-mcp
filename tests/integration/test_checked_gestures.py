@@ -272,6 +272,42 @@ class DragDesktop(GestureDesktop):
 _DRAG = {"start": {"x": 4, "y": 8}, "end": {"x": 28, "y": 8}}
 
 
+@pytest.mark.parametrize("case", ["turn", "hud_changed", "obscured", "wrong_button", "overlap", "lost_focus"])
+def test_camera_turn_keeps_hud_exact_and_checks_start_but_not_drop_pixels(case):
+    desktop = DragDesktop()
+
+    def move_rel(dx, dy, duration):
+        desktop.events.append(("delta", dx, dy))
+        if case == "lost_focus":
+            desktop.window["hwnd"] = 99
+
+    desktop.move_rel = move_rel
+
+    async def scenario(observe, call):
+        args = desktop.args(await observe(), "strict")
+        desktop.pixels[8, 28] ^= 127
+        desktop.pixels[8, 4] ^= 32 if case == "obscured" else 1
+        if case == "hud_changed":
+            desktop.pixels[0, 0] ^= 1
+        result, _ = await call("drag_checked", **args, **_DRAG, motion="camera", duration_ms=140,
+                               button="left" if case == "wrong_button" else "right",
+                               guard=rect(3, 6) if case == "overlap" else GUARD)
+        if case not in ("turn", "lost_focus"):
+            assert result["status"] == "error" and not desktop.events
+            return
+        events = [event[0] for event in desktop.events]
+        assert events[:2] == ["move", "down"] and events[-1] == "up"
+        assert events[2:-1] and set(events[2:-1]) == {"delta"}
+        if case == "lost_focus":
+            assert result["status"] == "error" and events.count("delta") == 1
+        else:
+            assert result["status"] == "ok", result
+            assert result["data"]["drag"]["sent_delta"] == [24, 0]
+        assert result["data"]["action_receipt"]["cleanup"]["remaining_count"] == 0
+
+    run(desktop, scenario)
+
+
 @pytest.mark.parametrize("response", ["locked", "lost_focus", "guard_changed", "outside"])
 def test_relative_drag_reports_counts_without_assuming_absolute_cursor(response):
     desktop = DragDesktop()
