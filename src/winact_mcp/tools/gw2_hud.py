@@ -106,7 +106,7 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
         timeout_ms: Annotated[StrictInt, Field(ge=300, le=5000, description="Budget for this one-frame reading.")] = 1500,
         include_frame: StrictBool = False,
     ) -> ImageToolResultEnvelope:
-        """Read positively identified Mechanist HUD regions from one fresh foreground frame; no input."""
+        """Read calibrated Mechanist or Skyscale HUD regions from one fresh foreground frame; no input."""
         tool = "gw2_hud"
         frame = None
         deadline = time.monotonic() + timeout_ms / 1000

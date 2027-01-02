@@ -242,6 +242,34 @@ def test_ready_pixels_with_one_telemetry_tick_never_complete_wait(desktop):
     assert data["phase"] == "confirming_ready"
 
 
+def test_skyscale_arcs_are_independent_of_profession_and_reject_occlusion(desktop, monkeypatch):
+    monkeypatch.setitem(globals(), "_WIDTH", 180)
+    monkeypatch.setitem(globals(), "_HEIGHT", 100)
+    panel = _signature(0, 0, 42) | {"region": _rect(0, 0, 180, 100)}
+    minimap = _signature(170, 95, 27)
+    desktop.pixels = _screen(_HUD, minimap, panel)
+    desktop.state.update(profession=8, spec=0, mount_index=8)
+    y, x = np.indices((100, 180))
+    radius = np.hypot(x - 89.5, y - 131)
+    desktop.pixels[(radius > 97) & (radius < 109)] = [3, 142, 99]
+    desktop.pixels[(radius > 85) & (radius < 95) & (x < 88)] = [230, 160, 10]
+
+    def read():
+        layout = _layout(skyscale=panel, minimap=minimap)
+        return _data(desktop.tools["gw2_hud"](_HWND, _PID, [layout]))["fields"]
+
+    fields = read()
+    assert fields["skyscale_flight_pct"]["value"] == 100
+    assert fields["skyscale_endurance_pct"]["value"] == 50
+    assert fields["endurance"]["value"] is None
+    desktop.pixels[25:31, 82:98] = 255
+    assert read()["skyscale_flight_pct"]["reason"] == "unreadable"
+    desktop.pixels[0, :2] = 0
+    assert read()["skyscale_endurance_pct"]["reason"] == "panel_unverified"
+    desktop.state.update(mount_index=5)
+    assert read()["skyscale_endurance_pct"]["value"] is None
+
+
 def test_rejects_flat_signature_and_ambiguous_bar(desktop):
     invalid = _signature(2, 2, 0)
     invalid["samples"][1]["rgb"] = invalid["samples"][0]["rgb"]

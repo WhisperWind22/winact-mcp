@@ -1,4 +1,4 @@
-"""Calibrated, one-frame recognition of the open-world GW2 Mechanist HUD."""
+"""Calibrated, one-frame recognition of the GW2 Mechanist and Skyscale HUDs."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ _MAX_STATE_SKEW = .5
 _ENGINEER, _MECHANIST = 3, 70
 _VALUE_FIELDS = (
     "health", "barrier", "downed", "endurance", "target", "target_name", "defiance_bar", "defiance_state",
-    "skills", "profession_resource", "effects",
+    "skills", "profession_resource", "effects", "skyscale_flight_pct", "skyscale_endurance_pct",
 )
 
 
@@ -124,6 +124,9 @@ class HudLayout(_Model):
     barrier: Meter | None = None
     downed: list[State[bool]] = Field(default_factory=list, max_length=6)
     endurance: Meter | None = None
+    skyscale: Signature | None = Field(
+        default=None, description="180×100 native crop with health globe apex at (90,46); sample fixed panel landmarks.",
+    )
     target: list[State[Literal["present", "none", "occluded"]]] = Field(default_factory=list, max_length=6)
     target_name: TextRegion | None = None
     defiance_bar: BarRegion | None = None
@@ -147,6 +150,10 @@ class HudLayout(_Model):
         reads = [r for r in (self.health, self.barrier, self.endurance, self.target_name, self.defiance_bar)
                  if r is not None]
         signatures = [self.hud, self.minimap, *self.loading]
+        if self.skyscale:
+            if (self.skyscale.region.width, self.skyscale.region.height) != (180, 100):
+                raise ValueError("Skyscale arc calibration requires a 180×100 crop")
+            signatures.append(self.skyscale)
         for r in reads:
             signatures.append(r.panel)
             if isinstance(r, NumericRegion) and r.zero is not None:
@@ -282,13 +289,26 @@ class HudFrame:
             "in_combat": self.evidence("mumble_link", combat if type(combat) is bool else None,
                                        observed_at=self.telemetry.get("observed_at") if self.fresh else None),
         }
+        mount = self.telemetry.get("mount_index")
+        if profile and type(mount) is int and mount == 8:
+            fields = unknown_fields("mounted", self.frame.captured_at)
+            panel = profile.skyscale
+            verified = panel is not None and self.matches(panel)
+            pixels = panel.region.crop(self.frame.pixels) if panel and verified else None
+            for name in ("skyscale_flight_pct", "skyscale_endurance_pct"):
+                value = _arc_percent(pixels, flight=name == "skyscale_flight_pct") if pixels is not None else None
+                failure = "unreadable" if verified else "panel_unverified" if panel else "uncalibrated"
+                fields[name] = self.evidence("calibrated_arc", value, region=panel.region if panel else None,
+                                             reason=failure if value is None else None)
+            result["fields"] = fields
+            result["combat_readout"] = {"coverage": "unavailable", "reason": "mounted"}
+            return result
         if profile is None or (self.telemetry.get("profession"), self.telemetry.get("spec")) != (_ENGINEER, _MECHANIST):
             unknown = (reason or phase) if profile is None else "not_mechanist"
             result["fields"] = unknown_fields(unknown, self.frame.captured_at)
             result["combat_readout"] = {"coverage": "unavailable", "reason": unknown}
             return result
 
-        mount = self.telemetry.get("mount_index")
         mounted_reason = None if type(mount) is int and mount == 0 else (
             "mounted" if type(mount) is int and mount > 0 else "mount_state_unknown"
         )
@@ -325,6 +345,8 @@ class HudFrame:
             "profession_resource": self.evidence("frame", reason=mounted_reason) if mounted_reason else
             self.choice(profile.profession_resource),
             "effects": group(effects),
+            "skyscale_flight_pct": self.evidence("frame", reason="not_skyscale"),
+            "skyscale_endurance_pct": self.evidence("frame", reason="not_skyscale"),
         }
         result["fields"] = fields
         result["combat_readout"] = ({"coverage": "unavailable", "reason": mounted_reason}
@@ -359,7 +381,30 @@ def bar_percent(pixels: Any, bar: BarRegion) -> float | None:
     empty = (np.abs(rgb - np.array(bar.empty, dtype=np.int16)).max(axis=2) <= bar.tolerance).sum(axis=0) >= votes
     if bar.direction == "right_to_left":
         filled, empty = filled[::-1], empty[::-1]
-    width = rgb.shape[1]
+    return _fill_percent(filled, empty)
+
+
+def _arc_percent(pixels: Any, *, flight: bool) -> float | None:
+    """Sample the two native globe arcs by angle, skipping the endurance divider."""
+    import numpy as np
+
+    radius, start, end = (103, .018, .724) if flight else (90, .06, .90)
+    half = np.linspace(start, end, 25)
+    angles = np.concatenate((-half[::-1], half))
+    # The unfilled arc is translucent; vote across its thickness to reject background speckles.
+    radii = np.arange(radius - 2, radius + 3, 2)[:, None]
+    x = np.rint(89.5 + radii * np.sin(angles)).astype(int)
+    y = np.rint(131 - radii * np.cos(angles)).astype(int)
+    rgb = pixels[y, x, :3]
+    r, g, b = np.moveaxis(rgb, -1, 0)
+    filled = ((g > 95) & (g < 190) & (b > 65) & (r < 45) & (g > b) if flight else
+              (r > 150) & (g > 96) & (b < 42) & (r > g))
+    empty = (rgb.max(axis=2) <= 120) & ~filled
+    return _fill_percent(filled.sum(axis=0) >= 2, empty.sum(axis=0) >= 2)
+
+
+def _fill_percent(filled: Any, empty: Any) -> float | None:
+    width = len(filled)
     count = int(filled.sum())
     gap = width - count - int(empty.sum())
     if gap > 1 or not filled[:count].all() or not empty[count + gap:].all() or (gap and count in (0, width - 1)):

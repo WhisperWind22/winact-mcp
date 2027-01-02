@@ -612,6 +612,13 @@ was confirmed. Do not infer a position or game readiness from either.
   target and every configured skill on cooldown. It does not establish range,
   hostility, line of sight or permission to act. Barrier, effects and defiance
   still require their own evidence. No combat sequence runs.
+  For Skyscale (mount 8, any profession), set `layouts[].skyscale` to a
+  signature over the native 180×100 crop above the health globe (apex at
+  90,46; left 1190, top 1220 on a centered 2560×1440 normal HUD). Sample
+  stable details like the black endurance divider and globe, not the fill.
+  `fields.skyscale_flight_pct` (teal) and `fields.skyscale_endurance_pct`
+  (yellow) estimate visible fill in 2% steps, not altitude or skill readiness.
+  Other globe scales need separate calibration; do not resize the frame.
 * `gw2_wait_transition` also needs `destination.ready`
   (a distinctive result signature), optionally `occluded` and `expected_map_id`.
   Set `include_frame=false` to omit the final overview without skipping
