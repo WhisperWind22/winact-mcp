@@ -121,6 +121,7 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
             at = frame.captured_at if frame is not None else None
             return _result(tool, hwnd, pid, {
                 "phase": "unknown", "phase_reason": reason, "fields": unknown_fields(reason, at),
+                "combat_readout": {"coverage": "unavailable", "reason": reason},
                 "in_combat": {"source": "mumble_link", "status": "unknown", "captured_at": at, "value": None},
             }, None, error=reason)
         return _result(tool, hwnd, pid, data, frame, include_frame=include_frame)

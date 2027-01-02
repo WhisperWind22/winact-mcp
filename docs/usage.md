@@ -587,7 +587,15 @@ was confirmed. Do not infer a position or game readiness from either.
   `ui_size`, separate `hud` and `minimap` landmarks and the desired fields
   from visible samples, not a resized overview. Supply alternative layouts for
   other UI sizes. Missing or ambiguous evidence is unknown. The Mechanist panel
-  is not the mount panel. `gw2_wait_transition` also needs `destination.ready`
+  is not the mount panel. `combat_readout.coverage` summarizes basic visibility:
+  health, downed state, endurance, target presence (and name if selected),
+  configured skill slots, mech state, combat and focus/competitive flags.
+  `partial` lists missing evidence; `unavailable` explains why the on-foot
+  layout cannot be used. Check warnings separately. `complete` can mean no
+  target and every configured skill on cooldown. It does not establish range,
+  hostility, line of sight or permission to act. Barrier, effects and defiance
+  still require their own evidence. No combat sequence runs.
+* `gw2_wait_transition` also needs `destination.ready`
   (a distinctive result signature), optionally `occluded` and `expected_map_id`.
   Set `include_frame=false` to omit the final overview without skipping
   verification. The default includes it. Read `capture_available` as capture

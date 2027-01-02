@@ -242,6 +242,30 @@ class HudFrame:
         return self.evidence(source, value, region=field.region, confidence=ocr.confidence,
                              reason="unreadable" if value is None else None)
 
+    def _combat_readout(self, fields: dict[str, Any]) -> dict[str, Any]:
+        """Summarize visibility, never permission to act or target hostility."""
+        missing = [name for name in ("health", "downed", "endurance", "target", "skills", "profession_resource")
+                   if fields[name]["status"] != "confirmed"]
+        if type(self.telemetry.get("in_combat")) is not bool:
+            missing.append("in_combat")
+        target = fields["target"]["value"]
+        if target == "present" and fields["target_name"]["status"] != "confirmed":
+            missing.append("target_name")
+        warnings = []
+        for name, expected in (("game_focus", True), ("text_focus", False), ("competitive", False)):
+            flag = self.telemetry.get(name)
+            if type(flag) is not bool:
+                missing.append(name)
+            elif flag != expected:
+                warnings.append("focus_lost" if name == "game_focus" else name)
+        if target == "occluded":
+            missing.append("target_visibility")
+        if fields["health"]["value"] == 0:
+            warnings.append("zero_health")
+        if fields["downed"]["value"] is True:
+            warnings.append("downed")
+        return {"coverage": "partial" if missing else "complete", "missing": missing, "warnings": warnings}
+
     def snapshot(self, language: Language, deadline: float) -> dict[str, Any]:
         phase, reason, profile = self.phase()
         combat = self.telemetry.get("in_combat") if self.fresh else None
@@ -253,6 +277,7 @@ class HudFrame:
         if profile is None or (self.telemetry.get("profession"), self.telemetry.get("spec")) != (_ENGINEER, _MECHANIST):
             unknown = (reason or phase) if profile is None else "not_mechanist"
             result["fields"] = unknown_fields(unknown, self.frame.captured_at)
+            result["combat_readout"] = {"coverage": "unavailable", "reason": unknown}
             return result
 
         mount = self.telemetry.get("mount_index")
@@ -278,7 +303,7 @@ class HudFrame:
         skills = {s.slot: self.choice(s.states) for s in profile.skills} if not mounted_reason else {}
         effects = {e.name: self.choice(e.states) for e in profile.effects}
         defiance = self.evidence("frame", reason=target_reason) if target_reason else self.choice(profile.defiance_state)
-        result["fields"] = {
+        fields = {
             "health": read(profile.health, mounted_reason),
             "barrier": read(profile.barrier, mounted_reason),
             "downed": self.evidence("frame", reason=mounted_reason) if mounted_reason else self.choice(profile.downed),
@@ -293,6 +318,9 @@ class HudFrame:
             self.choice(profile.profession_resource),
             "effects": group(effects),
         }
+        result["fields"] = fields
+        result["combat_readout"] = ({"coverage": "unavailable", "reason": mounted_reason}
+                                    if mounted_reason else self._combat_readout(fields))
         return result
 
     def transition(self, destination: Destination) -> tuple[str, str | None]:

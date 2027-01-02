@@ -109,6 +109,8 @@ def test_no_target_covered_panel_and_zero_hp_are_independent(desktop):
     fields = data["fields"]
     assert fields["target"]["value"] == "none"
     assert fields["health"]["value"] == 0
+    assert "zero_health" in data["combat_readout"]["warnings"]
+    assert "target" not in data["combat_readout"]["missing"]
     assert fields["endurance"]["value"] == 33.33
     assert fields["skills"]["value"] == {"F1": "ready"}
     assert fields["defiance_bar"]["reason"] == "no_target"
@@ -116,12 +118,36 @@ def test_no_target_covered_panel_and_zero_hp_are_independent(desktop):
 
     desktop.pixels = _screen(_HUD, _MINIMAP, _TARGET_OCCLUDED)
     desktop.pixels[38, 3] = (185, 1, 1)
-    fields = _data(tool(_HWND, _PID, [_layout()]))["fields"]
+    covered = _data(tool(_HWND, _PID, [_layout()]))
+    assert "target_visibility" in covered["combat_readout"]["missing"]
+    fields = covered["fields"]
     assert fields["health"]["value"] == 185
     assert fields["health"]["source"] == "ocr"
     assert fields["target"]["value"] == "occluded"
     assert fields["defiance_bar"]["reason"] == "target_panel_occluded"
     assert fields["endurance"]["status"] == "unknown"
+
+
+def test_combat_readout_separates_visibility_from_control_and_skill_availability(desktop):
+    desktop.state.update(game_focus=True, text_focus=False, competitive=False)
+    alive, deployed = _signature(3, 12, 36), _signature(39, 12, 42)
+    layout = _layout(downed=[{"value": False, "signature": alive}],
+                     profession_resource=[{"value": "deployed", "signature": deployed}],
+                     skills=[{"slot": "F1", "states": [{"value": "cooldown", "signature": _SKILL}]}])
+    desktop.pixels = _screen(_HUD, _MINIMAP, _NO_TARGET, alive, deployed, _SKILL)
+    desktop.pixels[38, 3] = (185, 1, 1)
+    desktop.pixels[34:38, 18:30] = _BAR["filled"]
+    tool = desktop.tools["gw2_hud"]
+    data = _data(tool(_HWND, _PID, [layout]))
+    assert data["combat_readout"] == {"coverage": "complete", "missing": [], "warnings": []}
+    assert data["fields"]["skills"]["value"] == {"F1": "cooldown"}
+    assert data["actionable"] is False and data["input_sent"] is False and desktop.capture_count == 1
+
+    desktop.state.update(text_focus=True, competitive=True, game_focus=False)
+    desktop.pixels = _screen(_HUD, _MINIMAP, _NO_TARGET, alive)
+    readout = _data(tool(_HWND, _PID, [layout]))["combat_readout"]
+    assert readout["coverage"] == "partial" and "skills" in readout["missing"]
+    assert set(readout["warnings"]) == {"text_focus", "competitive", "focus_lost"}
 
 
 def test_scale_is_reidentified_and_mount_skills_never_fill_the_profession_slots(desktop):
@@ -139,10 +165,12 @@ def test_scale_is_reidentified_and_mount_skills_never_fill_the_profession_slots(
     data = _data(tool(_HWND, _PID, [_layout(), large]))
     assert data["layout"] == "large"
     assert data["fields"]["skills"]["reason"] == "mounted"
+    assert data["combat_readout"] == {"coverage": "unavailable", "reason": "mounted"}
 
     desktop.state.update(map_open=True)
     data = _data(tool(_HWND, _PID, [_layout(), large]))
     assert data["phase_reason"] == "map_open"
+    assert data["combat_readout"] == {"coverage": "unavailable", "reason": "map_open"}
     assert data["fields"]["skills"]["status"] == "unknown"
 
 
