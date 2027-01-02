@@ -1,4 +1,4 @@
-"""Internal data-only semantic observations. Run the service on its adapter's owner."""
+"""Internal semantic observations and actions on the adapter's owner."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 import json
 import time
-from typing import Literal, Never, Protocol
+from typing import Literal, Never, Protocol, TypedDict
 
 from winact_mcp.backends.uia_worker import (
     MAX_DEPTH,
@@ -21,6 +21,34 @@ MAX_RESULT_BYTES = 256 * 1024
 ValueStatus = Literal[
     "not_requested", "protected", "unsupported", "included", "truncated", "unavailable"
 ]
+ActionPattern = Literal["invoke", "fill", "select", "toggle"]
+ActionError = Literal[
+    "invalid_uia_request", "stale_uia_ref", "uia_unavailable", "focus_changed",
+    "protected_element", "element_disabled", "pattern_unsupported", "element_read_only",
+    "toggle_indeterminate", "dispatch_unknown",
+]
+
+
+class _ActionState(TypedDict):
+    ok: Literal[True]
+    satisfied: bool
+    dispatched: bool
+
+
+class _ActionFailure(TypedDict):
+    ok: Literal[False]
+    error: ActionError
+
+
+ActionResult = _ActionState | _ActionFailure
+
+
+class UiaActionRejected(RuntimeError):
+    """A known pre-dispatch failure. Never carry provider strings."""
+
+    def __init__(self, code: ActionError) -> None:
+        super().__init__(code)
+        self.code = code
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -63,6 +91,18 @@ class SemanticAdapter(Protocol):
         self, window: WindowIdentity, element: object, max_chars: int
     ) -> TextChunk | None:
         """Recheck original, window and password before the getter. None means unsupported."""
+        ...
+
+    def action(
+        self,
+        window: WindowIdentity,
+        element: object,
+        pattern: ActionPattern,
+        value: str | bool | None,
+        *,
+        mutate: bool,
+    ) -> ActionResult:
+        """Inspect private state or make at most one guarded provider call."""
         ...
 
 
@@ -209,6 +249,47 @@ class SemanticUia:
         _integer(max_chars, 1, MAX_VALUE)
         hwnd = self._refs.lookup(ref).window.hwnd
         return self._observe(hwnd, ref, 0, 1, {}, 1, max_chars, single=True)
+
+    def inspect(
+        self, hwnd: int, pid: int, ref: str, pattern: ActionPattern, value: str | bool | None
+    ) -> ActionResult:
+        return self._action(hwnd, pid, ref, pattern, value, mutate=False)
+
+    def mutate(
+        self, hwnd: int, pid: int, ref: str, pattern: ActionPattern, value: str | bool | None
+    ) -> ActionResult:
+        return self._action(hwnd, pid, ref, pattern, value, mutate=True)
+
+    def _action(
+        self, hwnd: int, pid: int, ref: str, pattern: ActionPattern, value: str | bool | None,
+        *, mutate: bool,
+    ) -> ActionResult:
+        self._refs.check_owner()
+        if (
+            type(hwnd) is not int or not 0 < hwnd < 2**64
+            or type(pid) is not int or not 0 < pid < 2**32
+            or type(ref) is not str or type(pattern) is not str
+            or not (
+                (pattern == "invoke" and value is None)
+                or (pattern == "fill" and type(value) is str and len(value) <= MAX_VALUE)
+                or (pattern == "select" and (value is None or value is True))
+                or (pattern == "toggle" and type(value) is bool)
+            )
+        ):
+            return {"ok": False, "error": "invalid_uia_request"}
+        try:
+            entry = self._refs.lookup(ref)
+        except StaleReference:
+            return {"ok": False, "error": "stale_uia_ref"}
+        if entry.window.hwnd != hwnd or entry.window.pid != pid:
+            return {"ok": False, "error": "stale_uia_ref"}
+        try:
+            return self._adapter.action(entry.window, entry.element, pattern, value, mutate=mutate)
+        except StaleReference:
+            self._refs.discard(ref)
+            return {"ok": False, "error": "stale_uia_ref"}
+        except UiaActionRejected as exc:
+            return {"ok": False, "error": exc.code}
 
     def _window(self, hwnd: int) -> WindowIdentity:
         try:

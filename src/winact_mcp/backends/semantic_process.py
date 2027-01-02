@@ -9,15 +9,42 @@ from queue import Empty, Queue
 import subprocess
 import sys
 from threading import Lock, Thread
-from typing import Any
+from typing import Any, get_args
 
-from winact_mcp.core.semantic_uia import MAX_RESULT_BYTES, SemanticResult, UiaUnavailable
+from winact_mcp.core.semantic_uia import (
+    MAX_RESULT_BYTES,
+    ActionError,
+    SemanticResult,
+    UiaUnavailable,
+)
 from winact_mcp.state.uia_refs import StaleReference
 
 WORKER_MODE = "--semantic-uia-worker"
-MAX_REQUEST_BYTES = 8192
+MAX_REQUEST_BYTES = 64 * 1024  # Includes MAX_VALUE non-BMP characters escaped as JSON.
 TIMEOUT_SECONDS = 10.0
-_OPERATIONS = frozenset({"snapshot", "find", "read"})
+_ACTIONS = frozenset({"inspect", "mutate"})
+_OPERATIONS = frozenset({"snapshot", "find", "read"}) | _ACTIONS
+_ACTION_ERRORS = get_args(ActionError)
+
+
+def _action_response(message: dict[str, Any]) -> dict[str, Any]:
+    result = message.get("result")
+    if type(result) is dict and message.keys() == {"result"}:
+        if (
+            result.keys() == {"ok", "satisfied", "dispatched"}
+            and result["ok"] is True
+            and type(result["satisfied"]) is bool
+            and type(result["dispatched"]) is bool
+        ):
+            return result
+        if (
+            result.keys() == {"ok", "error"}
+            and result["ok"] is False
+            and type(result["error"]) is str
+            and result["error"] in _ACTION_ERRORS
+        ):
+            return result
+    raise ValueError("invalid_uia_response")
 
 
 class SemanticProcess:
@@ -29,22 +56,39 @@ class SemanticProcess:
         self._stopping = False
         self._closed = False
 
-    def request(self, operation: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    def request(
+        self, operation: str, arguments: Mapping[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
         if operation not in _OPERATIONS:
             raise ValueError("invalid_uia_operation")
-        encoded = json.dumps([operation, dict(arguments)], allow_nan=False).encode() + b"\n"
-        if len(encoded) > MAX_REQUEST_BYTES:
-            raise ValueError("uia_request_too_large")
+        try:
+            if timeout is not None and (
+                type(timeout) not in (int, float) or not 0 < timeout < float("inf")
+            ):
+                raise ValueError("invalid_uia_timeout")
+            encoded = json.dumps([operation, dict(arguments)], allow_nan=False).encode() + b"\n"
+            if len(encoded) > MAX_REQUEST_BYTES:
+                raise ValueError("uia_request_too_large")
+        except (TypeError, ValueError, RecursionError):
+            if operation in _ACTIONS:
+                return {"ok": False, "error": "invalid_uia_request"}
+            raise
         if not self._lock.acquire(blocking=False):
+            if operation in _ACTIONS:
+                return {"ok": False, "error": "uia_unavailable"}
             raise UiaUnavailable()
         try:
             if self._closed:
+                if operation in _ACTIONS:
+                    return {"ok": False, "error": "uia_unavailable"}
                 raise UiaUnavailable()
-            return self._request(encoded)
+            budget = TIMEOUT_SECONDS if timeout is None else min(TIMEOUT_SECONDS, timeout)
+            return self._request(operation, encoded, budget)
         finally:
             self._lock.release()
 
-    def _request(self, encoded: bytes) -> dict[str, Any]:
+    def _request(self, operation: str, encoded: bytes, timeout: float) -> dict[str, Any]:
+        exchange_started = False
         try:
             if self._stopping or self._child is None or self._child.poll() is not None:
                 self._stop()
@@ -72,19 +116,29 @@ class SemanticProcess:
 
             thread = Thread(target=exchange, daemon=True)
             thread.start()
-            try:
-                line = responses.get(timeout=TIMEOUT_SECONDS)
-            except Empty:
-                self._stop()
-                thread.join(timeout=1)
-                raise UiaUnavailable() from None
+            exchange_started = True
+            line = responses.get(timeout=timeout)
             if not line.endswith(b"\n") or len(line) > MAX_RESULT_BYTES:
                 raise ValueError("invalid_uia_response")
             data = json.loads(line)
             if type(data) is not dict:
                 raise ValueError("invalid_uia_response")
-        except (OSError, ValueError):
-            self._stop()
+            if operation in _ACTIONS:
+                return _action_response(data)
+        except (OSError, ValueError, RuntimeError, Empty):
+            if not self._stopping:
+                try:
+                    self._stop()
+                except UiaUnavailable:
+                    pass  # Never resume IPC on this generation, even if reaping failed.
+            if operation in _ACTIONS:
+                return {
+                    "ok": False,
+                    "error": (
+                        "dispatch_unknown" if operation == "mutate" and exchange_started
+                        else "uia_unavailable"
+                    ),
+                }
             raise UiaUnavailable() from None
         if data.get("error") == "stale_uia_ref":
             raise StaleReference()
@@ -121,7 +175,7 @@ class SemanticProcess:
         with self._lock:
             self._closed = True
             child = self._child
-            if child is not None and child.stdin is not None:
+            if not self._stopping and child is not None and child.stdin is not None:
                 try:
                     child.stdin.close()
                     child.wait(timeout=1)
@@ -154,19 +208,34 @@ def _serve_child() -> int:
             handlers: dict[str, Callable[..., SemanticResult]] = {
                 "snapshot": owner.snapshot, "find": owner.find, "read": owner.read,
             }
+            actions = {"inspect": owner.inspect, "mutate": owner.mutate}
             while line := sys.stdin.buffer.readline(MAX_REQUEST_BYTES + 1):
                 if not line.endswith(b"\n") or len(line) > MAX_REQUEST_BYTES:
                     return 2
                 result: dict[str, Any]
+                operation = None
                 try:
                     operation, arguments = json.loads(line)
-                    result = {"result": asdict(handlers[operation](**arguments))}
-                except StaleReference:
-                    result = {"error": "stale_uia_ref"}
-                except (TypeError, ValueError, KeyError):
-                    result = {"error": "invalid_uia_request"}
-                except Exception:
-                    result = {"error": "uia_unavailable"}
+                    if operation in actions:
+                        # Bind arguments before handing control to the mutation path.
+                        if type(arguments) is not dict or arguments.keys() != {
+                            "hwnd", "pid", "ref", "pattern", "value",
+                        }:
+                            result = {"result": {"ok": False, "error": "invalid_uia_request"}}
+                        else:
+                            result = {"result": actions[operation](**arguments)}
+                    else:
+                        result = {"result": asdict(handlers[operation](**arguments))}
+                except Exception as exc:
+                    if operation == "mutate" or operation == "inspect":
+                        error = "dispatch_unknown" if operation == "mutate" else "uia_unavailable"
+                        result = {"result": {"ok": False, "error": error}}
+                    elif isinstance(exc, StaleReference):
+                        result = {"error": "stale_uia_ref"}
+                    elif isinstance(exc, (TypeError, ValueError, KeyError)):
+                        result = {"error": "invalid_uia_request"}
+                    else:
+                        result = {"error": "uia_unavailable"}
                 encoded = json.dumps(result).encode() + b"\n"
                 if len(encoded) > MAX_RESULT_BYTES:
                     return 2

@@ -9,6 +9,7 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from ctypes import wintypes
 from itertools import pairwise
 from typing import Any
 
@@ -210,51 +211,47 @@ def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[s
     return result
 
 
-def _wine_present() -> bool | None:
-    if sys.platform != 'win32':
-        return None
+def _dll(name: str) -> Any:
+    if sys.platform == 'win32':
+        try:
+            return ctypes.WinDLL(name)
+        except (AttributeError, OSError):
+            pass
+    return None
+
+
+def _win_api(dll, name, result, *args):
+    fn = getattr(dll, name)
+    fn.argtypes = args
+    fn.restype = result
+    return fn
+
+
+def _window_probe(user, pid: int) -> tuple[dict[str, Any], int | None, int | None]:
+    result: dict[str, Any] = {
+        'visible': None, 'client_size': None, 'client_origin': None, 'foreground': None,
+    }
     try:
-        return hasattr(ctypes.WinDLL('ntdll'), 'wine_get_version')
-    except OSError:
-        return None
-
-
-def _window_probe(pid: int) -> dict[str, Any]:
-    result: dict[str, Any] = {'visible': None, 'client_size': None, 'foreground': None}
-    if sys.platform != 'win32':
-        return result
-
-    from ctypes import wintypes
-
-    try:
-        user = ctypes.WinDLL('user32')
-        callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        user.EnumWindows.argtypes = (callback, wintypes.LPARAM)
-        user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
-        user.GetWindowThreadProcessId.restype = wintypes.DWORD
-        user.IsWindowVisible.argtypes = user.IsIconic.argtypes = (wintypes.HWND,)
-        user.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-        user.GetForegroundWindow.argtypes = ()
-        user.GetForegroundWindow.restype = wintypes.HWND
-    except (AttributeError, OSError):
-        return result
+        get_pid = _win_api(user, 'GetWindowThreadProcessId', wintypes.DWORD,
+                           wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    except AttributeError:
+        return result, None, None
 
     owner = wintypes.DWORD()
     owner_ptr = ctypes.byref(owner)
 
     def window_pid(hwnd: int) -> int | None:
-        if user.GetWindowThreadProcessId(hwnd, owner_ptr):
+        if get_pid(hwnd, owner_ptr):
             return owner.value or None
         return None
 
     match = None
     ambiguous = False
 
-    @callback
     def inspect(hwnd, _):
         nonlocal match, ambiguous
         try:
-            if user.IsWindowVisible(hwnd) and not user.IsIconic(hwnd):
+            if is_visible(hwnd) and not is_iconic(hwnd):
                 candidate = window_pid(hwnd)
                 if candidate is None:
                     ambiguous = True
@@ -265,25 +262,142 @@ def _window_probe(pid: int) -> dict[str, Any]:
             ambiguous = True
         return True
 
+    target = None
     try:
-        if user.EnumWindows(inspect, 0):
+        callback = getattr(ctypes, 'WINFUNCTYPE')(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        enum = _win_api(user, 'EnumWindows', wintypes.BOOL, callback, wintypes.LPARAM)
+        is_visible = _win_api(user, 'IsWindowVisible', wintypes.BOOL, wintypes.HWND)
+        is_iconic = _win_api(user, 'IsIconic', wintypes.BOOL, wintypes.HWND)
+        if enum(callback(inspect), 0):
             result['visible'] = True if match is not None else (None if ambiguous else False)
             if match is not None and not ambiguous and window_pid(match) == pid:
-                rect = wintypes.RECT()
-                if user.GetClientRect(match, ctypes.byref(rect)):
-                    width, height = rect.right - rect.left, rect.bottom - rect.top
-                    if width > 0 and height > 0:
-                        result['client_size'] = [width, height]
-    except OSError:
+                target = match
+    except (AttributeError, OSError):
         pass
 
+    if target is not None:
+        try:
+            get_client = _win_api(user, 'GetClientRect', wintypes.BOOL,
+                                  wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+            rect = wintypes.RECT()
+            if get_client(target, ctypes.byref(rect)):
+                width, height = rect.right - rect.left, rect.bottom - rect.top
+                if width > 0 and height > 0:
+                    result['client_size'] = [width, height]
+        except (AttributeError, OSError):
+            pass
+        try:
+            to_screen = _win_api(user, 'ClientToScreen', wintypes.BOOL,
+                                 wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+            origin = wintypes.POINT()
+            if to_screen(target, ctypes.byref(origin)):
+                result['client_origin'] = [origin.x, origin.y]
+        except (AttributeError, OSError):
+            pass
+
+    foreground = None
     try:
-        foreground = user.GetForegroundWindow()
-        if foreground and (candidate := window_pid(foreground)) is not None:
+        get_foreground = _win_api(user, 'GetForegroundWindow', wintypes.HWND)
+        hwnd = get_foreground()
+        if hwnd and (candidate := window_pid(hwnd)) is not None:
             result['foreground'] = candidate == pid
+            if candidate == pid:
+                foreground = hwnd
+    except (AttributeError, OSError):
+        pass
+    return result, target, foreground
+
+
+def _dpi_probe(user, hwnd: int | None) -> dict[str, Any]:
+    result: dict[str, Any] = {'window_dpi': None, 'window_awareness': None, 'probe_awareness': None}
+    if hwnd is not None:
+        try:
+            get_dpi = _win_api(user, 'GetDpiForWindow', wintypes.UINT, wintypes.HWND)
+            result['window_dpi'] = get_dpi(hwnd) or None
+        except (AttributeError, OSError):
+            pass
+    try:
+        get_awareness = _win_api(user, 'GetAwarenessFromDpiAwarenessContext', ctypes.c_int, ctypes.c_void_p)
+    except AttributeError:
+        return result
+    names = {0: 'unaware', 1: 'system', 2: 'per_monitor'}
+    for key, api, args, argtypes in (
+        ('window_awareness', 'GetWindowDpiAwarenessContext', (hwnd,), (wintypes.HWND,)),
+        ('probe_awareness', 'GetThreadDpiAwarenessContext', (), ()),
+    ):
+        if args == (None,):
+            continue
+        try:
+            context = _win_api(user, api, ctypes.c_void_p, *argtypes)(*args)
+            if context:
+                result[key] = names.get(get_awareness(context))
+        except (AttributeError, OSError):
+            pass
+    return result
+
+
+def _capture_probe(user, hwnd: int | None) -> dict[str, bool | None]:
+    result: dict[str, bool | None] = {
+        'gdi_api_available': None, 'gdi_blit_1x1': None, 'content_verified': False,
+    }
+    gdi = _dll('gdi32')
+    if user is None or gdi is None:
+        return result
+
+    hdc, handle, integer, boolean = wintypes.HDC, wintypes.HANDLE, ctypes.c_int, wintypes.BOOL
+    try:
+        get_dc = _win_api(user, 'GetDC', hdc, wintypes.HWND)
+        release_dc = _win_api(user, 'ReleaseDC', integer, wintypes.HWND, hdc)
+        create_dc = _win_api(gdi, 'CreateCompatibleDC', hdc, hdc)
+        delete_dc = _win_api(gdi, 'DeleteDC', boolean, hdc)
+        create_bitmap = _win_api(gdi, 'CreateCompatibleBitmap', handle, hdc, integer, integer)
+        delete_object = _win_api(gdi, 'DeleteObject', boolean, handle)
+        select_object = _win_api(gdi, 'SelectObject', handle, hdc, handle)
+        blit = _win_api(gdi, 'BitBlt', boolean, hdc, integer, integer, integer, integer,
+                       hdc, integer, integer, wintypes.DWORD)
+    except AttributeError:
+        result['gdi_api_available'] = False
+        return result
+
+    result['gdi_api_available'] = True
+    if hwnd is None:
+        return result
+
+    # A successful copy only proves that GDI accepted a tiny blit, not that it
+    # captured the game correctly. Never read back, encode or export the bitmap.
+    result['gdi_blit_1x1'] = False
+    source = memory = bitmap = None
+    try:
+        source = get_dc(hwnd)
+        if source and (memory := create_dc(source)) and (bitmap := create_bitmap(source, 1, 1)):
+            if select_object(memory, bitmap):
+                result['gdi_blit_1x1'] = bool(blit(memory, 0, 0, 1, 1, source, 0, 0, 0x00CC0020))  # SRCCOPY
     except OSError:
         pass
+    finally:
+        if memory:
+            delete_dc(memory)  # Deselects the bitmap before it is deleted.
+        if bitmap:
+            delete_object(bitmap)
+        if source:
+            release_dc(hwnd, source)
     return result
+
+
+def _readiness_probe(pid: int) -> dict[str, Any]:
+    ntdll = _dll('ntdll')
+    user = _dll('user32')
+    window, target, foreground = _window_probe(user, pid)
+    capture_target = target if target == foreground and window['client_size'] else None
+    return {
+        'platform': 'windows_python' if sys.platform == 'win32' else 'non_windows_python',
+        'wine': None if ntdll is None else hasattr(ntdll, 'wine_get_version'),
+        'window': window,
+        'dpi': _dpi_probe(user, target),
+        'capture': _capture_probe(user, capture_target),
+        'input': {'send_input_available': None if user is None else hasattr(user, 'SendInput'),
+                  'delivery_verified': False},
+    }
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -294,10 +408,10 @@ def _main(argv: list[str] | None = None) -> int:
             # argparse's default errors echo arbitrary command-line values.
             super().error('expected a positive Windows PID up to 4294967295 and optional --readiness')
 
-    parser = ProbeParser(description='Probe an existing GW2 MumbleLink mapping without capturing the desktop.')
+    parser = ProbeParser(description='Probe an existing GW2 MumbleLink mapping without sending input.')
     parser.add_argument('pid', type=int, help='Windows process ID of the running GW2 client')
     parser.add_argument('--readiness', action='store_true',
-                        help='also report Wine presence, visible client size, and foreground ownership')
+                        help='also report Wine, window geometry, DPI, and capture/input diagnostics; exports no pixels')
     args = parser.parse_args(argv)
     if not 0 < args.pid <= 0xffffffff:
         parser.error('')
@@ -306,7 +420,7 @@ def _main(argv: list[str] | None = None) -> int:
         mumblelink = {'status': state['status'], 'tick': state.get('tick')}
         if 'reason' in state:
             mumblelink['reason'] = state['reason']
-        result = {'wine': _wine_present(), 'window': _window_probe(args.pid), 'mumblelink': mumblelink}
+        result = {**_readiness_probe(args.pid), 'mumblelink': mumblelink}
     else:
         result = {k: state[k] for k in ('status', 'reason', 'process_id', 'tick', 'map_id') if k in state}
     print(json.dumps(result))

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 import uuid
 
 from winact_mcp.backends.input import InputBackend, InputValidationError, validate_input_sequence
+from winact_mcp.core.timing import timed_stage
 from winact_mcp.core.action_engine import (
     ActionBackendError,
     ActionDeliveryError,
@@ -555,6 +556,7 @@ def _drag_steps(start_x: int, start_y: int, end_x: int, end_y: int, duration: fl
     ]
 
 
+@timed_stage("input")
 def deliver_counted(
     operation: Callable[[], Any],
     *,

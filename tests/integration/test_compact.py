@@ -63,6 +63,48 @@ def test_compact_help_and_call_agree_without_disclosing_hidden_tools_or_duplicat
     asyncio.run(scenario())
 
 
+def test_minimal_semantic_tree_preserves_partial_and_protected_controls():
+    nodes = [dict(ref=f"r{i}", depth=i, role="edit", value=None, password=i == 1,
+                  value_status="protected" if i == 1 else "unavailable", partial=i != 1) for i in range(4)]
+
+    class Worker:
+        def request(self, operation, arguments):
+            return dict(nodes=nodes, complete=False, visited=4, reasons=["provider_error"])
+
+    async def scenario():
+        config = AppConfig(transport="stdio", tool_profile="desktop", enabled_extensions=frozenset({"semantic_actions"}))
+        app = create_app(config, context=ToolContext(backends={"semantic_uia": Worker()}))
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            for name in ("ui_find", "ui_snapshot"):
+                full = (await client.call_tool(name, {"hwnd": 1})).structuredContent["data"]
+                brief = (await client.call_tool(name, {"hwnd": 1, "response_mode": "minimal"})).structuredContent["data"]
+                assert len(json.dumps(brief)) < len(json.dumps(full))
+                columns = brief.pop("node_columns")
+                rows = brief.pop("node_rows")
+                assert dict(brief, nodes=[dict(zip(columns, row, strict=True)) for row in rows]) == full
+    asyncio.run(scenario())
+
+
+def test_minimal_route_preserves_detours_and_never_hides_a_stall():
+    async def guidance() -> ToolResultEnvelope:
+        return ToolResultEnvelope(tool="gw2_route_guidance", status="ok", text="", data={
+            "guidance_status": "on_trail", "movement_check": "possible_obstruction", "position": [1, 2, 3],
+            "next_point": [4, 5, 6], "alternatives": [{"route_id": "other"}], "progress_fraction": .7,
+            "arrival_status": "location_not_confirmed", "in_combat": False, "input_sent": False})
+
+    async def scenario():
+        app = create_app(AppConfig(tool_profile="gw2"), handlers={"gw2_route_guidance": guidance})
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            result = await client.call_tool("gw2_route_guidance", {"response_mode": "minimal"})
+            data = result.structuredContent["data"]
+            assert data["movement_check"] == "possible_obstruction" and data["alternatives"] == [{"route_id": "other"}]
+            assert data["arrival_status"] == "location_not_confirmed" and data["progress_fraction"] == .7
+            assert "position" not in data and "next_point" not in data and "next_leg" not in data
+    asyncio.run(scenario())
+
+
 def test_compact_gw2_route_pages_preserve_marks_and_pagination():
     async def scenario():
         app = create_app(AppConfig(tool_profile="gw2"))

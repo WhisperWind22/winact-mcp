@@ -9,9 +9,9 @@ from typing import Annotated, Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from winact_mcp.core.vision_state import StateProbe, VisibleCondition
+from winact_mcp.core.native_calibration import Landmark, NativeProfile, native_candidates, select_profile
 from winact_mcp.ocr.reading import Language, read_crop
-from winact_mcp.state.frames import Frame, FrameRefusal, Rectangle
+from winact_mcp.state.frames import Frame, Rectangle
 from winact_mcp.tools.context import ToolContext
 
 Label = Annotated[str, Field(min_length=1, max_length=64)]
@@ -40,19 +40,8 @@ class _Model(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
 
-class Signature(VisibleCondition):
+class Signature(Landmark):
     """Positive, multi-color evidence sampled from a known native-size game frame."""
-
-    kind: Literal["panel"] = "panel"
-
-    @model_validator(mode="after")
-    def _contrast(self) -> Signature:
-        if not any(
-            max(abs(x - y) for x, y in zip(a.rgb, b.rgb)) > a.tolerance + b.tolerance
-            for i, a in enumerate(self.samples) for b in self.samples[i + 1:]
-        ):
-            raise ValueError("signature must distinguish at least two colors even at its stated tolerance")
-        return self
 
 
 class TextRegion(_Model):
@@ -138,7 +127,7 @@ class Effect(_Model):
     states: list[State[bool]] = Field(min_length=1, max_length=6)
 
 
-class HudLayout(_Model):
+class HudLayout(NativeProfile):
     name: Label
     width: int = Field(ge=32, le=16384)
     height: int = Field(ge=32, le=16384)
@@ -213,8 +202,7 @@ class HudLayout(_Model):
             signatures.extend(s.signature for s in states)
         signatures.extend(s.signature for skill in self.skills for s in skill.states)
         signatures.extend(s.signature for effect in self.effects for s in effect.states)
-        if any(r.left + r.width > self.width or r.top + r.height > self.height
-               for r in [*(r.region for r in reads), *(s.region for s in signatures)]):
+        if any(not self.contains(r.region) for r in (*reads, *signatures)):
             raise ValueError("calibrated region lies outside the native window dimensions")
         return self
 
@@ -234,13 +222,10 @@ class HudFrame:
     frame: Frame
     layouts: Layouts
     telemetry: dict[str, Any]
+    dpi: int | None = None
 
     def matches(self, signature: Signature) -> bool:
-        try:
-            crop = signature.region.crop(self.frame.pixels)
-        except FrameRefusal:
-            return False
-        return StateProbe(signature).evaluate(self.context, crop, self.frame.captured_at) is True
+        return signature.matches(self.context, self.frame.pixels, self.frame.captured_at)
 
     @property
     def fresh(self) -> bool:
@@ -250,24 +235,31 @@ class HudFrame:
                 and observed_at is not None and type(observed_at) in (int, float)
                 and abs(observed_at - self.frame.captured_at) <= _MAX_STATE_SKEW)
 
+    def _ui_matches(self, profile: HudLayout) -> bool:
+        ui_size = self.telemetry.get("ui_size")
+        return type(ui_size) is int and profile.ui_size == ui_size
+
     def phase(self) -> tuple[str, str | None, HudLayout | None]:
-        native = [p for p in self.layouts if (p.width, p.height) == (self.frame.region.width, self.frame.region.height)]
-        aligned = [p for p in native if self.matches(p.hud) and self.matches(p.minimap)]
+        native = native_candidates(self.layouts, self.frame, self.frame.pixels, self.dpi)
+        fresh = self.fresh
+        if fresh:
+            native = [p for p in native if self._ui_matches(p)]
         loading = (any(self.matches(s) for p in native for s in p.loading) or
                    (self.telemetry.get("status") == "loading" and self.telemetry.get("process_id") == self.frame.window.pid))
         if loading:
-            return ("unknown", "conflicting_frame_evidence", None) if aligned else ("loading", None, None)
-        if not self.fresh:
+            conflict = any(self.matches(p.hud) and self.matches(p.minimap) for p in native)
+            return ("unknown", "conflicting_frame_evidence", None) if conflict else ("loading", None, None)
+        if not fresh:
             return "unknown", "telemetry_not_fresh", None
         if self.telemetry.get("map_open") is True:
             return "unknown", "map_open", None
         if self.telemetry.get("map_open") is not False:
             return "unknown", "map_state_unknown", None
-        matched = [p for p in aligned if p.ui_size == self.telemetry.get("ui_size")]
-        if len(matched) != 1:
-            reason = "ambiguous_layout" if matched else "layout_unverified"
-            return "unknown", reason, None
-        return "world", None, matched[0]
+        profile, reason = select_profile(
+            native,
+            lambda p: self.matches(p.hud) and self.matches(p.minimap),
+        )
+        return ("unknown", reason, None) if profile is None else ("world", None, profile)
 
     def evidence(self, source: str, value: Any = None, *, region: Rectangle | None = None,
                  confidence: float | None = None, reason: str | None = None, **detail: Any) -> dict[str, Any]:
@@ -444,10 +436,12 @@ class HudFrame:
             return phase, reason
         ready = self.matches(destination.ready)
         if (destination.occluded is not None and self.fresh and self.telemetry.get("map_open") is False
-                and any((p.width, p.height, p.ui_size) == (
-                    self.frame.region.width, self.frame.region.height, self.telemetry.get("ui_size"),
-                ) for p in self.layouts)
                 and self.matches(destination.occluded)):
+            if phase != "world":
+                native = native_candidates(self.layouts, self.frame, self.frame.pixels, self.dpi)
+                candidates = [p for p in native if self._ui_matches(p)]
+                if len(candidates) != 1:
+                    return "unknown", "ambiguous_layout" if candidates else reason
             return ("unknown", "conflicting_destination_evidence") if ready else ("occluded", "dialog_occluded")
         if phase != "world":
             return phase, reason

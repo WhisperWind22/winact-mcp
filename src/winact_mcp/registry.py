@@ -381,7 +381,9 @@ def select_tool_specs(
         raise ValueError(f"unknown tool profile: {tool_profile}")
     selected = None if tool_profile == "full" else _PROFILE_TOOLS[tool_profile]
     gates = _COMPACT_GATES.get(tool_profile)
-    if gates is None:
+    if tool_profile == "desktop" and "semantic_actions" in enabled:
+        gates = _EXTENSION_CHOICES["semantic_actions"]
+    elif gates is None:
         gates = frozenset(name for name in enabled if BUILTIN_EXTENSIONS[name].profile == tool_profile)
     result: list[ToolSpec] = []
     for spec in ALL_TOOL_SPECS:

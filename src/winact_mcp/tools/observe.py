@@ -22,6 +22,7 @@ from winact_mcp.backends.capture import (
     select_capture_backend,
 )
 from winact_mcp.backends.input import InputValidationError, validate_input_sequence
+from winact_mcp.core.timing import timed_stage
 from winact_mcp.core.safe_output import (
     OutputMode,
     SafeOutputError,
@@ -106,6 +107,7 @@ def _capture_backend(context: ToolContext) -> Any:
     return backend
 
 
+@timed_stage("capture")
 def _capture_frame(
     context: ToolContext,
     *,

@@ -38,11 +38,27 @@ def _without_descriptions(value: Any) -> Any:
 
 def test_every_advertised_tool_and_parameter_has_actionable_help(advertised) -> None:
     tools = {tool.name: tool for group in advertised.values() for tool in group}
+    # Compact discovery carries only constraints; retrieve detailed schemas via tool_help.
+    async def action_help():
+        app = create_app(EXPOSURE_MODE_CONFIGS["semantic_actions_stdio"])
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as session:
+            await session.initialize()
+            for tool in (await session.list_tools()).tools:
+                if tool.name.startswith("ui_") and tool.name not in tools:
+                    result = await session.call_tool("tool_help", {"name": tool.name})
+                    details = result.structuredContent["data"]
+                    tool.inputSchema = details["inputSchema"]
+                    tools[tool.name] = tool
+
+    asyncio.run(action_help())
     assert set(tools) == {spec.name for spec in ALL_TOOL_SPECS}
     for name, tool in tools.items():
         assert tool.description and len(tool.description.split()) >= 8, name
         for parameter, schema in tool.inputSchema.get("properties", {}).items():
-            assert schema.get("description"), (name, parameter)
+            if parameter == "options":
+                assert all(field.get("description") for field in schema["properties"].values())
+            else:
+                assert schema.get("description"), (name, parameter)
         assert "context" not in tool.inputSchema.get("properties", {})
 
     assert "Accessibility name/type selectors are unsupported" in tools["click"].description

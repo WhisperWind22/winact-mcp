@@ -520,8 +520,10 @@ def _next_leg(row: Sample, point: Position) -> dict[str, float | None]:
 def guidance(route: Route, section_index: int, before: Sample | None, after: Sample,
              tolerance: float, radius: float, height_limit: float) -> dict[str, Any]:
     section = route.sections[section_index]
-    comparable = (before is not None and before.map_id == after.map_id and not before.map_open and not after.map_open
-                  and after.tick > before.tick and 0 < after.observed_at - before.observed_at <= MAX_AGE)
+    comparable = (before is not None and before.pid == after.pid and before.mount == after.mount
+                  and before.map_id == after.map_id and not before.map_open and not after.map_open
+                  and 0 < (after.tick - before.tick) % (1 << 32) < (1 << 31)
+                  and .1 <= after.observed_at - before.observed_at <= MAX_AGE)
     motion = ("moving" if math.dist(before.position, after.position) >= .1 else "stationary") if comparable and before else "unknown"
     result: dict[str, Any] = {"route_id": route.id, "section_index": section_index, "map_id": after.map_id,
                               "route_source": route.source,

@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 import re
 from typing import Annotated, Any
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from winact_mcp.backends.capture import MAX_CAPTURE_HEIGHT, MAX_CAPTURE_PIXELS, MAX_CAPTURE_WIDTH
 from winact_mcp.core.frame_target import FrameTarget
-from winact_mcp.core.vision_calibration import _PASSIVE_POINTS, NamedRegion, calibrate_named
+from winact_mcp.core.native_calibration import Landmark, NativeProfile, native_candidates, observed_dpi, select_profile
+from winact_mcp.core.vision_calibration import POE2_REGION_NAMES, _PASSIVE_POINTS, NamedRegion, calibrate_named
 from winact_mcp.ocr.reading import Language, OCRReading, ReadKind, ReadStatus, ReadValue, normalize_text, parse_value, read_crop
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.tools.context import ToolContext
@@ -24,6 +25,22 @@ class RegionSpec(Rectangle):
 
 RegionRequest = RegionSpec | Annotated[str, Field(pattern=r'^[a-zA-Z0-9_.-]{1,64}$')]
 MAX_READ_REGIONS = 16
+
+
+class RegionCalibration(NativeProfile):
+    landmarks: list[Landmark] = Field(min_length=2, max_length=8)
+    regions: list[RegionSpec] = Field(min_length=1, max_length=MAX_READ_REGIONS)
+
+    @model_validator(mode='after')
+    def _validate_regions(self) -> RegionCalibration:
+        ids = {r.id for r in self.regions}
+        if len(ids) != len(self.regions) or ids & POE2_REGION_NAMES:
+            raise ValueError('calibrated region IDs must be unique and must not replace built-in PoE 2 IDs')
+        if any(not self.contains(r) for r in (*self.regions, *(landmark.region for landmark in self.landmarks))):
+            raise ValueError('calibrated rectangle lies outside the native window dimensions')
+        if any(a.region.overlaps(b.region) for i, a in enumerate(self.landmarks) for b in self.landmarks[i + 1:]):
+            raise ValueError('calibration landmarks must be independent')
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,22 +163,46 @@ def _read_named(identifier: str, region: NamedRegion, read: Callable[[Rectangle,
     return reading, None
 
 
+def _calibrated_regions(context: ToolContext, target: FrameTarget, frame: Frame, pixels: Any,
+                        profiles: Sequence[RegionCalibration], names: set[str]) -> dict[str, RegionSpec]:
+    relevant = [p for p in profiles if any(r.id in names for r in p.regions)]
+    dpi = observed_dpi(context, frame) if any(p.dpi is not None for p in relevant) else None
+    selected, _ = select_profile(
+        native_candidates(relevant, frame, pixels, dpi),
+        lambda p: all(mark.matches(context, pixels, frame.captured_at) for mark in p.landmarks),
+    )
+    if selected is None:
+        return {}
+    target.check(frame, *(frame.screen((mark.region.left + sample.x, mark.region.top + sample.y))
+                          for mark in selected.landmarks for sample in mark.samples))
+    return {r.id: r for r in selected.regions if r.id in names}
+
+
 def read_observed_regions(context: ToolContext, target: FrameTarget, frame: Frame, pixels: Any,
                           capture_box: Rectangle, regions: list[RegionRequest], *, language: Language,
-                          min_confidence: float, check: Callable[[], None]) -> list[RegionReading]:
+                          min_confidence: float, check: Callable[[], None],
+                          calibrations: Sequence[RegionCalibration] = ()) -> list[RegionReading]:
     """Read a synchronized capture already checked by the caller. Boxes are frame-relative."""
     names = {r for r in regions if isinstance(r, str)}
+    custom = {r.id for p in calibrations for r in p.regions if r.id in names}
+    names -= custom
     if names:
         from winact_mcp.extensions.poe2 import matches_process
 
         if not matches_process(frame.window.process):
             raise FrameRefusal('named_region_target_mismatch')
     check()
+    calibrated = _calibrated_regions(context, target, frame, pixels, calibrations, custom) if custom else {}
     named = calibrate_named(context, pixels, names, language)
     check()
     rows = []
     for request in regions:
         fitted = None
+        if isinstance(request, str) and request in custom:
+            if (resolved := calibrated.get(request)) is None:
+                rows.append(RegionReading(request, None, None))
+                continue
+            request = resolved
         if isinstance(request, str):
             fitted = named.get(request)
             if fitted is None:

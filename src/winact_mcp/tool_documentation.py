@@ -240,6 +240,13 @@ _PARAMETERS: dict[str, str] = {
 }
 
 _OVERRIDES: dict[str, dict[str, str]] = {
+    **dict.fromkeys((tool.name for tool in BUILTIN_EXTENSIONS["semantic_actions"].tools), {
+        "hwnd": "Exact foreground window that owns the retained UIA reference.",
+        "pid": "Expected foreground process ID, required even if the window handle is unchanged.",
+        "value": "Desired plain text for fill or boolean for toggle. Omit for selection. Never pass credentials.",
+        "pattern": "Compare the current value, selection or toggle state of this retained element.",
+        "postcondition": "Independent retained reference and desired state to verify after invoking once.",
+    }),
     **dict.fromkeys((tool.name for tool in BUILTIN_EXTENSIONS["gw2"].tools), {
         "pid": "Expected GW2 process ID, not the overlay PID.",
         "region": "Window-relative crop for all three supervised turn samples.",
@@ -258,6 +265,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "arrival_radius_m": "Maximum horizontal arrival distance in metres.",
         "arrival_height_m": "Maximum absolute height difference in metres.",
         "screen_evidence": "Optional leased OCR regions for an NPC and prompt or event status.",
+        "obstacle_view": "Optional leased, calibrated view of a known obstacle. Stand still at the recorded map position and heading.",
         "format": "Blish HUD marker pack or JSON for reimport.",
         "layouts": "Native window and UI-scale calibrations with independent HUD and minimap signatures.",
         "language": "Local OCR language for HUD text.",

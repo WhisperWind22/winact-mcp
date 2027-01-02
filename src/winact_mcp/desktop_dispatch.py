@@ -17,6 +17,7 @@ from anyio import CancelScope
 from anyio.lowlevel import checkpoint_if_cancelled
 
 from .core.operation_cancel import OperationCancellation, operation_cancelled
+from .extensions import SEMANTIC_MUTATIONS
 from .policy import policy_refusal
 from .state.input_state import HeldInputRegistry, InputBackend
 
@@ -417,7 +418,7 @@ class DesktopDispatch:
 
 # Explicit exceptions to the input policy gate: checked handlers consume a
 # fresh bound frame; activation verifies the exact HWND/PID without input.
-_TARGET_CHECKED_TOOLS = frozenset({
+_TARGET_CHECKED_TOOLS = SEMANTIC_MUTATIONS | frozenset({
     "act_checked", "scroll_checked", "keypress_checked", "type_text_checked",
     "drag_checked", "action_sequence", "hover_scan", "pan_checked", "move_verified",
     "inspect_item", "inspect_many", "execute_inventory_plan", "poe2_try_equipment",

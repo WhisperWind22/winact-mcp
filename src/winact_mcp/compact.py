@@ -16,6 +16,7 @@ from mcp.shared.exceptions import UrlElicitationRequiredError
 from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
 from pydantic import ValidationError
 
+from .core.timing import stage_times
 from .schemas import CompactResult, ToolResultEnvelope, full_response
 from .state.control_state import ControlLeaseManager
 from .tool_documentation import COMPACT_TOOL_DESCRIPTIONS
@@ -162,8 +163,23 @@ def _validation_details(schema: dict[str, Any], loc: tuple[str | int, ...],
 
 def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | None,
                 metrics: SessionMetrics) -> dict[str, Any]:
+    if minimal and name in {"ui_snapshot", "ui_find"} and len(data.get("nodes", ())) > 1:
+        # Every node has the same copied metadata, including unknown values.
+        nodes = data["nodes"]
+        columns = tuple(nodes[0])
+        if all(row.keys() == nodes[0].keys() for row in nodes):
+            short = {k: v for k, v in data.items() if k != "nodes"}
+            short["node_columns"] = columns
+            short["node_rows"] = [[row[key] for key in columns] for row in nodes]
+            return short
     if minimal and name == "gw2_state":
         return {k: v for k, v in data.items() if k not in {"avatar_front", "camera_front", "tick_changed_at"}}
+    if minimal and name == "gw2_route_guidance" and data.get("guidance_status") == "on_trail":
+        # Keep arrival, hazards, signed deviation and the next cue. Static route
+        # geometry and the underlying XYZ are available in compact/full replies.
+        return {k: v for k, v in data.items() if k not in {
+            "position", "next_point", "section_length_m", "progress_m", "recorded_mount_index",
+        }}
     if minimal and name == "gw2_route_record" and "points" in data:
         columns = ("position", "elapsed_s", "tick", "mount_index", "marks")
         short = {k: v for k, v in data.items() if k != "points"}
@@ -360,6 +376,7 @@ class LeaseMCP(FastMCP):
         if not self._catalog:
             await self.list_tools()
         start = perf_counter_ns()
+        stages: dict[str, int] = {}
         mode = arguments.get("response_mode", "compact")
         if mode not in ("compact", "minimal", "full"):
             result = self._tool_error(name, "invalid_response_mode")
@@ -371,14 +388,16 @@ class LeaseMCP(FastMCP):
         else:
             args = {k: v for k, v in arguments.items() if k != "response_mode"} if "response_mode" in arguments else arguments
             reset = full_response.set(mode == "full")
+            timing_reset = stage_times.set(stages)
             try:
                 result = await self._dispatch(name, args)
             finally:
+                stage_times.reset(timing_reset)
                 full_response.reset(reset)
             if mode != "full" and not args.get("auto_lease"):
                 result = self._project(result, mode, args.get("control_lease_token"))
         self._metrics.record(name if name in self._catalog else "unknown", arguments, result,
-                             (perf_counter_ns() - start) // 1000)
+                             (perf_counter_ns() - start) // 1000, stages)
         return result
 
     def _project(self, result: Any, mode: str, token: str | None) -> Any:

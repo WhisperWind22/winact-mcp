@@ -185,6 +185,7 @@ def _screen_evidence(ctx: ToolContext, pid: int, screen: _VendorScreen | _BossSc
 
 def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
     store = ctx.backends.setdefault("gw2_routes", routes.RouteStore())
+    previous: routes.Sample | None = None
 
     def reply(tool: str, arguments: dict[str, Any], run: Callable[[], dict[str, Any]]) -> ToolResultEnvelope:
         reads_link = tool == "gw2_route_guidance" or arguments.get("action") == "start"
@@ -245,22 +246,20 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
     ) -> ToolResultEnvelope:
         """Read fresh position, advise along one known trail section, and independently verify arrival evidence."""
         def run() -> dict[str, Any]:
+            nonlocal previous
             route = store.completed(route_id)
             if section_index >= len(route.sections):
                 raise routes.RouteRefusal("section_not_found")
-            try:
-                before = routes.sample(pid)
-            except routes.RouteRefusal:
-                before = None
+            # Reuse only motion history, never a current position or a stall check.
+            before, previous = previous, None
             middle = None
-            if before is not None:
-                if movement_expected:
-                    time.sleep(.35)
-                    middle = routes.sample(pid)
-                    time.sleep(.35)
-                else:
-                    time.sleep(.3)
+            if movement_expected:
+                before = routes.sample(pid)
+                time.sleep(.35)
+                middle = routes.sample(pid)
+                time.sleep(.35)
             after = routes.sample(pid)
+            previous = after
             result = routes.guidance(route, section_index, before, after, off_trail_m, arrival_radius_m, arrival_height_m)
             if movement_expected:
                 check = routes.movement_check(before, middle, after, result)

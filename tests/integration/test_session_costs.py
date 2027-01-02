@@ -10,6 +10,37 @@ from winact_mcp.help_cache import HelpCache
 from winact_mcp.server import AppConfig, create_app
 
 
+def test_stage_time_is_scoped_to_the_call_and_counts_failed_deliveries(monkeypatch):
+    from winact_mcp.core import timing
+    from winact_mcp.core.input_service import deliver_counted
+    from winact_mcp.core.action_engine import ActionBackendError
+    from winact_mcp.ocr.reading import read_crop
+    from winact_mcp.schemas import ToolResultEnvelope
+    from winact_mcp.tools.context import ToolContext
+    import numpy as np
+
+    clock = iter([0, 7000, 10000, 13000])
+    monkeypatch.setattr(timing, 'perf_counter_ns', lambda: next(clock))
+    ctx = ToolContext(backends={'region_ocr': lambda *_a, **_k: {'available': False}})
+
+    def fail():
+        raise OSError('not delivered')
+
+    def probe() -> ToolResultEnvelope:
+        read_crop(ctx, np.zeros((3, 3, 3), dtype=np.uint8))
+        with pytest.raises(ActionBackendError):
+            deliver_counted(fail, requested=1, aggregate={'requested': 0, 'inserted': 0}, stage='key')
+        return ToolResultEnvelope(tool='tap', status='error', text='test')
+
+    async def scenario():
+        app = create_app(AppConfig(tool_profile='desktop'), context=ctx, handlers={'tap': probe})
+        await app.call_tool('tap', {})
+        assert timing.stage_times.get() is None
+        row = ctx.backends['session_metrics'].report()['tools']['tap']
+        assert (row['ocr_us'], row['input_us'], row['capture_us']) == (7, 3, 0)
+    asyncio.run(scenario())
+
+
 def test_compact_click_cost_and_lease_scoped_diagnostics():
     d = Desktop()
     d.tool_profile = 'poe2'
@@ -76,6 +107,8 @@ def test_metrics_count_actual_images_and_ambiguous_delivery_without_input_replay
             assert observed['images'] == observed['calls'] == 2
             assert observed['pixels'] == 2 * 40 * 24 and observed['image_bytes'] > 0
             assert observed['repeated_observations'] == 1
+            assert 0 < observed['capture_us'] <= observed['elapsed_us']
+            assert observed['input_us'] == observed['ocr_us'] == 0
             assert tools['act_checked']['unverified'] == tools['act_checked']['errors'] == 1
             assert d.token not in report.model_dump_json() and len(d.events) == 1
             summary = (await client.call_tool('session_metrics', {'response_mode': 'minimal'})).structuredContent['data']

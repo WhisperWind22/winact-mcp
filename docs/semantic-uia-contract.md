@@ -47,9 +47,9 @@ reuse and control replacement, and the practical coverage of this PID limit,
 must be exercised on a native fixture.
 
 An opaque ref identifies a candidate observation target, not authorization to
-perform an action. These tools are local stdio reads only; no HTTP semantic
-endpoint or general mutation path exists. Any future mutation or new transport
-must introduce its own policy, lease and target checks before exposure.
+perform an action. The read-only profile cannot mutate controls. The separate
+[desktop stdio extension](usage.md#semantic-uia-actions) requires its own policy,
+lease and target checks for mutations. No HTTP semantic endpoint exists.
 
 ## Implementation and validation boundary
 
@@ -67,10 +67,9 @@ on the exact installed artifact: ordinary reads, duplicate names, replacement
 controls, HWND reuse, password and unsupported patterns, detached elements,
 a hung provider, failed termination and normal client exit.
 
-General semantic actions remain future work. Integrate them with the existing
-action engine, policy, target and lease checks; validate the original ref and
-available pattern immediately before delivery. Use explicit
-`idempotent=False` and `max_retries=0`. A timeout after dispatch can leave the
+Semantic actions revalidate the original reference and requested pattern before
+delivery. The action engine uses `idempotent=False` and `max_retries=0`.
+A timeout after dispatch can leave the
 effect unknown, even after worker replacement. Preserve private observation
 contents separately from allowlisted action evidence and observe the target
 before deciding on any subsequent action.

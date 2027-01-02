@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 TOOL_PROFILES = ("full", "desktop", "observe", "poe2", "gw2", "wow", "diagnostics")
 COMPACT_PROFILES = frozenset(TOOL_PROFILES) - {"full", "observe"}
-ExtensionGate = Literal["wow", "ufo", "native", "semantic", "checked", "inventory", "poe2", "gw2"]
+ExtensionGate = Literal["wow", "ufo", "native", "semantic", "semantic_actions", "checked", "inventory", "poe2", "gw2"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,15 +116,32 @@ _BUILTINS = (
         "semantic", profile="observe", required_transport="stdio",
         policy=AddedToolPolicy(
             handler_module="winact_mcp.tools.semantic",
-            default_exposure="opt-in observe stdio only",
-            security_gate="explicit semantic opt-in; local stdio observe profile; password values refused",
+            default_exposure="local stdio observe or included by semantic_actions",
+            security_gate="explicit local stdio opt-in; password values refused",
             compatibility_status="additive semantic observation API",
             requires="Windows UI Automation",
         ),
         tools=(
-            ExtensionTool("ui_snapshot", "Read a bounded semantic accessibility tree for one exact hwnd or a referenced subtree. Only available with the semantic extension on local stdio observe. Values are opt-in; password/unknown-protection values are not read. Check complete and reasons before treating the result as exhaustive.", 100002, "window", read_only=True),
-            ExtensionTool("ui_find", "Find exact, case-sensitive matches within one hwnd or a referenced subtree; supplied name, automation_id and control_type filters are combined. Returns temporary refs for ui_read. Check complete and reasons: an incomplete empty result does not prove absence. Local stdio observe with semantic opt-in only.", 100003, "window", read_only=True),
-            ExtensionTool("ui_read", "Read the current value/text of a temporary semantic UIA ref without fetching password or unknown-protection values. Inspect value_status and complete. Re-observe after stale_uia_ref or a worker restart; local stdio observe with semantic opt-in only.", 100004, "window", read_only=True),
+            ExtensionTool("ui_snapshot", "Read one HWND or referenced subtree. Values are opt-in; password and unknown protection excluded. Check complete and reasons.", 100002, "window", read_only=True),
+            ExtensionTool("ui_find", "Find exact, case-sensitive matches within one HWND or subtree. Filters are combined. Check complete and reasons; incomplete results cannot prove absence.", 100003, "window", read_only=True),
+            ExtensionTool("ui_read", "Read a current UIA ref without fetching password or unknown-protection values. Inspect value_status and complete. Re-observe after stale_uia_ref.", 100004, "window", read_only=True),
+        ),
+    ),
+    BuiltinExtension(
+        "semantic_actions", includes=("semantic",), profile="desktop", required_transport="stdio",
+        policy=AddedToolPolicy(
+            handler_module="winact_mcp.tools.semantic_actions",
+            default_exposure="opt-in desktop stdio only",
+            security_gate="foreground HWND/PID and retained ref; input policy and lease for mutations",
+            compatibility_status="additive semantic actions; native acceptance pending",
+            requires="Windows UI Automation",
+        ),
+        tools=(
+            ExtensionTool("ui_invoke", "Invoke once. Supply an independent postcondition for verification. Never replay an uncertain outcome.", 100053),
+            ExtensionTool("ui_fill", "Set a writable ValuePattern once and verify exact equality. No keyboard fallback.", 100054),
+            ExtensionTool("ui_select", "Select one retained SelectionItem and verify its current selection state.", 100055),
+            ExtensionTool("ui_toggle", "Set a checkbox to the desired boolean state. Never toggle blindly.", 100056),
+            ExtensionTool("ui_wait", "Wait for a retained control to reach the desired state without sending input.", 100057, "window", read_only=True),
         ),
     ),
     BuiltinExtension(
@@ -216,6 +233,7 @@ CANONICAL_EXTENSION_NAMES = tuple(BUILTIN_EXTENSIONS)
 EXTENSION_ALIASES = {alias: ext.name for ext in _BUILTINS for alias in ext.aliases}
 EXTENSION_COMPATIBILITY_METADATA = {ext.name: ext.compatibility_metadata() for ext in _BUILTINS}
 NATIVE_BEHAVIOR_NAMES = BUILTIN_EXTENSIONS["native"].behavior_for
+SEMANTIC_MUTATIONS = frozenset(tool.name for tool in BUILTIN_EXTENSIONS["semantic_actions"].tools if not tool.read_only)
 FRAME_TOOL_NAMES = frozenset(
     tool.name for ext in _BUILTINS for tool in ext.tools if (tool.policy or ext.policy) is _FRAME_POLICY
 )
@@ -228,6 +246,9 @@ def validate_extension_mode(enabled: frozenset[str], *, transport: str, tool_pro
     """Compact profiles hide full-only tools. Transport-restricted gates fail closed."""
     for name in enabled:
         ext = BUILTIN_EXTENSIONS[name]
+        if name == "semantic" and "semantic_actions" in enabled:
+            # Its parent enforces both desktop and stdio for this dependency.
+            continue
         if ext.required_transport and (transport != ext.required_transport or tool_profile != ext.profile):
             raise ValueError(f"{name}_requires_{ext.required_transport}_{ext.profile}")
 
@@ -242,6 +263,7 @@ __all__ = [
     "ExtensionGate",
     "FRAME_TOOL_NAMES",
     "NATIVE_BEHAVIOR_NAMES",
+    "SEMANTIC_MUTATIONS",
     "TOOL_PROFILES",
     "validate_extension_mode",
 ]

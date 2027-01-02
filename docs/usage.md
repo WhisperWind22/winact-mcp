@@ -51,6 +51,10 @@ microseconds, images, pixels, errors, unverified inputs and repeated
 observation requests since the previous observation. HTTP and SSE share the runtime; sample
 before and after a workflow to isolate its cost. Estimates use UTF-8 bytes
 divided by four, excluding Base64 image data, not provider billing.
+`capture_us`, `ocr_us` and `input_us` accumulate time spent in instrumented
+frame grabs, region recognition and counted input delivery respectively,
+including failed attempts. These are not end-to-end application latency;
+zero can also mean the tool uses a different backend path.
 `session_metrics(operation_id, control_lease_token)` retrieves omitted
 action diagnostics under the original active lease for up to five minutes
 (last 64). For totals without a breakdown by tool, request
@@ -159,6 +163,13 @@ frame and does not verify the task; any fresh result `frame_id` is separate.
 Supply a named region such as `poe2.inventory.gold`, or a rectangle with an
 `id` and `kind` (`text`, `number`, `fraction`, `percent`). Unknown values
 are not zero. OCR confidence measures repeatability, not a probability.
+For custom IDs pass `calibrations` with native `width`, `height`, optional
+`dpi`, independent `landmarks` (each with `region` and `samples`), and
+`regions` (each with `id`, `left`, `top`, `width`, `height`, `kind`). Request
+those IDs as strings. Use distinct profiles for different window sizes or
+scales. Ambiguous or absent matches do not authorize reading old coordinates.
+Built-in PoE 2 IDs keep their own dynamic calibration. GW2 HUD layouts also
+accept `dpi` in addition to their UI size and two landmarks.
 `wait_for_state` checks text, number, visual samples or stability without input.
 For `action_sequence`, use `check_state` to verify the panel first, then
 `when` for the expected starting state and `verify_state` for the desired
@@ -441,10 +452,33 @@ a similarly named control.
 The native COM adapter runs in a separate process, with bounded requests,
 results and waits. Portable tests exercise the contracts; the
 [Windows acceptance cases](windows-validation-plan.md#w4--validate-native-semantic-observations-and-worker-recovery)
-are still required. There are no general semantic mutation tools yet. Ordinary
+are still required. For multi-node `ui_find` and `ui_snapshot`, request
+`response_mode: "minimal"` for `node_columns` and `node_rows` instead of
+repeating keys. Read `complete` and `reasons` in either format. Ordinary
 `click` remains coordinate based, and semantic references cannot be passed to
 it. Requested names and values are visible to your client/model provider;
 see the [reference and privacy contract](semantic-uia-contract.md).
+
+## Semantic UIA actions
+
+Use `--serve --transport stdio --tool-profile desktop --extension semantic_actions`.
+This includes the three reads above. It does not turn on input. For mutations
+enable input separately, acquire a control lease, then supply its
+`control_lease_token`, current foreground `hwnd`, `pid` and an original `ref`
+from this worker. Do not submit secrets. Native provider acceptance is pending.
+
+| Tool | Intent |
+| --- | --- |
+| `ui_fill` | Set plain text `value` using ValuePattern, then read back. No automatic keyboard fallback. |
+| `ui_select` | Select the referenced SelectionItem. |
+| `ui_toggle` | Set `value` to a boolean. Indeterminate is not off. |
+| `ui_invoke` | Invoke once. Supply `postcondition` with a `ref`, `pattern` and matching `value` if needed. An already true condition cannot verify an invocation. |
+| `ui_wait` | Read only, no lease token. Use `hwnd`, `pid`, `ref` and `pattern` (`fill`, `select`, `toggle`), with the corresponding `value` except for selection. Set `options.timeout_ms` for the wait budget. |
+
+Read `verified` separately from `dispatched`. A satisfied state can require no
+mutation. A timeout or lost reply can leave dispatch unknown: observe again,
+never automatically repeat. Batch stops on an unverified action or failed wait
+even with `stop_on_error=false`; mutation `repeat` greater than one is refused.
 
 ## Check the connection without a script
 
@@ -538,7 +572,7 @@ raw vectors and the duplicate tick timestamp. HUD fields share the frame's
 `captured_at` and omit crop coordinates. Unknown values are not zero. Request
 a screenshot only to inspect a visual change; use `full` for raw evidence.
 
-**CrossOver on macOS (experimental telemetry check only).** From the checkout
+**CrossOver on macOS (experimental readiness probe).** From the checkout
 root in a Windows command prompt inside the same bottle as a running GW2
 character, use Windows Python 3.11+ and the game's Windows PID, not the macOS PID:
 
@@ -548,9 +582,12 @@ python -S -m winact_mcp.extensions.gw2_state 1234
 ```
 
 Add `--readiness` after the PID to report Wine detection, visible non-minimized
-window, client dimensions and foreground ownership separately from telemetry.
-Unknowns are null. Wine detection alone cannot identify CrossOver or prove
-input works. Exit status still reflects MumbleLink, not window readiness.
+window, client dimensions, DPI awareness and foreground ownership separately
+from telemetry. Geometry can be DPI-virtualized. For one identified foreground
+client the probe tries a 1×1 GDI copy without reading or exporting pixels.
+It checks for the SendInput export without sending input. Neither confirms game
+content or input delivery. Unknown or skipped checks are null. Wine detection
+cannot identify CrossOver. Exit status reflects MumbleLink alone.
 
 This read-only probe needs no MCP installation, API key or network listener.
 Success requires the existing named mapping and an advancing tick for that PID.
@@ -646,7 +683,12 @@ verify CrossOver; record platform and UI scale with the results.
   zero-based `intersecting_zones` indices. A route above a zone may pass;
   this is 3D distance, not a terrain scan.
   `gw2_route_guidance(route_id, section_index, pid)` gives hints on that section
-  only. On trail with the recorded mount, `next_leg` gives horizontal distance,
+  only. Ordinary guidance uses one fresh position without a fixed delay. Motion
+  compares successive calls 0.1–1.25 seconds apart on the same PID, map and mount;
+  the first call or a broken sample history reports `unknown`. On trail,
+  `response_mode: "minimal"` omits raw XYZ, section length, absolute progress
+  and the redundant recorded mount. Off-trail recovery hints remain intact.
+  On trail with the recorded mount, `next_leg` gives horizontal distance,
   signed `rise_m` and `bearing_deg` to the next recorded cue. `avatar_turn_deg`
   and `camera_turn_deg` are independent shortest corrections (positive right).
   Below 0.1 m horizontal separation all three angles are null. Skyscale turns

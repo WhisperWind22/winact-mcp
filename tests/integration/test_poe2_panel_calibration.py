@@ -121,6 +121,63 @@ def test_named_panel_refuses_multiple_plausible_locations(panel, extra, area):
     assert vision_calibration.calibrate_named(context, pixels, {f'poe2.{panel}.{area}'}, 'ru') == {}
 
 
+def test_custom_regions_require_one_current_native_profile():
+    desktop = Desktop()
+    desktop.tool_profile = 'poe2'
+    desktop.pixels[2, 3:5] = ((90, 120, 150), (223, 90, 46))
+    desktop.pixels[3, 27:29] = ((175, 45, 210), (24, 210, 70))
+    desktop.pixels[8:12, 12:16] = 88
+    reads = []
+
+    def ocr(pixels, *, language, kind):
+        reads.append((pixels.shape, kind))
+        return {'available': True, 'confidence': .99, 'text': str(int(pixels[0, 0, 0]))}
+
+    desktop.extra_backends = {'region_ocr': ocr}
+
+    def landmark(x, y):
+        return {'region': rect(x, y, 2, 1),
+                'samples': [{'x': i, 'y': 0, 'rgb': desktop.pixels[y, x+i].tolist()} for i in range(2)]}
+
+    identifier = 'poe2.custom.life'
+    profile = {'width': 40, 'height': 24, 'dpi': 96, 'landmarks': [landmark(3, 2), landmark(27, 3)],
+               'regions': [{'id': identifier, **rect(4, 8), 'kind': 'number'}]}
+    alternative = profile | {'dpi': 120, 'regions': [{'id': identifier, **rect(12, 8), 'kind': 'number'}]}
+    other_panel = profile | {'landmarks': [landmark(3, 2), landmark(27, 3) | {'region': rect(28, 3, 2, 1)}],
+                             'regions': alternative['regions']}
+
+    async def scenario(_observe, call):
+        async def read(*profiles):
+            result, blocks = await call('read_regions', hwnd=10, control_lease_token=desktop.token,
+                                        regions=[identifier], calibrations=list(profiles))
+            assert result['status'] == 'ok', result
+            assert not any(block.type == 'image' for block in blocks)
+            return result['data']['regions'][0]
+
+        def unavailable(row):
+            assert row['status'] == 'not_calibrated' and row['value'] is None and row['region'] is None
+
+        row = await read(other_panel, alternative, profile)
+        assert row['value'] == 144 and row['region'] == rect(4, 8)
+        desktop.dpi = 120
+        row = await read(profile, alternative)
+        assert row['value'] == 88 and row['region'] == rect(12, 8)
+        unavailable(await read(profile))
+        unavailable(await read(alternative, alternative | {'dpi': None}))
+        desktop.window['rect'] = rect(-40, 0, 39, 24)
+        unavailable(await read(alternative))
+        # The visible crop is still 40×24, but it's not the complete window.
+        desktop.window['rect'] = rect(-41, 0, 41, 24)
+        unavailable(await read(alternative))
+        desktop.window['rect'] = rect(-40, 0, 40, 24)
+        desktop.pixels[3, 27] = 0
+        unavailable(await read(alternative))
+        assert reads == [((4, 4, 3), 'number'), ((4, 4, 3), 'number')]
+        assert not desktop.events
+
+    run(desktop, scenario, 'poe2')
+
+
 def test_named_crop_is_not_read_if_window_resizes_during_layout_ocr():
     desktop = Desktop()
     desktop.tool_profile = 'poe2'

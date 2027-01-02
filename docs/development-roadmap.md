@@ -228,11 +228,11 @@ Python child processes. They do not validate a real COM provider. W4 must cover
 same-process window/control replacement, nested providers with a different PID,
 native hangs and process reaping, as well as normal successful reads.
 
-## Semantic actions still to implement
+## Semantic actions awaiting native acceptance
 
-Add mutation tools incrementally: `ui_invoke`, `ui_fill`, `ui_select`, `ui_toggle`,
-then `ui_wait`. Extend the existing policy and action engine. Set
-`idempotent=False` and `max_retries=0` explicitly. Keep private observation values
+Verify `ui_invoke`, `ui_fill`, `ui_select`, `ui_toggle` and `ui_wait` on the
+Windows fixture using the local stdio `semantic_actions` extension. Check
+one-shot delivery and the final application state. Keep private observation values
 separate from allowlisted public evidence. A timeout after dispatch means the
 effect is unknown, even if the worker is killed and restarted.
 

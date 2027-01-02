@@ -1,13 +1,16 @@
+from contextlib import nullcontext
 from io import BytesIO
+import json
 import subprocess
 import sys
 from threading import Event, current_thread
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from winact_mcp.backends import semantic_process
-from winact_mcp.core.semantic_uia import UiaUnavailable
+from winact_mcp.backends import semantic_process, semantic_uia
+from winact_mcp.core.semantic_uia import MAX_VALUE, UiaUnavailable
 from winact_mcp.state.uia_refs import StaleReference
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.semantic import tool_handlers
@@ -142,3 +145,84 @@ def test_failed_close_is_unavailable_and_never_reopens_the_worker(monkeypatch):
         child.wait.side_effect = None
         worker.close()
     assert child.stdin.closed and child.stdout.closed
+
+
+def _action_arguments(value=None):
+    return {"hwnd": 1, "pid": 2, "ref": "a" * 48, "pattern": "invoke", "value": value}
+
+
+@pytest.mark.parametrize("failure", ["eof", "invalid_reply", "timeout"])
+def test_post_write_failure_is_unknown_and_workers_never_replay_mutation(monkeypatch, failure):
+    release = Event()
+
+    def readline(_limit):
+        if failure == "timeout":
+            release.wait(timeout=3)
+        if failure == "invalid_reply":
+            return b'{"result":{"ok":false,"error":"private provider text"}}\n'
+        return b""
+
+    old = Mock()
+    old.stdout.readline.side_effect = readline
+    old.stdout.close.side_effect = release.set
+    old.poll.return_value = None
+    next_child = Mock()
+    next_child.stdout = BytesIO(b'{"result":{"ok":false,"error":"stale_uia_ref"}}\n')
+    launch = Mock(side_effect=[old, next_child])
+    monkeypatch.setattr(semantic_process.subprocess, "Popen", launch)
+    worker = semantic_process.SemanticProcess()
+    args = _action_arguments()
+    try:
+        timeout = 0.25 if failure == "timeout" else 5
+        assert worker.request("mutate", args, timeout=timeout) == {
+            "ok": False, "error": "dispatch_unknown",
+        }
+        old.stdin.write.assert_called_once()
+        old.kill.assert_called_once_with()
+        launch.assert_called_once()
+
+        assert worker.request("inspect", args) == {"ok": False, "error": "stale_uia_ref"}
+        next_child.stdin.write.assert_called_once()
+        sent = json.loads(next_child.stdin.write.call_args.args[0])
+        assert sent == ["inspect", args]
+    finally:
+        release.set()
+        worker.close()
+
+
+def test_worker_startup_failure_cannot_have_dispatched(monkeypatch):
+    launch = Mock(side_effect=OSError("private executable path"))
+    monkeypatch.setattr(semantic_process.subprocess, "Popen", launch)
+    worker = semantic_process.SemanticProcess()
+    try:
+        assert worker.request("mutate", _action_arguments()) == {
+            "ok": False, "error": "uia_unavailable",
+        }
+    finally:
+        worker.close()
+
+
+def test_child_accepts_full_unicode_fill_and_never_serializes_provider_errors(monkeypatch):
+    desired = "💬" * MAX_VALUE
+    args = {**_action_arguments(desired), "pattern": "fill"}
+    mutate = Mock(side_effect=RuntimeError("private provider text"))
+    inspect = Mock(return_value={"ok": True, "satisfied": True, "dispatched": False})
+    owner = Mock(mutate=mutate, inspect=inspect)
+    frames = [["mutate", args], ["inspect", args], ["mutate", {**args, "extra": desired[:1]}]]
+    child_input = BytesIO(b"".join(json.dumps(frame).encode() + b"\n" for frame in frames))
+    child_output = BytesIO()
+    monkeypatch.setattr(semantic_uia, "semantic_owner", lambda: nullcontext(owner))
+    # Patch the module binding, not actual process stdio used by pytest.
+    monkeypatch.setattr(
+        semantic_process, "sys",
+        SimpleNamespace(stdin=SimpleNamespace(buffer=child_input),
+                        stdout=SimpleNamespace(buffer=child_output)),
+    )
+    assert semantic_process._serve_child() == 0
+    mutate.assert_called_once_with(**args)
+    inspect.assert_called_once_with(**args)
+    assert [json.loads(line) for line in child_output.getvalue().splitlines()] == [
+        {"result": {"ok": False, "error": "dispatch_unknown"}},
+        {"result": {"ok": True, "satisfied": True, "dispatched": False}},
+        {"result": {"ok": False, "error": "invalid_uia_request"}},
+    ]

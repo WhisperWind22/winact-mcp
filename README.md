@@ -20,7 +20,7 @@ logic; they do not establish reliability across real Windows applications. See
 | Capability | Current behavior |
 | --- | --- |
 | Observe | Screenshots, window discovery, structural UI Automation snapshots, optional Tesseract OCR, image/template checks. |
-| Semantic reads | Opt-in `ui_snapshot`, `ui_find` and `ui_read` through a supervised Windows COM process; local stdio observation only. |
+| Semantic UIA | Local stdio reads and separately enabled desktop actions through a supervised Windows COM process. Native acceptance pending. |
 | Control | Coordinate clicks and drags, Unicode text, hotkeys, scrolling and window operations. |
 | Check actions | Separate delivery receipts from observed results; bounded observation of delayed changes without blindly repeating input. |
 | Coordinate ownership | Control leases, foreground/target checks, tracked held keys/buttons, expiry and shutdown cleanup. |
@@ -37,8 +37,9 @@ The default `full` profile exposes 52 tools, or 55 with the `wow`, `ufo` and
 use `structuredContent` and load advanced help on demand: `--tool-profile desktop`
 exposes 27 tools, `poe2` 45, `gw2` 43, `wow` 21 and `diagnostics` 10.
 `--tool-profile observe` exposes 10 observation/status tools, or 13 with the
-separate `semantic` extension. Semantic reads require both `stdio` and `observe`
-and cannot be added to the full profile. Input and file access need explicit
+separate `semantic` extension. Local stdio `desktop` with `semantic_actions`
+exposes 35 tools including those reads. Neither extension is available in
+`full`, HTTP or SSE. Input and file access need explicit
 configuration. The server itself does not require an LLM API key; your MCP
 client supplies the agent/model.
 
@@ -174,7 +175,8 @@ Call `window_list` to obtain a current window handle, then `ui_snapshot` or
 `ui_find` for opaque element references and `ui_read` for an explicit value read.
 This extension uses a native COM adapter in a separate process. Its portable
 tests cover contracts and failure handling; native Windows acceptance is still
-outstanding. It does not add semantic click, fill, select or toggle actions.
+outstanding. For separately guarded [semantic actions](docs/usage.md#semantic-uia-actions),
+use `--serve --transport stdio --tool-profile desktop --extension semantic_actions`.
 See [the read workflow](docs/usage.md#semantic-uia-observation) and
 [the reference/privacy contract](docs/semantic-uia-contract.md).
 
@@ -242,5 +244,4 @@ The project retains the [Apache-2.0 license](LICENSE) and
 The [GitHub Actions build](docs/release-checklist.md#build-a-windows-candidate-on-github)
 is started manually. It does not publish to GitHub Releases or PyPI.
 The [Windows acceptance plan](docs/windows-validation-plan.md)
-separates installed-artifact checks, native debugging and semantic actions that
-remain to be implemented.
+separates installed-artifact checks, native debugging and semantic action verification.

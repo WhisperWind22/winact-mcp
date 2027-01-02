@@ -33,6 +33,8 @@ class MonitorInfo:
     # NOT hash it -- a rotation-only change is not part of the enforced
     # staleness/generation-bump contract today (WR-02).
     rotation: str = "unknown"
+    # Some enumerators retain a legacy 96 DPI fallback for coordinate conversion.
+    dpi_known: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,6 +152,10 @@ class CoordinateResolver:
         return CoordinateResolution(ok=True, resolved=resolved, reason=None)
 
 
+def _dpi_known(raw: dict[str, Any]) -> bool:
+    return raw.get("dpi_source") != "fallback_96" and int(raw.get("dpi_x", 0)) > 0 and int(raw.get("dpi_y", 0)) > 0
+
+
 def _monitor_from_raw(raw: dict[str, Any]) -> MonitorInfo:
     """Build a :class:`MonitorInfo` from one raw enumerator monitor entry.
 
@@ -171,6 +177,7 @@ def _monitor_from_raw(raw: dict[str, Any]) -> MonitorInfo:
         is_primary=bool(raw.get("primary", False)),
         device=str(raw.get("device", "")),
         rotation=str(raw.get("rotation", "unknown")),
+        dpi_known=_dpi_known(raw),
     )
 
 
@@ -189,6 +196,7 @@ def _fingerprint(raw: dict[str, Any]) -> str:
             int(monitor.get("dpi_y", 0)),
             bool(monitor.get("primary", False)),
             str(monitor.get("device", "")),
+            _dpi_known(monitor),
         )
         for monitor in raw.get("monitors", [])
     )

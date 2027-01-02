@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from winact_mcp.backends.capture import CaptureFrame
+from winact_mcp.core.display_topology import DisplayTopologyService
 from winact_mcp.extensions.gw2_hud import Destination, HudLayout, Signature
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools import gw2_hud
@@ -90,9 +91,12 @@ def desktop(monkeypatch):
         return {"available": True, "confidence": getattr(desktop, "confidence", .99),
                 "text": getattr(desktop, "ocr_text", str(int(pixels[0, 0, 0])))}
 
-    topology = SimpleNamespace(generation=3, virtual_bounds=(0, 0, 1920, 1080))
+    desktop.monitor = dict(bounds=(0, 0, 1920, 1080), dpi_x=120, dpi_y=120)
+    topology = DisplayTopologyService(enumerate_fn=lambda: {
+        "virtual": _rect(0, 0, 1920, 1080), "monitors": [desktop.monitor],
+    })
     ctx = ToolContext(backends={"active_window": active, "capture": SimpleNamespace(capture=capture),
-                                "display_topology": SimpleNamespace(snapshot=lambda: topology), "region_ocr": ocr,
+                                "display_topology": topology, "region_ocr": ocr,
                                 "hit_test": lambda *_: {"window": active()},
                                 "windows": SimpleNamespace(cursor_position=lambda: (0, 0),
                                                            regions_unoccluded=lambda *_: True)})
@@ -285,6 +289,38 @@ def test_scale_is_reidentified_and_mount_skills_never_fill_the_profession_slots(
     assert data["phase_reason"] == "map_open"
     assert data["combat_readout"] == {"coverage": "unavailable", "reason": "map_open"}
     assert data["fields"]["skills"]["status"] == "unknown"
+
+
+def test_hud_refuses_ambiguous_or_inexact_native_profiles(desktop):
+    desktop.pixels = _screen(_HUD, _MINIMAP, _ZERO_HP)
+    tool = desktop.tools["gw2_hud"]
+    calibrated = _layout(name="120 dpi", dpi=120)
+    wrong_dpi = _layout(name="96 dpi", dpi=96)
+    wrong_width = _layout(name="wider", width=_WIDTH + 1)
+    other_scale = _layout(name="smaller interface", ui_size=0)
+    data = _data(tool(_HWND, _PID, [wrong_dpi, wrong_width, other_scale, calibrated]))
+    assert data["layout"] == "120 dpi" and data["fields"]["health"]["value"] == 0
+
+    for profiles, reason in [([calibrated, _layout()], "ambiguous_layout"),
+                             ([wrong_dpi, wrong_width, other_scale], "layout_unverified")]:
+        data = _data(tool(_HWND, _PID, profiles))
+        assert data["phase_reason"] == reason and data["fields"]["health"]["value"] is None
+
+    desktop.pixels = _screen(_HUD, _ZERO_HP)
+    data = _data(tool(_HWND, _PID, [calibrated]))
+    assert data["phase_reason"] == "layout_unverified" and data["fields"]["health"]["value"] is None
+
+
+def test_dpi_bound_profile_never_accepts_the_windows_96_dpi_fallback(desktop):
+    desktop.pixels = _screen(_HUD, _MINIMAP, _ZERO_HP)
+    desktop.monitor.update(dpi_x=96, dpi_y=96, dpi_source="fallback_96")
+    layout = _layout(name="measured 96 DPI", dpi=96)
+    tool = desktop.tools["gw2_hud"]
+    data = _data(tool(_HWND, _PID, [layout]))
+    assert data["phase_reason"] == "layout_unverified" and data["fields"]["health"]["value"] is None
+    desktop.monitor["dpi_source"] = "get_dpi_for_monitor"
+    data = _data(tool(_HWND, _PID, [layout]))
+    assert data["layout"] == "measured 96 DPI" and data["fields"]["health"]["value"] == 0
 
 
 def test_loading_map_title_cannot_be_ready_and_timeout_returns_the_last_frame(desktop):

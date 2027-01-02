@@ -17,11 +17,18 @@ from winact_mcp.backends.uia_worker import (
 from winact_mcp.core.semantic_uia import (
     MAX_NAME,
     MAX_VALUE,
+    ActionPattern,
+    ActionResult,
     ElementProperties,
     SemanticUia,
     TextChunk,
+    UiaActionRejected,
 )
 from winact_mcp.state.uia_refs import StaleReference, UiaRefs, WindowIdentity
+
+_ACTION_PATTERNS = {
+    "invoke": "Invoke", "fill": "Value", "select": "SelectionItem", "toggle": "Toggle",
+}
 
 
 class _WindowsIdentity:
@@ -29,6 +36,9 @@ class _WindowsIdentity:
         load = getattr(ctypes, "WinDLL")
         user = load("user32", use_last_error=True)
         kernel = load("kernel32", use_last_error=True)
+        self._foreground = user.GetForegroundWindow
+        self._foreground.argtypes = []
+        self._foreground.restype = wintypes.HWND
         self._thread = user.GetWindowThreadProcessId
         self._thread.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         self._thread.restype = wintypes.DWORD
@@ -62,6 +72,9 @@ class _WindowsIdentity:
             )
         finally:
             self._close(process)
+
+    def is_foreground(self, hwnd: int) -> bool:
+        return self._foreground() == hwnd
 
 
 class ComSemanticAdapter:
@@ -172,6 +185,91 @@ class ComSemanticAdapter:
     def _require_readable(self, window: WindowIdentity, element: Any) -> None:
         if not self.matches(window, element) or self._property(element, "IsPassword") is not False:
             raise StaleReference()
+
+    def _require_action_target(self, window: WindowIdentity, element: Any) -> None:
+        try:
+            live = self.matches(window, element)
+        except Exception:
+            raise StaleReference() from None
+        if not live:
+            raise StaleReference()
+        if self._property(element, "IsPassword") is not False:
+            raise UiaActionRejected("protected_element")
+        if self._property(element, "IsEnabled") is not True:
+            raise UiaActionRejected("element_disabled")
+        if not self.window_identity.is_foreground(window.hwnd):
+            raise UiaActionRejected("focus_changed")
+
+    @staticmethod
+    def _require_writable(pattern: Any) -> None:
+        # ValuePattern's BOOL is a c_int in the UIA type library.
+        readonly = pattern.CurrentIsReadOnly
+        if type(readonly) not in (int, bool) or readonly != 0:
+            raise UiaActionRejected("element_read_only")
+
+    def action(
+        self, window: WindowIdentity, element: Any, pattern: ActionPattern,
+        value: str | bool | None, *, mutate: bool,
+    ) -> ActionResult:
+        try:
+            self._require_action_target(window, element)
+            name = _ACTION_PATTERNS[pattern]
+            availability = f"Is{name}PatternAvailable"
+            if self._property(element, availability) is not True:
+                raise UiaActionRejected("pattern_unsupported")
+            pattern_id = getattr(self._api, f"UIA_{name}PatternId")
+            raw_pattern = element.GetCurrentPattern(pattern_id)
+            if not raw_pattern:
+                raise UiaActionRejected("pattern_unsupported")
+            native = raw_pattern.QueryInterface(getattr(self._api, f"IUIAutomation{name}Pattern"))
+
+            if pattern == "fill":
+                self._require_writable(native)
+            self._require_action_target(window, element)
+            satisfied = False
+            if pattern == "fill":
+                current = native.CurrentValue
+                if type(current) is not str:
+                    raise UiaActionRejected("uia_unavailable")
+                satisfied = current == value
+                if mutate and not satisfied:
+                    self._require_writable(native)
+            elif pattern == "select":
+                selected = native.CurrentIsSelected
+                if type(selected) not in (int, bool) or selected not in (0, 1):
+                    raise UiaActionRejected("uia_unavailable")
+                satisfied = selected == 1
+            elif pattern == "toggle":
+                state = native.CurrentToggleState
+                if type(state) is not int or state not in (
+                    self._api.ToggleState_Off, self._api.ToggleState_On,
+                ):
+                    raise UiaActionRejected("toggle_indeterminate")
+                satisfied = (state == self._api.ToggleState_On) is value
+
+            if pattern != "invoke":
+                # Reading a provider's current state can outlast a focus/identity change.
+                self._require_action_target(window, element)
+            if not mutate or satisfied:
+                return {"ok": True, "satisfied": satisfied, "dispatched": False}
+        except (StaleReference, UiaActionRejected):
+            raise
+        except Exception:
+            raise UiaActionRejected("uia_unavailable") from None
+
+        try:
+            if pattern == "invoke":
+                native.Invoke()
+            elif pattern == "fill":
+                native.SetValue(value)
+            elif pattern == "select":
+                native.Select()
+            else:
+                native.Toggle()
+        except Exception:
+            # A provider can report failure after committing a change.
+            return {"ok": False, "error": "dispatch_unknown"}
+        return {"ok": True, "satisfied": False, "dispatched": True}
 
 
 @contextmanager

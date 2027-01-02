@@ -184,8 +184,8 @@ native tree/read acceptance on Windows 10, Windows 11 or another platform.
 - [ ] Test a tree with a nested provider from a different process. The current
   adapter requires matching PIDs; document its actual application coverage and
   keep refusal explicit rather than weakening target validation without proof.
-- [ ] Verify the existing three semantic tools are discoverable only in their
-  stdio observe profile. Preserve old structural `uia_snapshot`, assert usable
+- [ ] Verify the three semantic reads are discoverable only with the stdio
+  `semantic` or `semantic_actions` opt-in. Preserve structural `uia_snapshot`, assert usable
   descriptions and record compatibility-manifest results for the installed wheel.
 - [ ] Close the stdio client normally and interrupt it during a read. Verify
   child-process cleanup and that the next session cannot use earlier references.
@@ -196,9 +196,9 @@ time-box a .NET/FlaUI adapter experiment before changing the whole architecture.
 
 ## W5 — Complete semantic actions and verification
 
-- [ ] Implement `ui_invoke`, then `ui_fill`, `ui_select`, `ui_toggle` and
-  `ui_wait` incrementally. Do not register unsupported stubs as working tools.
-- [ ] Integrate new names into policy, target checks, control leases and operation
+- [ ] Use `--transport stdio --tool-profile desktop --extension semantic_actions`
+  to verify `ui_invoke`, `ui_fill`, `ui_select`, `ui_toggle` and `ui_wait`.
+- [ ] Verify integration with policy, target checks, control leases and operation
   locking. Repeat identity/state/pattern validation immediately before dispatch.
 - [ ] Explicitly use `ActionPlan(idempotent=False, max_retries=0)`. Set desired
   checkbox/selection state; do not toggle an already-correct value blindly.
@@ -213,7 +213,7 @@ time-box a .NET/FlaUI adapter experiment before changing the whole architecture.
   readonly fields and dropped responses. After possible dispatch, report unknown
   outcome and observe state; killing the worker does not roll back application
   side effects.
-- [ ] Extend batch with the newly registered handlers and semantic waits. Prove
+- [ ] Exercise batch with the registered handlers and semantic waits. Prove
   hidden tools and lease failures cannot be bypassed by aggregation.
 
 Acceptance requires independently observed fixture state. `COMPLETED` from a

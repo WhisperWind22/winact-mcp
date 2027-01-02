@@ -41,6 +41,18 @@ def test_batch_cannot_use_hidden_or_unregistered_context_handlers() -> None:
     hidden.assert_not_called()
 
 
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_semantic_batch_never_replays_or_continues_after_unknown_delivery(repeat):
+    invoke = Mock(return_value=ToolResultEnvelope(tool="ui_invoke", status="ok", text="",
+                                                  data={"verified": False, "dispatched": True}))
+    later = Mock(side_effect=AssertionError("must not dispatch after uncertainty"))
+    ctx = ToolContext(backends={"tool_handlers": {"ui_invoke": invoke, "click": later}})
+    data = batch(ctx, [{"tool": "ui_invoke", "repeat": repeat}, {"tool": "click"}], stop_on_error=False).data
+    assert data["steps"][0]["error"] == ("semantic_repeat_not_allowed" if repeat == 2 else "semantic_effect_unverified")
+    assert invoke.call_count == (0 if repeat == 2 else 1)
+    later.assert_not_called()
+
+
 def test_batch_rejects_recursion_without_entering_a_child_batch() -> None:
     recursive = Mock(side_effect=AssertionError("nested batch must not execute"))
     app = create_app(context=ToolContext(backends={"tool_handlers": {"batch": recursive}}))

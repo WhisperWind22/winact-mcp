@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic_core import to_json
 
+from ..extensions import SEMANTIC_MUTATIONS
 from ..schemas import ToolResultEnvelope
 from .context import ToolContext
 from .contracts import ToolHandler, bind_tool_handler
@@ -24,6 +25,9 @@ class Counts:
     image_bytes: int = 0
     pixels: int = 0
     elapsed_us: int = 0
+    capture_us: int = 0
+    ocr_us: int = 0
+    input_us: int = 0
     errors: int = 0
     unverified: int = 0
     repeated_observations: int = 0
@@ -37,7 +41,8 @@ class SessionMetrics:
         self.previous: bytes | None = None
         self.receipts: OrderedDict[str, tuple[float, bytes, dict[str, Any]]] = OrderedDict()
 
-    def record(self, name: str, arguments: dict[str, Any], result: Any, elapsed_us: int) -> None:
+    def record(self, name: str, arguments: dict[str, Any], result: Any, elapsed_us: int,
+               stages_ns: dict[str, int] | None = None) -> None:
         request = to_json({'name': name, 'arguments': arguments})
         if isinstance(result, tuple):
             blocks, body = result
@@ -75,8 +80,15 @@ class SessionMetrics:
             row.image_bytes += image_bytes
             row.pixels += pixels
             row.elapsed_us += elapsed_us
+            if stages_ns:
+                row.capture_us += stages_ns.get("capture", 0) // 1000
+                row.ocr_us += stages_ns.get("ocr", 0) // 1000
+                row.input_us += stages_ns.get("input", 0) // 1000
             row.errors += int(error or body.get('status', 'ok') != 'ok')
-            row.unverified += int('input_sent' in data and data.get('input_sent') is not False and data.get('effect_verified') is not True)
+            if name in SEMANTIC_MUTATIONS:
+                row.unverified += int('dispatched' in data and data['dispatched'] is not False and data.get('verified') is not True)
+            else:
+                row.unverified += int('input_sent' in data and data.get('input_sent') is not False and data.get('effect_verified') is not True)
             row.repeated_observations += int(observation is not None and observation == self.previous)
             if observation is not None:
                 self.previous = observation

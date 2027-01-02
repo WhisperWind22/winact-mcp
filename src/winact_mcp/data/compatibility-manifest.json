@@ -1,5 +1,5 @@
 {
-  "expected_tool_count": 105,
+  "expected_tool_count": 110,
   "exposure_modes": {
     "all": [
       {
@@ -17472,6 +17472,170 @@
         "description": "Read named or explicit regions locally. Unknown text is not zero.",
         "inputSchema": {
           "$defs": {
+            "ColorSample": {
+              "additionalProperties": false,
+              "properties": {
+                "rgb": {
+                  "items": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "title": "Rgb",
+                  "type": "array"
+                },
+                "tolerance": {
+                  "default": 0,
+                  "maximum": 48,
+                  "minimum": 0,
+                  "title": "Tolerance",
+                  "type": "integer"
+                },
+                "x": {
+                  "minimum": 0,
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "minimum": 0,
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "rgb"
+              ],
+              "title": "ColorSample",
+              "type": "object"
+            },
+            "Landmark": {
+              "additionalProperties": false,
+              "description": "Positive, multi-color evidence sampled from a known native-size frame.",
+              "properties": {
+                "kind": {
+                  "const": "panel",
+                  "default": "panel",
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "region": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Area containing only the evidence for this condition."
+                },
+                "samples": {
+                  "description": "Distinct region-local pixel samples of the expected state, all of which must match. Use a positive signature for hidden, unchecked, disabled or loaded, not a failed visible match.",
+                  "items": {
+                    "$ref": "#/$defs/ColorSample"
+                  },
+                  "maxItems": 16,
+                  "minItems": 2,
+                  "title": "Samples",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "region",
+                "samples"
+              ],
+              "title": "Landmark",
+              "type": "object"
+            },
+            "Rectangle": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "title": "Left",
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "title": "Top",
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "title": "Rectangle",
+              "type": "object"
+            },
+            "RegionCalibration": {
+              "additionalProperties": false,
+              "properties": {
+                "dpi": {
+                  "anyOf": [
+                    {
+                      "exclusiveMinimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Require this Windows monitor DPI when supplied.",
+                  "title": "Dpi"
+                },
+                "height": {
+                  "description": "Native window height in physical pixels.",
+                  "exclusiveMinimum": 0,
+                  "maximum": 16384,
+                  "title": "Height",
+                  "type": "integer"
+                },
+                "landmarks": {
+                  "items": {
+                    "$ref": "#/$defs/Landmark"
+                  },
+                  "maxItems": 8,
+                  "minItems": 2,
+                  "title": "Landmarks",
+                  "type": "array"
+                },
+                "regions": {
+                  "items": {
+                    "$ref": "#/$defs/RegionSpec"
+                  },
+                  "maxItems": 16,
+                  "minItems": 1,
+                  "title": "Regions",
+                  "type": "array"
+                },
+                "width": {
+                  "description": "Native window width in physical pixels.",
+                  "exclusiveMinimum": 0,
+                  "maximum": 16384,
+                  "title": "Width",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "width",
+                "height",
+                "landmarks",
+                "regions"
+              ],
+              "title": "RegionCalibration",
+              "type": "object"
+            },
             "RegionSpec": {
               "additionalProperties": false,
               "properties": {
@@ -17526,6 +17690,24 @@
             }
           },
           "properties": {
+            "calibrations": {
+              "anyOf": [
+                {
+                  "items": {
+                    "$ref": "#/$defs/RegionCalibration"
+                  },
+                  "maxItems": 6,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Native-window profiles for user-calibrated region IDs. Exactly one profile must match the full capture and all of its independent landmarks.",
+              "title": "Calibrations"
+            },
             "control_lease_token": {
               "description": "Token from control_lease_acquire data.lease.token. Required when input lease policy is enabled; keep it private.",
               "title": "Control Lease Token",
@@ -17563,7 +17745,7 @@
               "type": "number"
             },
             "regions": {
-              "description": "Named PoE 2 regions or explicit window-relative pixel rectangles. Names are recalibrated from visual landmarks on each call.",
+              "description": "Built-in PoE 2 or user-calibrated region IDs, or explicit window-relative pixel rectangles. Named coordinates require current visual landmarks.",
               "items": {
                 "anyOf": [
                   {
@@ -22393,7 +22575,8 @@
                   "type": "null"
                 }
               ],
-              "default": null
+              "default": null,
+              "description": "Optional leased, calibrated view of a known obstacle. Stand still at the recorded map position and heading."
             },
             "off_trail_m": {
               "default": 5.0,
@@ -22821,6 +23004,20 @@
                   "title": "Downed",
                   "type": "array"
                 },
+                "dpi": {
+                  "anyOf": [
+                    {
+                      "exclusiveMinimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Require this Windows monitor DPI when supplied.",
+                  "title": "Dpi"
+                },
                 "effects": {
                   "items": {
                     "$ref": "#/$defs/Effect"
@@ -23010,9 +23207,9 @@
                 }
               },
               "required": [
-                "name",
                 "width",
                 "height",
+                "name",
                 "ui_size",
                 "hud",
                 "minimap"
@@ -23777,6 +23974,20 @@
                   "title": "Downed",
                   "type": "array"
                 },
+                "dpi": {
+                  "anyOf": [
+                    {
+                      "exclusiveMinimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "Require this Windows monitor DPI when supplied.",
+                  "title": "Dpi"
+                },
                 "effects": {
                   "items": {
                     "$ref": "#/$defs/Effect"
@@ -23966,9 +24177,9 @@
                 }
               },
               "required": [
-                "name",
                 "width",
                 "height",
+                "name",
                 "ui_size",
                 "hud",
                 "minimap"
@@ -41539,6 +41750,17 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "calibrations": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 6,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "control_lease_token": {
               "type": "string"
             },
@@ -57744,6 +57966,17 @@
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
+            "calibrations": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 6,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
             "control_lease_token": {
               "type": "string"
             },
@@ -59265,6 +59498,4624 @@
         }
       }
     ],
+    "semantic_actions_stdio": [
+      {
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "known_schemas": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "server_info",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Capture one desktop, monitor or window frame as an MCP image. Use the returned capture metadata when interpreting coordinates; pixels may contain private application content.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "monitor": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "region": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "target": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "screenshot",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read a bounded structural Windows accessibility tree using optional application/title filters. These nodes do not provide semantic action references; use their bounds with coordinate input, or opt into the ui_* read tools.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "app_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "depth": {
+              "default": 3,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "window_title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "uia_snapshot",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Click desktop coordinates, or the current cursor position when coordinates are omitted. Provide x, y and a fresh hwnd for exact window binding. Accessibility name/type selectors are unsupported. Input must be enabled and any required control lease supplied; inspect delivery and verification separately.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "app_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "button": {
+              "default": "left",
+              "type": "string"
+            },
+            "clicks": {
+              "default": 1,
+              "type": "integer"
+            },
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_window": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fail_on_mismatch": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "hwnd": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "verify": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "window_title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "x": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "y": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "click",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Drag between two desktop pixel positions with bounded movement and held-button cleanup. Input and lease policies apply. dry_run checks preflight without sending the drag; a dispatched drag is not automatically repeated.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "app_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "button": {
+              "default": "left",
+              "type": "string"
+            },
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dry_run": {
+              "type": "boolean"
+            },
+            "duration": {
+              "default": 0.35,
+              "type": "number"
+            },
+            "end_x": {
+              "type": "integer"
+            },
+            "end_y": {
+              "type": "integer"
+            },
+            "expected_app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_window": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fail_on_mismatch": {
+              "type": "boolean"
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "start_x": {
+              "type": "integer"
+            },
+            "start_y": {
+              "type": "integer"
+            },
+            "verify": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "window_title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "start_x",
+            "start_y",
+            "end_x",
+            "end_y"
+          ],
+          "type": "object"
+        },
+        "name": "drag",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Identify the window under a desktop pixel position without sending input. Use it to check the intended target before a coordinate action.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        "name": "hit_test",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read focus. Stop on error; never reuse an earlier target.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "active_window",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Send Unicode text to the current keyboard focus, optionally clearing it first. A supplied hwnd is rechecked before input. Enable input and supply the required lease; this does not find or fill a UIA element by name.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "app_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "clear_first": {
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_window": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fail_on_mismatch": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "hwnd": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "verify": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        "name": "type_text",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Press a key chord in list order and release it after delivery. Input, lease and target checks apply; verification describes observed effects separately from key delivery.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_window": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fail_on_mismatch": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "keys": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "verify": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "keys"
+          ],
+          "type": "object"
+        },
+        "name": "hotkey",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Send wheel input at a desktop pixel position in the requested direction. Input, lease and target checks apply; this does not select a semantic scroll container.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "clicks": {
+              "default": 3,
+              "type": "integer"
+            },
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "direction": {
+              "default": "down",
+              "type": "string"
+            },
+            "expected_app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_window": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fail_on_mismatch": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "type": "object"
+        },
+        "name": "scroll",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "One key, 0–60000 ms. Holds require stable focus. Direct calls allow cancellation.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duration_ms": {
+              "default": 0,
+              "type": "integer"
+            },
+            "expected_app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_window": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fail_on_mismatch": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "key": {
+              "type": "string"
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "name": "tap",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read held inputs, lease and backend status without sending input.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "input_status",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Emergency release, including common keys by default. Check remaining inputs.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "options": {
+              "type": "object"
+            },
+            "release_common": {
+              "default": true,
+              "type": "boolean"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "stop_all_input",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "For an ordinary lease omit enqueue and target fields. For a window use enqueue=true, target_hwnd and target_pid; when first and free, send only claim_token=data.queue.token in a separate call. No activation. Keep tokens private. Only the original owner can resume with recovery_token.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "cancel_token": {
+              "type": "string"
+            },
+            "claim_token": {
+              "type": "string"
+            },
+            "enqueue": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "owner": {
+              "default": "agent",
+              "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "maximum": 300000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "recovery_token": {
+              "type": "string"
+            },
+            "renew_token": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "target_hwnd": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target_pid": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ttl_ms": {
+              "default": 30000,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "name": "control_lease_acquire",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Release and clean up. Acknowledge recovery only after manual resolution.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "acknowledge_manual_recovery": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "owner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "recovery_operation_id": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "control_lease_release",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read public ownership and expiry; does not renew.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "control_lease_status",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read monitor geometry and desktop topology for interpreting capture and input coordinates. Negative desktop coordinates are possible with multiple monitors.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "screen_info",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Wait for a bounded number of seconds. Prefer a condition-specific observation tool when waiting for an application change.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "seconds": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "seconds"
+          ],
+          "type": "object"
+        },
+        "name": "sleep",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Execute bounded ordered calls to tools exposed by this server profile. Each step uses tool and args, with optional repeat. Nested batch calls are refused; policy, lease and target refusals always stop execution. Results contain filtered metadata and partial receipts, not full child images or file contents.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "steps": {
+              "items": {},
+              "type": "array"
+            },
+            "stop_on_error": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "steps"
+          ],
+          "type": "object"
+        },
+        "name": "batch",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Find visible windows. Refresh the HWND before any action.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "app_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "default": 80,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "visible_only": {
+              "default": true,
+              "type": "boolean"
+            },
+            "window_title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "window_list",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Launch an explicitly allowed local executable with validated arguments and working directory. Requires configured launch permission and allowlist/roots; it does not accept arbitrary shell commands.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "args": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "items": {},
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "name": "launch_app",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Request focus; recovery needs preview and explicit selection. Reobserve.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hwnd": {
+              "type": "integer"
+            },
+            "recovery": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "window_activate",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Request minimization of an observed window handle. Inspect the returned observation before assuming the window reached the requested state.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "hwnd": {
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "window_minimize",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Request restoration of an observed minimized or maximized window. Inspect the returned observation for the actual resulting state.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "hwnd": {
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "window_restore",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Request close once under destructive-action policy. Check request_status, window_state and process_state independently. An unsaved-work dialog or an unknown outcome is not permission to force termination.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "force": {
+              "type": "boolean"
+            },
+            "hwnd": {
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "window_close",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read runtime costs by tool or recover checked-action diagnostics by operation_id under the same lease.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "operation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "session_metrics",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read one HWND or referenced subtree. Values are opt-in; password and unknown protection excluded. Check complete and reasons.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "depth": {
+              "default": 3,
+              "type": "integer"
+            },
+            "hwnd": {
+              "type": "integer"
+            },
+            "include_values": {
+              "type": "boolean"
+            },
+            "max_nodes": {
+              "default": 200,
+              "type": "integer"
+            },
+            "parent_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "ui_snapshot",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Find exact, case-sensitive matches within one HWND or subtree. Filters are combined. Check complete and reasons; incomplete results cannot prove absence.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "automation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hwnd": {
+              "type": "integer"
+            },
+            "limit": {
+              "default": 20,
+              "type": "integer"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "parent_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "ui_find",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read a current UIA ref without fetching password or unknown-protection values. Inspect value_status and complete. Re-observe after stale_uia_ref.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "max_chars": {
+              "default": 4000,
+              "type": "integer"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "type": "object"
+        },
+        "name": "ui_read",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Invoke once. Supply an independent postcondition for verification. Never replay an uncertain outcome.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "hwnd": {
+              "exclusiveMaximum": 18446744073709551616,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "pid": {
+              "exclusiveMaximum": 4294967296,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "postcondition": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "ref": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "ref",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "ui_invoke",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Set a writable ValuePattern once and verify exact equality. No keyboard fallback.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "hwnd": {
+              "exclusiveMaximum": 18446744073709551616,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "pid": {
+              "exclusiveMaximum": 4294967296,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "ref",
+            "value",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "ui_fill",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Select one retained SelectionItem and verify its current selection state.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "hwnd": {
+              "exclusiveMaximum": 18446744073709551616,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "pid": {
+              "exclusiveMaximum": 4294967296,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "ref",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "ui_select",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Set a checkbox to the desired boolean state. Never toggle blindly.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "hwnd": {
+              "exclusiveMaximum": 18446744073709551616,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "pid": {
+              "exclusiveMaximum": 4294967296,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "ref",
+            "value",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "ui_toggle",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Wait for a retained control to reach the desired state without sending input.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "hwnd": {
+              "exclusiveMaximum": 18446744073709551616,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "options": {
+              "type": "object"
+            },
+            "pattern": {
+              "enum": [
+                "fill",
+                "select",
+                "toggle"
+              ]
+            },
+            "pid": {
+              "exclusiveMaximum": 4294967296,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "value": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "ref",
+            "pattern"
+          ],
+          "type": "object"
+        },
+        "name": "ui_wait",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Show full parameter help, defaults and advanced options for one listed tool. No execution.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "name": "tool_help",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      }
+    ],
     "semantic_stdio": [
       {
         "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
@@ -60318,7 +65169,7 @@
         }
       },
       {
-        "description": "Read a bounded semantic accessibility tree for one exact hwnd or a referenced subtree. Only available with the semantic extension on local stdio observe. Values are opt-in; password/unknown-protection values are not read. Check complete and reasons before treating the result as exhaustive.",
+        "description": "Read one HWND or referenced subtree. Values are opt-in; password and unknown protection excluded. Check complete and reasons.",
         "inputSchema": {
           "properties": {
             "depth": {
@@ -60437,7 +65288,7 @@
         }
       },
       {
-        "description": "Find exact, case-sensitive matches within one hwnd or a referenced subtree; supplied name, automation_id and control_type filters are combined. Returns temporary refs for ui_read. Check complete and reasons: an incomplete empty result does not prove absence. Local stdio observe with semantic opt-in only.",
+        "description": "Find exact, case-sensitive matches within one HWND or subtree. Filters are combined. Check complete and reasons; incomplete results cannot prove absence.",
         "inputSchema": {
           "properties": {
             "automation_id": {
@@ -60583,7 +65434,7 @@
         }
       },
       {
-        "description": "Read the current value/text of a temporary semantic UIA ref without fetching password or unknown-protection values. Inspect value_status and complete. Re-observe after stale_uia_ref or a worker restart; local stdio observe with semantic opt-in only.",
+        "description": "Read a current UIA ref without fetching password or unknown-protection values. Inspect value_status and complete. Re-observe after stale_uia_ref.",
         "inputSchema": {
           "properties": {
             "max_chars": {
@@ -86157,7 +91008,7 @@
       "name": "ui_snapshot",
       "order": 100002,
       "output_schema_status": "structured_content_v1",
-      "security_gate": "explicit semantic opt-in; local stdio observe profile; password values refused"
+      "security_gate": "explicit local stdio opt-in; password values refused"
     },
     {
       "annotations": {
@@ -86173,7 +91024,7 @@
       "name": "ui_find",
       "order": 100003,
       "output_schema_status": "structured_content_v1",
-      "security_gate": "explicit semantic opt-in; local stdio observe profile; password values refused"
+      "security_gate": "explicit local stdio opt-in; password values refused"
     },
     {
       "annotations": {
@@ -86189,7 +91040,7 @@
       "name": "ui_read",
       "order": 100004,
       "output_schema_status": "structured_content_v1",
-      "security_gate": "explicit semantic opt-in; local stdio observe profile; password values refused"
+      "security_gate": "explicit local stdio opt-in; password values refused"
     },
     {
       "annotations": {
@@ -86942,6 +91793,86 @@
       "order": 100052,
       "output_schema_status": "structured_content_v1",
       "security_gate": "explicit opt-in; telemetry never authorizes input; launch requires policy and allowlist"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "semantic_actions",
+      "name": "ui_invoke",
+      "order": 100053,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "foreground HWND/PID and retained ref; input policy and lease for mutations"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "semantic_actions",
+      "name": "ui_fill",
+      "order": 100054,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "foreground HWND/PID and retained ref; input policy and lease for mutations"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "semantic_actions",
+      "name": "ui_select",
+      "order": 100055,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "foreground HWND/PID and retained ref; input policy and lease for mutations"
+    },
+    {
+      "annotations": {
+        "destructive": true,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": false
+      },
+      "category": "input",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "semantic_actions",
+      "name": "ui_toggle",
+      "order": 100056,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "foreground HWND/PID and retained ref; input policy and lease for mutations"
+    },
+    {
+      "annotations": {
+        "destructive": false,
+        "idempotent": false,
+        "open_world": false,
+        "read_only": true
+      },
+      "category": "window",
+      "exposure": "extension",
+      "extension_behavior_gate": null,
+      "extension_gate": "semantic_actions",
+      "name": "ui_wait",
+      "order": 100057,
+      "output_schema_status": "structured_content_v1",
+      "security_gate": "foreground HWND/PID and retained ref; input policy and lease for mutations"
     }
   ]
 }

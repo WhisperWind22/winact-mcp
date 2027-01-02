@@ -13,6 +13,7 @@ from winact_mcp.core.action_engine import ActionTargetMismatchError
 from winact_mcp.core.display_topology import DisplayTopologyUnavailable
 from winact_mcp.core.frame_images import overview
 from winact_mcp.core.frame_target import ForegroundChanged, FrameTarget
+from winact_mcp.core.native_calibration import observed_dpi
 from winact_mcp.extensions.gw2_hud import Destination, HudFrame, Layouts, PositiveId, unknown_fields
 from winact_mcp.extensions.gw2_state import read_state
 from winact_mcp.ocr.reading import Language
@@ -25,7 +26,7 @@ from winact_mcp.tools.observe import _capture_frame
 
 _Hwnd = Annotated[StrictInt, Field(gt=0, description="Expected foreground Guild Wars 2 HWND.")]
 _Pid = Annotated[PositiveId, Field(description="Expected Guild Wars 2 process ID; MumbleLink must report the same PID.")]
-_Calibration = Annotated[Layouts, Field(description="One to six calibrated layouts in native window pixels.")]
+_Calibration = Annotated[Layouts, Field(description="One to six layouts in native window pixels, with optional monitor DPI.")]
 _PROCESSES = frozenset({"gw2-64.exe", "gw2.exe"})
 
 
@@ -64,7 +65,8 @@ class _Capture:
         return frame
 
     def sample(self, frame: Frame, layouts: Layouts, deadline: float) -> HudFrame:
-        shot = HudFrame(self.ctx, frame, layouts, {})
+        dpi = observed_dpi(self.ctx, frame) if any(p.dpi is not None for p in layouts) else None
+        shot = HudFrame(self.ctx, frame, layouts, {}, dpi=dpi)
         remaining = int((deadline - time.monotonic()) * 1000)
         if remaining > 0 and shot.phase()[0] != "loading":
             shot.telemetry = read_state(self.pid, timeout_ms=min(350, remaining))

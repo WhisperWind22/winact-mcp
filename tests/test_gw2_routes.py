@@ -200,7 +200,7 @@ def test_gate_requires_positive_scene_match_and_stationary_view(monkeypatch, anc
     route.accept(observation(11, tick=2))
     imported = store.restore(routes.PortableRoute.model_validate(route.portable()))
     rows = iter(replace(observation(x, tick=i), movement_context=True, camera_heading=1.)
-                for i, x in enumerate([3., 3., end_x], 1))
+                for i, x in enumerate([3., end_x], 2))
     monkeypatch.setattr(routes, "sample", lambda *_: next(rows))
     monkeypatch.setattr(tools.time, "sleep", lambda _: None)
     pixels = np.zeros((1, 6, 3), dtype=np.uint8)
@@ -219,6 +219,32 @@ def test_gate_requires_positive_scene_match_and_stationary_view(monkeypatch, anc
     assert ("next_leg" in result) == (expected == "opened")
     assert ("alternatives" in result) == (expected == "blocked")
     assert result["input_sent"] is False
+
+
+def test_fast_guidance_uses_only_fresh_positions_and_discards_broken_motion_history(monkeypatch):
+    route = routes.Route("fast", "Ridge", "other", None, 7, 10.)
+    route.accept(observation(1))
+    route.accept(observation(11, tick=2))
+    store = routes.RouteStore()
+    key = store.restore(routes.PortableRoute.model_validate(route.portable()))["route_id"]
+    guide = tools.handlers(ToolContext(backends={"gw2_routes": store}))["gw2_route_guidance"]
+    samples = iter([replace(observation(2), tick=0xffffffff), replace(observation(4, tick=2), tick=0),
+                    routes.RouteRefusal("stale"), observation(7, tick=3), observation(8, tick=12)])
+
+    def fresh(pid):
+        row = next(samples)
+        if isinstance(row, Exception):
+            raise row
+        return row
+
+    monkeypatch.setattr(routes, "sample", fresh)
+    monkeypatch.setattr(tools, "time", SimpleNamespace(sleep=lambda _: pytest.fail("blocking guidance")))
+    assert guide(key, 0, 7).data["motion"] == "unknown"
+    moving = guide(key, 0, 7).data
+    assert moving["motion"] == "moving" and moving["progress_m"] == pytest.approx(3.)
+    assert guide(key, 0, 7).error == "stale"
+    assert guide(key, 0, 7).data["motion"] == "unknown"
+    assert guide(key, 0, 7).data["motion"] == "unknown"
 
 
 def test_stale_telemetry_cannot_confirm_arrival(monkeypatch):
@@ -275,7 +301,7 @@ def test_vendor_needs_both_ocr_fields_and_reconfirmed_position(monkeypatch, prom
                                  npc_name_region=tools.Rectangle(left=10, top=10, width=20, height=20),
                                  interaction_region=tools.Rectangle(left=30, top=10, width=20, height=20),
                                  prompt_text="Shop [F]")
-    rows = iter(observation(x, tick=tick) for tick, x in enumerate((6, 6, 6, ending_x), 3))
+    rows = iter(observation(x, tick=tick) for tick, x in enumerate((6, 6, ending_x), 4))
     monkeypatch.setattr(routes, "sample", lambda *_: next(rows))
     monkeypatch.setattr(tools.time, "sleep", lambda _: None)
     monkeypatch.setattr(tools.inputs, "lease", lambda _: lease)

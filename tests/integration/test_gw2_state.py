@@ -74,7 +74,7 @@ def test_probe_explains_mapping_failure_without_leaking_host_details(monkeypatch
     assert link.read_state(51) == {'status': 'unavailable'}
 
 
-def readiness_apis(monkeypatch, windows, foreground, bounds, *, enumerated=True):
+def readiness_apis(monkeypatch, windows, foreground, bounds, *, origins=None, enumerated=True):
     def enum_windows(visit, lparam):
         for hwnd in windows:
             if not visit(hwnd, lparam):
@@ -93,6 +93,12 @@ def readiness_apis(monkeypatch, windows, foreground, bounds, *, enumerated=True)
         out._obj.left, out._obj.top, out._obj.right, out._obj.bottom = bounds[hwnd]
         return 1
 
+    def client_to_screen(hwnd, out):
+        if origins is None or hwnd not in origins:
+            return 0
+        out._obj.x, out._obj.y = origins[hwnd]
+        return 1
+
     user = SimpleNamespace(
         EnumWindows=enum_windows,
         GetWindowThreadProcessId=owner,
@@ -100,30 +106,74 @@ def readiness_apis(monkeypatch, windows, foreground, bounds, *, enumerated=True)
         IsIconic=lambda hwnd: windows[hwnd][2],
         GetClientRect=client_rect,
         GetForegroundWindow=lambda: foreground,
+        ClientToScreen=client_to_screen,
     )
     ntdll = SimpleNamespace(wine_get_version=object())
+    gdi = SimpleNamespace()
 
     def dll(name):
-        return {'ntdll': ntdll, 'user32': user}[name]
+        return {'ntdll': ntdll, 'user32': user, 'gdi32': gdi}[name]
 
     monkeypatch.setattr(link.sys, 'platform', 'win32')
     monkeypatch.setattr(link.ctypes, 'WinDLL', dll, raising=False)
     monkeypatch.setattr(link.ctypes, 'WINFUNCTYPE', link.ctypes.CFUNCTYPE, raising=False)
+    return user, gdi
+
+
+def capture_apis(user, gdi, *, failure=None):
+    calls = []
+
+    def api(name, value):
+        def invoke(*args):
+            calls.append((name, *args))
+            if name == failure:
+                return 0
+            if failure == 'BitBlt_error' and name == 'BitBlt':
+                raise OSError('private host path')
+            return value
+        return invoke
+
+    user.GetDC = api('GetDC', 5)
+    user.ReleaseDC = api('ReleaseDC', 1)
+    for name, value in (('CreateCompatibleDC', 6), ('CreateCompatibleBitmap', 7), ('SelectObject', 8),
+                        ('BitBlt', 1), ('DeleteDC', 1), ('DeleteObject', 1)):
+        setattr(gdi, name, api(name, value))
+    return calls
 
 
 def test_optional_readiness_checks_pid_and_redacts_telemetry(monkeypatch, capsys):
     hwnd = 0x100000001 if link.ctypes.sizeof(link.ctypes.c_void_p) == 8 else 1
-    readiness_apis(monkeypatch,
-                   {hwnd: (51, True, False), 2: (51, False, False), 3: (51, True, True),
-                    4: (52, True, False)},
-                   hwnd, {hwnd: (10, 20, 1010, 720), 4: (0, 0, 1920, 1080)})
+    user, gdi = readiness_apis(monkeypatch,
+                               {hwnd: (51, True, False), 2: (51, False, False), 3: (51, True, True),
+                                4: (52, True, False)},
+                               hwnd, {hwnd: (0, 0, 1000, 700)}, origins={hwnd: (-1430, 20)})
+    context = 0x100000005 if link.ctypes.sizeof(link.ctypes.c_void_p) == 8 else 5
+    user.GetDpiForWindow = lambda handle: {hwnd: 144}[handle]
+    user.GetWindowDpiAwarenessContext = lambda handle: {hwnd: context}[handle]
+    user.GetThreadDpiAwarenessContext = lambda: 9
+    user.GetAwarenessFromDpiAwarenessContext = lambda handle: {context: 2, 9: 0}[handle]
+
+    def unexpected(*args):
+        pytest.fail('readiness sent input or read back the bitmap')
+
+    user.SendInput = gdi.GetDIBits = unexpected
+    calls = capture_apis(user, gdi)
     feed(monkeypatch, record(0xffffffff), record(0))
     assert link._main(['--readiness', '51']) == 0
     assert json.loads(capsys.readouterr().out) == {
+        'platform': 'windows_python',
         'wine': True,
-        'window': {'visible': True, 'client_size': [1000, 700], 'foreground': True},
+        'window': {'visible': True, 'client_size': [1000, 700], 'client_origin': [-1430, 20], 'foreground': True},
+        'dpi': {'window_dpi': 144, 'window_awareness': 'per_monitor', 'probe_awareness': 'unaware'},
+        'capture': {'gdi_api_available': True, 'gdi_blit_1x1': True, 'content_verified': False},
+        'input': {'send_input_available': True, 'delivery_verified': False},
         'mumblelink': {'status': 'ok', 'tick': 0},
     }
+    assert calls == [
+        ('GetDC', hwnd), ('CreateCompatibleDC', 5), ('CreateCompatibleBitmap', 5, 1, 1), ('SelectObject', 6, 7),
+        ('BitBlt', 6, 0, 0, 1, 1, 5, 0, 0, 0x00CC0020),
+        ('DeleteDC', 6), ('DeleteObject', 7), ('ReleaseDC', hwnd, 5),
+    ]
 
 
 def test_default_probe_keeps_legacy_output_without_window_queries(monkeypatch, capsys):
@@ -152,8 +202,48 @@ def test_default_probe_keeps_legacy_output_without_window_queries(monkeypatch, c
 ])
 def test_window_readiness_preserves_independent_unknowns(
         monkeypatch, windows, foreground, bounds, enumerated, expected):
-    readiness_apis(monkeypatch, windows, foreground, bounds, enumerated=enumerated)
-    assert link._window_probe(51) == dict(zip(('visible', 'client_size', 'foreground'), expected))
+    user, _ = readiness_apis(monkeypatch, windows, foreground, bounds, enumerated=enumerated)
+    actual, _, _ = link._window_probe(user, 51)
+    assert actual == dict(zip(('visible', 'client_size', 'foreground'), expected), client_origin=None)
+
+
+@pytest.mark.parametrize('other_pid,other_visible', [(52, True), (51, False), (51, True)])
+def test_readiness_skips_capture_without_unique_foreground_client(monkeypatch, other_pid, other_visible):
+    user, gdi = readiness_apis(monkeypatch, {1: (51, True, False), 2: (other_pid, other_visible, False)},
+                               2, {1: (0, 0, 800, 600)})
+    calls = capture_apis(user, gdi)
+    result = link._readiness_probe(51)
+    assert result['window']['foreground'] is (other_pid == 51)
+    assert result['capture'] == {'gdi_api_available': True, 'gdi_blit_1x1': None, 'content_verified': False}
+    assert not calls
+
+
+@pytest.mark.parametrize('failure,cleanup', [
+    ('GetDC', []),
+    ('CreateCompatibleDC', [('ReleaseDC', 1, 5)]),
+    ('CreateCompatibleBitmap', [('DeleteDC', 6), ('ReleaseDC', 1, 5)]),
+    ('SelectObject', [('DeleteDC', 6), ('DeleteObject', 7), ('ReleaseDC', 1, 5)]),
+    ('BitBlt', [('DeleteDC', 6), ('DeleteObject', 7), ('ReleaseDC', 1, 5)]),
+    ('BitBlt_error', [('DeleteDC', 6), ('DeleteObject', 7), ('ReleaseDC', 1, 5)]),
+])
+def test_readiness_distinguishes_capture_failure_from_api_availability(monkeypatch, failure, cleanup):
+    user, gdi = readiness_apis(monkeypatch, {1: (51, True, False)}, 1, {1: (0, 0, 800, 600)})
+    calls = capture_apis(user, gdi, failure=failure)
+    result = link._readiness_probe(51)
+    assert result['capture'] == {'gdi_api_available': True, 'gdi_blit_1x1': False, 'content_verified': False}
+    assert [call for call in calls if call[0] in ('DeleteDC', 'DeleteObject', 'ReleaseDC')] == cleanup
+
+
+def test_readiness_preserves_independent_diagnostics_with_missing_exports(monkeypatch):
+    user, _ = readiness_apis(monkeypatch, {1: (51, True, False)}, 1, {}, origins={1: (0, 0)})
+    user.GetDpiForWindow = lambda hwnd: 0
+    user.GetThreadDpiAwarenessContext = lambda: 9
+    user.GetAwarenessFromDpiAwarenessContext = lambda context: 1
+    result = link._readiness_probe(51)
+    assert result['window'] == {'visible': True, 'client_size': None, 'client_origin': [0, 0], 'foreground': True}
+    assert result['dpi'] == {'window_dpi': None, 'window_awareness': None, 'probe_awareness': 'system'}
+    assert result['capture'] == {'gdi_api_available': False, 'gdi_blit_1x1': None, 'content_verified': False}
+    assert result['input'] == {'send_input_available': False, 'delivery_verified': False}
 
 
 @pytest.mark.parametrize('platform,wine', [('linux', None), ('win32', False), ('win32', None)])
@@ -170,8 +260,12 @@ def test_readiness_keeps_wine_separate_from_loading_and_unavailable_window(monke
     captured = capsys.readouterr()
     assert not captured.err
     assert json.loads(captured.out) == {
+        'platform': 'windows_python' if platform == 'win32' else 'non_windows_python',
         'wine': wine,
-        'window': {'visible': None, 'client_size': None, 'foreground': None},
+        'window': {'visible': None, 'client_size': None, 'client_origin': None, 'foreground': None},
+        'dpi': {'window_dpi': None, 'window_awareness': None, 'probe_awareness': None},
+        'capture': {'gdi_api_available': None, 'gdi_blit_1x1': None, 'content_verified': False},
+        'input': {'send_input_available': None, 'delivery_verified': False},
         'mumblelink': {'status': 'loading', 'tick': 4},
     }
 

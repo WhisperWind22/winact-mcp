@@ -14,7 +14,7 @@ from winact_mcp.core.frame_target import FrameTarget
 from winact_mcp.core.item_evidence import ocr_session
 from winact_mcp.core.vision import (
     MAX_READ_REGIONS,
-    RegionRequest, RegionSpec, bounds, read_observed_regions, region_points, require_read, sample_region,
+    RegionCalibration, RegionRequest, RegionSpec, bounds, read_observed_regions, region_points, require_read, sample_region,
     validate_requests,
 )
 from winact_mcp.core.vision_state import Condition, Confidence, PollInterval, StateProbe, poll_state
@@ -30,8 +30,8 @@ Hwnd = Annotated[StrictInt, Field(gt=0, description='Foreground window handle (H
 Token = Annotated[str, Field(description='Current exclusive desktop control lease token; no input is sent.')]
 Regions = Annotated[list[RegionRequest], Field(
     min_length=1, max_length=MAX_READ_REGIONS,
-    description='Named PoE 2 regions or explicit window-relative pixel rectangles. '
-                'Names are recalibrated from visual landmarks on each call.',
+    description='Built-in PoE 2 or user-calibrated region IDs, or explicit window-relative pixel rectangles. '
+                'Named coordinates require current visual landmarks.',
 )]
 
 
@@ -75,7 +75,11 @@ def read_regions(context: ToolContext, hwnd: Hwnd, regions: Regions, control_lea
                  min_confidence: Confidence = .8,
                  include_uncertain_images: Annotated[StrictBool, Field(
                      description='Include only corresponding crops whose reading could not be confirmed.',
-                 )] = True) -> ImageToolResultEnvelope:
+                 )] = True,
+                 calibrations: Annotated[list[RegionCalibration] | None, Field(
+                     min_length=1, max_length=6, description='Native-window profiles for user-calibrated region IDs. '
+                     'Exactly one profile must match the full capture and all of its independent landmarks.',
+                 )] = None) -> ImageToolResultEnvelope:
     """Read named or explicit regions with local OCR, without authorizing future input."""
     tool = 'read_regions'
     lease = inputs.lease(context)
@@ -109,7 +113,8 @@ def read_regions(context: ToolContext, hwnd: Hwnd, regions: Regions, control_lea
             box = Rectangle(left=0, top=0, width=frame.region.width, height=frame.region.height)
             with ocr_session():
                 readings = read_observed_regions(context, target, frame, frame.pixels, box, requests,
-                                                 language=language, min_confidence=min_confidence, check=check)
+                                                 language=language, min_confidence=min_confidence, check=check,
+                                                 calibrations=calibrations or ())
             rows = []
             blocks: list[ImageContent] = []
             for reading in readings:

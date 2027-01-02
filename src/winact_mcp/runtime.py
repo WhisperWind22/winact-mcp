@@ -27,6 +27,7 @@ from winact_mcp.config.settings import (
     validate_runtime_config,
 )
 from winact_mcp.state.control_state import ControlLeaseManager
+from winact_mcp.extensions import SEMANTIC_MUTATIONS
 from winact_mcp.state.input_state import HeldInputRegistry
 from winact_mcp.tools.context import DEFAULT_DENY_TOOLS, PolicyHook, ToolContext
 
@@ -37,7 +38,7 @@ WINDOWS_RUNTIME_CAPABILITIES = (
     "release_all",
 )
 
-INPUT_ACTION_TOOLS = frozenset(
+INPUT_ACTION_TOOLS = SEMANTIC_MUTATIONS | frozenset(
     {
         "click",
         "drag",
@@ -240,6 +241,8 @@ def _action_engine_verify_fn(
 
     settings = dict(verification or {})
     kind = settings.pop("kind", "changed")
+    if kind == "semantic_state":
+        return {"kind": kind, "matched": after if type(after) is bool else None}
     if kind in {"color", "template_present", "template_absent"}:
         # Predicates must inspect the captured outcome, never a caller-supplied
         # replacement image that could manufacture a matching postcondition.

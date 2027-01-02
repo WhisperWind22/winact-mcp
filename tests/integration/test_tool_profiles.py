@@ -101,6 +101,24 @@ def test_optional_extension_does_not_escape_selected_profile() -> None:
     assert {spec.name for spec in specs} == {spec.name for spec in exposed_specs(tool_profile="observe")}
 
 
+def test_semantic_mutations_require_explicit_desktop_stdio_and_do_not_expand_observe():
+    extension = frozenset({"semantic_actions"})
+    for transport, profile in (("stdio", "observe"), ("stdio", "full"), ("stdio", "gw2"),
+                               ("sse", "desktop"), ("streamable-http", "desktop")):
+        with pytest.raises(ValueError, match="semantic_actions_requires_stdio_desktop"):
+            create_app(AppConfig(transport=transport, tool_profile=profile, enabled_extensions=extension))
+    with pytest.raises(ValueError, match="semantic_requires_stdio_observe"):
+        create_app(AppConfig(transport="stdio", tool_profile="desktop", enabled_extensions=frozenset({"semantic"})))
+    app = create_app(AppConfig(transport="stdio", tool_profile="desktop", enabled_extensions=extension))
+    names = {tool.name: tool.annotations.readOnlyHint for tool in asyncio.run(app.list_tools())
+             if tool.name.startswith("ui_")}
+    assert names == {"ui_snapshot": True, "ui_find": True, "ui_read": True, "ui_wait": True,
+                     "ui_invoke": False, "ui_select": False, "ui_toggle": False, "ui_fill": False}
+    for serve in (app.sse_app, app.streamable_http_app):
+        with pytest.raises(ValueError, match="semantic_actions_requires_stdio_desktop"):
+            serve()
+
+
 def test_semantic_opt_in_cannot_be_served_over_http_or_sse() -> None:
     extensions = frozenset({"semantic"})
     for transport, profile in (("streamable-http", "observe"), ("sse", "observe"), ("stdio", "full"),

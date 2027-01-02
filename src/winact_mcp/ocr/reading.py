@@ -10,6 +10,7 @@ import subprocess
 import time
 from typing import Any, Literal
 
+from winact_mcp.core.timing import timed_stage
 from winact_mcp.tools.context import ToolContext
 
 Language = Literal['auto', 'en', 'ru']
@@ -287,6 +288,7 @@ def _native(pixels: Any, language: Language, kind: ReadKind, deadline: float | N
     return {'available': True, 'backend': 'windows_ocr', 'text': text, 'confidence': confidence}
 
 
+@timed_stage("ocr")
 def read_crop(context: ToolContext, pixels: Any, *, language: Language = 'auto',
               kind: ReadKind = 'text', min_confidence: float = .8, deadline: float | None = None,
               preserve_lines: bool = False) -> OCRReading:

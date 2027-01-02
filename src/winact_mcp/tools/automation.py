@@ -26,6 +26,8 @@ from winact_mcp.core import verification
 from winact_mcp.extensions import FRAME_TOOL_NAMES
 from winact_mcp.ocr.backend import run_ocr
 from winact_mcp.outcomes import ToolOutcome, normalize_result
+from winact_mcp.core.timing import timed_stage
+from winact_mcp.extensions import SEMANTIC_MUTATIONS
 from winact_mcp.policy import public_json, public_redacted
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.tools.context import ToolContext
@@ -234,6 +236,8 @@ def _batch_child_result(result: ToolOutcome, tool: str) -> tuple[str, str | None
     """Classify the original evidence, independently of the metadata budget."""
     status, error, data = result.status, result.error, result.data
     operation_status = data.get("status")
+    if tool in SEMANTIC_MUTATIONS and data.get("verified") is not True:
+        return "error", error or "semantic_effect_unverified", True
     if tool == "inspect_item" and operation_status == "unparsed":
         return "error", "invalid_item_format", True
     lease_failure = {
@@ -264,6 +268,7 @@ def _capture_backend(context: ToolContext) -> Any:
     return backend
 
 
+@timed_stage("capture")
 def _capture_frame(
     context: ToolContext,
     region: dict[str, Any] | None = None,
@@ -648,6 +653,10 @@ def batch(
         except (TypeError, ValueError, OverflowError):
             expanded.append((source_index, step, "invalid_repeat"))
             continue
+        step_name = step.get("tool") or step.get("name")
+        if repeat > 1 and isinstance(step_name, str) and step_name in handlers and step_name in SEMANTIC_MUTATIONS:
+            expanded.append((source_index, step, "semantic_repeat_not_allowed"))
+            continue
         if repeat > _MAX_BATCH_EXPANDED_STEPS - len(expanded):
             truncated = True
         repeat = min(repeat, _MAX_BATCH_EXPANDED_STEPS - len(expanded))
@@ -668,7 +677,7 @@ def batch(
             tool, validation_error = "", "invalid_tool_name"
         item: dict[str, Any] = {"index": index, "source_index": source_index, "tool": tool}
         handler = None if tool in _BATCH_EXCLUDED else handlers.get(tool)
-        stop_on_failure = stop_on_error or tool in FRAME_TOOL_NAMES
+        stop_on_failure = stop_on_error or tool in FRAME_TOOL_NAMES or tool in SEMANTIC_MUTATIONS or tool == "ui_wait"
         stop = stop_on_failure
         if validation_error or handler is None:
             item.update({

@@ -18,11 +18,11 @@ from winact_mcp.ocr.reading import Language, read_crop
 from winact_mcp.state.frames import FrameRefusal, Rectangle
 from winact_mcp.tools.context import ToolContext
 
-_NAMES = (
+POE2_REGION_NAMES = frozenset({
     'poe2.character.stats', 'poe2.character.resistances', 'poe2.inventory.backpack',
     'poe2.inventory.gold', 'poe2.skills.list', 'poe2.skills.weapon_sets',
     'poe2.passives.points', 'poe2.stash.grid',
-)
+})
 
 _STATS = (
     r'life|жизнь|здоровье', r'mana|мана', r'energy shield|(?:энергетический|энерг\.) щит',
@@ -558,7 +558,7 @@ def _grid(pixels: Any, heading: Rectangle, x_count: int, y_count: int) -> Rectan
 
 def calibrate_named(context: ToolContext, pixels: Any, names: set[str], language: Language) -> dict[str, NamedRegion]:
     """Resolve requested known names from fresh visual labels and grid geometry."""
-    if not names <= set(_NAMES):
+    if not names <= POE2_REGION_NAMES:
         raise FrameRefusal('unknown_region')
     if not names:
         return {}
