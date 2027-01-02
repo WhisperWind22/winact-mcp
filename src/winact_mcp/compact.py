@@ -162,6 +162,15 @@ def _validation_details(schema: dict[str, Any], loc: tuple[str | int, ...],
 
 def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | None,
                 metrics: SessionMetrics) -> dict[str, Any]:
+    if minimal and name == "gw2_state":
+        return {k: v for k, v in data.items() if k not in {"avatar_front", "camera_front", "tick_changed_at"}}
+    if minimal and name == "gw2_hud" and "fields" in data:
+        # A single frame timestamps every reading. Keep unknowns, reasons and partial evidence.
+        fields = {
+            key: {k: v for k, v in row.items() if k not in {"captured_at", "region"}}
+            for key, row in data["fields"].items()
+        }
+        return {**data, "fields": fields}
     if name == "read_regions" and data.get("confirmed"):
         return {"confirmed": True, "regions": [
             {k: v for k, v in row.items() if k in {"id", "value", "confidence", "fields"}

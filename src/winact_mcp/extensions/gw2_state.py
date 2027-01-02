@@ -135,3 +135,16 @@ def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[s
                 avatar_delta_deg=avatar, camera_delta_deg=camera, error_deg=error, step_heading=course,
                 step_error_deg=step_error, step_m=distance, drift_m=drift,
                 camera_only=avatar is not None and abs(avatar) < 1 and camera is not None and abs(camera) >= 1)
+
+
+if __name__ == '__main__':
+    import argparse
+
+    parser = argparse.ArgumentParser(description='Probe an existing GW2 MumbleLink mapping without desktop access.')
+    parser.add_argument('pid', type=int, help='Windows process ID of the running GW2 client')
+    args = parser.parse_args()
+    if not 0 < args.pid <= 0xffffffff:
+        parser.error('expected a positive Windows PID up to 4294967295')
+    result = read_state(args.pid)
+    print(json.dumps({k: result[k] for k in ('status', 'process_id', 'tick', 'map_id') if k in result}))
+    sys.exit(0 if result['status'] == 'ok' else 1)

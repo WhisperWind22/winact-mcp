@@ -524,6 +524,26 @@ a route, teleport, fight, buy or confirm upgrades. Keep one operator, work in
 open-world PvE, and check the game's third-party software rules. Only request
 individual supervised gestures when authorized.
 
+For repeated checks use `response_mode: "minimal"` with `gw2_state` or
+`gw2_hud`. State keeps exact coordinates, headings and safety flags but skips
+raw vectors and the duplicate tick timestamp. HUD fields share the frame's
+`captured_at` and omit crop coordinates. Unknown values are not zero. Request
+a screenshot only to inspect a visual change; use `full` for raw evidence.
+
+**CrossOver on macOS (experimental telemetry check only).** From the checkout
+root in a Windows command prompt inside the same bottle as a running GW2
+character, use Windows Python 3.11+ and the game's Windows PID, not the macOS PID:
+
+```bat
+set PYTHONPATH=src
+python -S -m winact_mcp.extensions.gw2_state 1234
+```
+
+This read-only probe needs no MCP installation, API key or network listener.
+Success requires the existing named mapping and an advancing tick for that PID.
+It does not establish that capture, focus, Steam launch or input work under Wine.
+Do not use the Windows desktop installer in a bottle.
+
 * `gw2_state(pid)` reads the existing [MumbleLink mapping](https://wiki.guildwars2.com/wiki/API:MumbleLink)
   alongside Blish HUD. Each read waits for a changed tick (default 500 ms).
   `unavailable`, `stale`, `loading` and `target_mismatch` are not positions.

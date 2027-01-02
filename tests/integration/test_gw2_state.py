@@ -102,6 +102,25 @@ def test_live_call_sequence_returns_crops_without_input(monkeypatch):
     run(d, scenario, 'gw2')
 
 
+def test_minimal_telemetry_keeps_unknown_course_and_focus_flags(monkeypatch):
+    async def scenario(observe, call):
+        feed(monkeypatch, record(1), record(2, front=(0, 1, 0)))
+        result, _ = await call('gw2_state', pid=51, response_mode='minimal')
+        data = result['data']
+        assert data['avatar_heading'] is None and data['position'] == [1.25, 7, -4]
+        assert data['in_combat'] and data['text_focus'] and data['competitive']
+        assert 'avatar_front' not in data and 'camera_front' not in data
+        feed(monkeypatch, record(3), record(4))
+        full, _ = await call('gw2_state', pid=51, response_mode='full')
+        assert full['data']['camera_front'] == [1, 0, 0]
+        assert full['data']['displacement_m'] == [0, 0, 0]
+        feed(monkeypatch, record(5, pid=52))
+        failed, _ = await call('gw2_state', pid=51, response_mode='minimal')
+        assert failed['error'] == 'target_mismatch' and 'position' not in failed['data']
+
+    run(Desktop(), scenario, 'gw2')
+
+
 def test_steam_launch_single_attempt(monkeypatch, tmp_path):
     from winact_mcp.tools import gw2
     from winact_mcp.tools.context import ToolContext
