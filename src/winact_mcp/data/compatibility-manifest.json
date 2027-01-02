@@ -15464,6 +15464,14 @@
               "$ref": "#/$defs/Position",
               "description": "End point {x,y} in frame pixels."
             },
+            "forward_ms": {
+              "default": 0,
+              "description": "Camera only: hold W after turning, before releasing right mouse. No heading check between. Turn + walk <= 5000 ms.",
+              "maximum": 5000,
+              "minimum": 0,
+              "title": "Forward Ms",
+              "type": "integer"
+            },
             "frame_id": {
               "description": "Single-use observe ID, or the pick continuation for place. Obtain a new observation after any refusal.",
               "title": "Frame Id",
@@ -50471,6 +50479,12 @@
             },
             "end": {
               "type": "object"
+            },
+            "forward_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
             },
             "frame_id": {
               "type": "string"

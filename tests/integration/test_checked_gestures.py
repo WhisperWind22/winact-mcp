@@ -308,6 +308,41 @@ def test_camera_turn_keeps_hud_exact_and_checks_start_but_not_drop_pixels(case):
     run(desktop, scenario)
 
 
+@pytest.mark.parametrize("case", ["walk", "lost_focus", "too_long", "non_camera"])
+def test_camera_walk_holds_right_mouse_through_forward_step(case):
+    desktop = DragDesktop()
+    desktop.move_rel = lambda dx, dy, duration: desktop.events.append(("delta", dx, dy))
+    press = desktop.key_down
+
+    def key_down(key):
+        press(key)
+        if case == "lost_focus":
+            desktop.window["hwnd"] = 99
+
+    desktop.key_down = key_down
+
+    async def scenario(observe, call):
+        args = desktop.args(await observe(), "strict")
+        result, _ = await call("drag_checked", **args, **_DRAG, button="right", guard=GUARD,
+                               motion="absolute" if case == "non_camera" else "camera",
+                               duration_ms=150, forward_ms=4851 if case == "too_long" else 400)
+        if case in ("too_long", "non_camera"):
+            assert result["error"] == "invalid_camera_forward_duration" and not desktop.events
+            return
+        events = desktop.events
+        assert events[1][0] == "down" and events[-4][0] == "delta"
+        assert events[-3] == ("key_down", "w")
+        assert ("key_up", "w") in events[-2:] and any(e[0] == "up" for e in events[-2:])
+        assert result["data"]["action_receipt"]["cleanup"]["remaining_count"] == 0
+        if case == "lost_focus":
+            assert result["status"] == "error" and desktop.now < .3
+        else:
+            assert result["status"] == "ok" and events[-1][0] == "up"
+            assert desktop.now == pytest.approx(.55)
+
+    run(desktop, scenario)
+
+
 @pytest.mark.parametrize("response", ["locked", "lost_focus", "guard_changed", "outside"])
 def test_relative_drag_reports_counts_without_assuming_absolute_cursor(response):
     desktop = DragDesktop()

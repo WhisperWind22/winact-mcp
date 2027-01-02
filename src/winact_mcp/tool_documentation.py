@@ -312,6 +312,7 @@ _OVERRIDES: dict[str, dict[str, str]] = {
         "modifiers": ("Hold distinct ctrl, shift, alt keys across the drag and its edge waits. Requires SendInput."
                       if name == "drag_checked" else "Distinct modifiers: ctrl, shift, alt."),
         "motion": "Absolute pixels; relative counts with strict start guard; camera counts with right button, no modifiers and separate strict HUD guard.",
+        "forward_ms": "Camera only: hold W after turning, before releasing right mouse. No heading check between. Turn + walk <= 5000 ms.",
         "poe2_stash_source": "Rebind Ctrl-click to a visible stash cell and title on a fresh PoE 2 frame.",
         "stash_binding": "Revalidate the current stash panel and endpoint before pickup.",
         "click_frame_id": "Omit for the armed baseline. After the click use that original frame ID, never a retry.",

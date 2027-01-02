@@ -347,7 +347,7 @@ def type_text(op: CheckedAction, text: str, method: str, clear_first: bool, guar
 
 def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: int,
          guard: Rectangle | None, guard_mode: GuardMode, *, modifiers: Sequence[str] = (),
-         motion: str = "absolute",
+         motion: str = "absolute", forward_ms: int = 0,
          modifier_lead_ms: int = DEFAULT_MODIFIER_DWELL_MS,
          modifier_tail_ms: int = DEFAULT_MODIFIER_DWELL_MS) -> None:
     if button not in {"left", "right", "middle"} or not 0 <= duration_ms <= 5000:
@@ -359,6 +359,8 @@ def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: 
     origin, dest = op.frame.screen(start), op.frame.screen(end)
     camera = motion == "camera"
     relative = camera or motion == "relative"
+    if forward_ms and (not camera or forward_ms < 0 or duration_ms + forward_ms > 5000):
+        raise FrameRefusal("invalid_camera_forward_duration")
     if camera:
         if (button != "right" or modifiers or start == end or guard_mode != "strict" or not guard
                 or min(guard.width, guard.height) < 3 or guard.overlaps(op.frame.patch(*start))):
@@ -402,6 +404,12 @@ def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: 
                 op.frame.screen((d.cursor[0]-op.frame.region.left, d.cursor[1]-op.frame.region.top))
         d.points = (d.cursor,)
         d.check()
+        if forward_ms:
+            d.press_key("w")
+            report["forward_ms"] = forward_ms
+            d.wait(forward_ms)
+            d.release_key("w")
+            d.check()
         d.send_event(partial(d.backend.mouse_up, button=button), stage="drag_up")
         d.held.mouse_up(button, d.name)
         report["released"] = True
@@ -410,4 +418,5 @@ def drag(op: CheckedAction, start: Point, end: Point, button: str, duration_ms: 
     _execute(op, "drag", {"button": button, "start_x": origin[0], "start_y": origin[1],
                           "end_x": dest[0], "end_y": dest[1]},
              guard, guard_mode, send, points=(start, end), modifiers=keys, button=button,
+             keys=("w",) if forward_ms else (),
              modifier_lead_ms=modifier_lead_ms, modifier_tail_ms=modifier_tail_ms, camera=camera)

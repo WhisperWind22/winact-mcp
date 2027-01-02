@@ -640,7 +640,11 @@ button="right", guard_mode="strict")` with a separate, unchanged HUD landmark
 (at least 3×3 pixels) and no modifiers. Choose a clear point in the world.
 The start patch tolerates small brightness changes; the end encodes relative
 movement, not a drop target. Both points still need to belong to the window.
-Check the resulting heading before walking. No Action Camera binding is needed.
+No Action Camera binding is needed. By default check the heading before walking.
+On a clear path with a calibrated turn, `forward_ms=400` holds W for 400 ms
+immediately after the last mouse movement, then releases W and the right button.
+This single gesture has no intermediate heading check. The requested turn and
+walk together cannot exceed 5000 ms. Verify heading and displacement afterward.
 
 
 Use `full` with `--extension checked` and region capture (`mss`), or the

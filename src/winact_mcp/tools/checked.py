@@ -717,11 +717,12 @@ class _Checked(CheckedSession):
                      return_regions: ReturnRegions | None = None, settle_ms: Settle = 0,
                      id_only: IdOnly = False, modifiers: list[str] | None = None,
                      modifier_lead_ms: ModifierDwell = gestures.DEFAULT_MODIFIER_DWELL_MS,
-                     modifier_tail_ms: ModifierDwell = gestures.DEFAULT_MODIFIER_DWELL_MS) -> ImageToolResultEnvelope:
+                     modifier_tail_ms: ModifierDwell = gestures.DEFAULT_MODIFIER_DWELL_MS,
+                     forward_ms: Duration = 0) -> ImageToolResultEnvelope:
         def drag(op: CheckedAction) -> None:
             op.record_point_geometry(start.point, endpoint=end.point)
             gestures.drag(op, start.point, end.point, button, duration_ms, guard, guard_mode,
-                          motion=motion,
+                          motion=motion, forward_ms=forward_ms,
                           modifiers=modifiers or (), modifier_lead_ms=modifier_lead_ms,
                           modifier_tail_ms=modifier_tail_ms)
 
