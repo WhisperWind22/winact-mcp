@@ -11,6 +11,7 @@ from tests.integration.test_checked_tools import Desktop, rect, run
 from winact_mcp.backends import win32_probe
 from winact_mcp.core.navigation import delta
 from winact_mcp.extensions import gw2_state as link
+from winact_mcp.policy import structured_result
 
 
 def record(tick, pid=51, map_id=15, front=(0, 0, 1), mount=5):
@@ -443,7 +444,7 @@ def test_steam_launch_single_attempt(monkeypatch, tmp_path):
 
     def request(ctx, target, args, force):
         calls.append((target, args, force))
-        return gw2._result('launch_app', {'launched': True})
+        return structured_result('launch_app', {'launched': True})
     monkeypatch.setattr(gw2.windows, 'launch_app', request)
     assert launch(True).data['ready'] is None
     assert launch(True).error == 'previous_launch_unconfirmed'
