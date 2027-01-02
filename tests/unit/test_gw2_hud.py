@@ -122,7 +122,7 @@ def test_no_target_covered_panel_and_zero_hp_are_independent(desktop):
     desktop.pixels = _screen(_HUD, _MINIMAP, _TARGET_OCCLUDED)
     desktop.pixels[38, 3] = (185, 1, 1)
     covered = _data(tool(_HWND, _PID, [_layout()]))
-    assert "target_visibility" in covered["combat_readout"]["missing"]
+    assert covered["combat_readout"]["missing_reasons"]["target_visibility"] == "target_panel_occluded"
     fields = covered["fields"]
     assert fields["health"]["value"] == 185
     assert fields["health"]["source"] == "ocr"
@@ -168,6 +168,73 @@ def test_combat_readout_separates_visibility_from_control_and_skill_availability
     readout = _data(tool(_HWND, _PID, [layout]))["combat_readout"]
     assert readout["coverage"] == "partial" and "skills" in readout["missing"]
     assert set(readout["warnings"]) == {"text_focus", "competitive", "focus_lost"}
+
+
+def test_necromancer_common_hud_is_visible_but_resource_evidence_is_unsupported(desktop):
+    desktop.state.update(profession=8, spec=0, game_focus=True, text_focus=False, competitive=False)
+    alive, effect = _signature(3, 12, 36), _signature(39, 12, 42)
+    layout = _layout(profession=8, spec=0, downed=[{"value": False, "signature": alive}],
+                     effects=[{"name": "test boon", "states": [{"value": True, "signature": effect}]}])
+    desktop.pixels = _screen(_HUD, _MINIMAP, _NO_TARGET, alive, effect, _SKILL)
+    desktop.pixels[38, 3] = (185, 1, 1)
+    desktop.pixels[34:38, 18:30] = _BAR["filled"]
+    tool = desktop.tools["gw2_hud"]
+    data = _data(tool(_HWND, _PID, [layout]))
+    assert data["combat_readout"] == {
+        "coverage": "partial", "missing": ["profession_resource"], "warnings": [],
+        "missing_reasons": {"profession_resource": "unsupported_profession_resource"},
+    }
+    fields = data["fields"]
+    assert fields["health"]["value"] == 185
+    assert fields["downed"]["value"] is False
+    assert fields["endurance"]["value"] == 100
+    assert fields["skills"]["value"] == {"F1": "ready"}
+    assert fields["effects"]["value"] == {"test boon": True}
+    assert fields["profession_resource"]["status"] == "unknown"
+    assert fields["profession_resource"]["value"] is None
+    assert data["actionable"] is False and data["input_sent"] is False
+
+    desktop.state["mount_index"] = 5
+    data = _data(tool(_HWND, _PID, [layout]))
+    assert data["combat_readout"] == {"coverage": "unavailable", "reason": "mounted"}
+    assert data["fields"]["skills"]["value"] is None
+
+
+@pytest.mark.parametrize(("profession", "spec", "reason"), [
+    (3, 0, "profile_mismatch"),
+    (8, 34, "profile_mismatch"),
+    (8, None, "profession_identity_unknown"),
+    (8, False, "profession_identity_unknown"),
+])
+def test_on_foot_hud_rejects_unmatched_or_missing_profile_identity(desktop, profession, spec, reason):
+    desktop.state.update(profession=profession, spec=spec)
+    desktop.pixels = _screen(_HUD, _MINIMAP, _ZERO_HP, _SKILL)
+    tool = desktop.tools["gw2_hud"]
+    data = _data(tool(_HWND, _PID, [_layout(profession=8, spec=0)]))
+    assert data["combat_readout"] == {"coverage": "unavailable", "reason": reason}
+    assert all(row["status"] == "unknown" and row["reason"] == reason for row in data["fields"].values())
+    assert data["in_combat"]["value"] is True
+
+
+def test_profile_binding_is_exact_and_mech_calibration_cannot_bind_to_another_profession():
+    with pytest.raises(ValueError, match="set profession and spec together"):
+        _layout(profession=8)
+    with pytest.raises(ValueError, match="only supported for Mechanist"):
+        _layout(profession=8, spec=0, profession_resource=[{"value": "deployed", "signature": _SKILL}])
+
+
+def test_nonmechanist_identity_preserves_legacy_binding_and_does_not_gate_transitions(desktop):
+    desktop.state.update(profession=8, spec=0)
+    desktop.pixels = _screen(_HUD, _MINIMAP, _READY, _ZERO_HP, _SKILL)
+    desktop.on_sleep = lambda: desktop.state.update(tick=desktop.state["tick"] + 1)
+    legacy = _layout()
+    hud = _data(desktop.tools["gw2_hud"](_HWND, _PID, [legacy]))
+    assert hud["fields"]["skills"]["reason"] == "profile_mismatch"
+    destination = Destination.model_validate(dict(ready=_READY, expected_map_id=42))
+    transition = desktop.tools["gw2_wait_transition"](
+        _HWND, _PID, [legacy], destination, timeout_ms=200, poll_ms=50, include_frame=False,
+    )
+    assert _data(transition)["outcome"] == "ready"
 
 
 def test_scale_is_reidentified_and_mount_skills_never_fill_the_profession_slots(desktop):

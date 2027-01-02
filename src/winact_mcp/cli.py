@@ -75,8 +75,8 @@ def build_parser() -> _ArgumentParser:
     parser.add_argument(
         "--tool-profile", choices=TOOL_PROFILES, default=None,
         help=(
-            "Select a tool surface (default: full). Desktop, poe2, wow and diagnostics "
-            "use compact schemas with tool_help. The poe2 and wow profiles opt into "
+            "Select a tool surface (default: full). Desktop, poe2, gw2, wow and diagnostics "
+            "use compact schemas with tool_help. The poe2, gw2 and wow profiles opt into "
             "their respective extensions and dependencies. Diagnostics is read-only."
         ),
     )

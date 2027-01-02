@@ -35,7 +35,7 @@ Use a fresh screenshot or UIA bounds, then supply coordinates and a window handl
 The default `full` profile exposes 52 tools, or 55 with the `wow`, `ufo` and
 `native` extensions enabled. [Compact profiles](docs/usage.md#compact-profiles)
 use `structuredContent` and load advanced help on demand: `--tool-profile desktop`
-exposes 27 tools, `poe2` 45, `wow` 21 and `diagnostics` 10.
+exposes 27 tools, `poe2` 45, `gw2` 42, `wow` 21 and `diagnostics` 10.
 `--tool-profile observe` exposes 10 observation/status tools, or 13 with the
 separate `semantic` extension. Semantic reads require both `stdio` and `observe`
 and cannot be added to the full profile. Input and file access need explicit
@@ -120,7 +120,7 @@ the [usage guide](docs/usage.md) includes a direct Python MCP connection example
 | `--serve --transport sse` | `http://127.0.0.1:8767/sse` |
 | `--serve-dual` | HTTP on `8767/mcp`, SSE on `8766/sse` |
 
-The CLI reserves desktop control for `full`, `desktop`, `poe2` and `wow`, even
+The CLI reserves desktop control for `full`, `desktop`, `poe2`, `gw2` and `wow`, even
 with input disabled. Stop the current controller before starting another.
 `observe` and `diagnostics` do not reserve control. Native ownership and desktop behavior
 still require the [Windows acceptance plan](docs/windows-validation-plan.md).
@@ -143,7 +143,8 @@ the evidence was missing or inconclusive.
 
 ### Choosing a game profile
 
-For [Guild Wars 2](docs/usage.md#guild-wars-2), use `--tool-profile full --extension gw2`.
+For [Guild Wars 2](docs/usage.md#guild-wars-2), use `--tool-profile gw2`
+or `--tool-profile full --extension gw2` for the full desktop surface.
 MumbleLink and manual route recording need neither an API key nor input permission.
 HUD readings and panel reviews require calibrated visual evidence.
 

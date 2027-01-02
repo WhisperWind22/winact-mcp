@@ -68,7 +68,7 @@ needed. A build without the flag does not bundle the helper; the ordinary
 single-window call is unchanged. For portable use, see the
 [explicit operator path rules](extensions/native.md#multi-window-observe_regions).
 
-Use `-ToolProfile poe2`, `wow`, `desktop` or `diagnostics` for a
+Use `-ToolProfile poe2`, `gw2`, `wow`, `desktop` or `diagnostics` for a
 [compact profile](usage.md#compact-profiles), or `observe` for observation
 only. Both listeners use the selected profile. Do not combine a non-full
 profile with extension switches. Older bundles require the default `full` mode.

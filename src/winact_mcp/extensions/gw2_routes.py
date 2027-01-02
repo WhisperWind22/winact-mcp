@@ -32,6 +32,21 @@ Break = Literal["start", "unavailable", "stale", "loading", "target_mismatch", "
                 "map_open", "map_transition", "telemetry_gap", "position_discontinuity", "manual_transition"]
 
 
+class ExclusionZone(BaseModel):
+    """Operator-supplied sphere in MumbleLink XYZ metres, not inferred terrain."""
+
+    model_config = ConfigDict(extra="forbid")
+    map_id: MapId
+    position: Annotated[list[Coordinate], Field(min_length=3, max_length=3)]
+    radius_m: Annotated[float, Field(strict=True, gt=0, le=500)]
+
+    def intersects(self, section: Section) -> bool:
+        if self.map_id != section.map_id:
+            return False
+        center = (self.position[0], self.position[1], self.position[2])
+        return _unblocked_length(section.points, center, self.radius_m) is None
+
+
 class _PortablePoint(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -394,22 +409,15 @@ class RouteStore:
             if (not section.navigable() or math.dist(trail[0].position, points[0].position) > 2
                     or math.dist(trail[-1].position, points[-1].position) > 2):
                 continue
-            length = 0.
-            for a, b in zip(trail, trail[1:]):
-                span = math.dist(a.position, b.position)
-                if not span:
-                    continue
-                _, near = _project(row.position, a.position, b.position, span)
-                if math.dist(row.position, near) <= 2:
-                    break
-                length += span
-            else:
+            length = _unblocked_length(trail, row.position, 2.)
+            if length is not None:
                 found.append({"route_id": candidate.id, "start": trail[0].position,
                               "length_m": round(length, 2), "required_mount_indices": sorted(section.mounts())})
         return sorted(found, key=lambda item: item["length_m"])[:3]
 
     def plan(self, name: str, target_type: TargetType, available_mounts: list[int],
-             unlocked_waypoints: list[str], map_id: int | None, include_unverified_imports: bool = False) -> dict[str, Any]:
+             unlocked_waypoints: list[str], map_id: int | None, include_unverified_imports: bool = False,
+             avoid: list[ExclusionZone] | None = None) -> dict[str, Any]:
         wanted = normalize(name)
         unlocked = {normalize(waypoint) for waypoint in unlocked_waypoints}
         mounts = set(available_mounts)
@@ -425,8 +433,10 @@ class RouteStore:
             for index, section in enumerate(route.sections):
                 data = route.section_data(index)
                 missing = sorted(section.mounts() - mounts)
+                if avoid:
+                    data["intersecting_zones"] = [i for i, zone in enumerate(avoid) if zone.intersects(section)]
                 sections.append({**data, "missing_mount_indices": missing,
-                                 "suitable": data["navigable"] and not missing})
+                                 "suitable": data["navigable"] and not missing and not data.get("intersecting_zones")})
             eligible = (waypoint_available and route.destination_attested and len(sections) == 1
                         and sections[0]["suitable"]
                         and (route.source == "manual_pass_mumblelink" or include_unverified_imports))
@@ -466,6 +476,22 @@ def _project(position: Position, a: Position, b: Position, length: float) -> tup
     fraction = min(1., max(0., ((position[0] - a[0]) * x + (position[1] - a[1]) * y
                                 + (position[2] - a[2]) * z) / (length * length)))
     return fraction, (a[0] + fraction * x, a[1] + fraction * y, a[2] + fraction * z)
+
+
+def _unblocked_length(points: list[Point], center: Position, radius: float) -> float | None:
+    """A segment can cross a forbidden area even when neither recorded endpoint does."""
+    if math.dist(points[0].position, center) <= radius:
+        return None
+    length = 0.
+    for a, b in zip(points, points[1:]):
+        span = math.dist(a.position, b.position)
+        if not span:
+            continue
+        _, near = _project(center, a.position, b.position, span)
+        if math.dist(center, near) <= radius:
+            return None
+        length += span
+    return length
 
 
 def _turn(a: Position, b: Position, c: Position, flight_legs: float) -> bool:

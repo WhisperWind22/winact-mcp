@@ -210,14 +210,108 @@ def measure_turn(before: dict[str, Any], turned: dict[str, Any], stepped: dict[s
     return result
 
 
-if __name__ == '__main__':
+def _wine_present() -> bool | None:
+    if sys.platform != 'win32':
+        return None
+    try:
+        return hasattr(ctypes.WinDLL('ntdll'), 'wine_get_version')
+    except OSError:
+        return None
+
+
+def _window_probe(pid: int) -> dict[str, Any]:
+    result: dict[str, Any] = {'visible': None, 'client_size': None, 'foreground': None}
+    if sys.platform != 'win32':
+        return result
+
+    from ctypes import wintypes
+
+    try:
+        user = ctypes.WinDLL('user32')
+        callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user.EnumWindows.argtypes = (callback, wintypes.LPARAM)
+        user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        user.GetWindowThreadProcessId.restype = wintypes.DWORD
+        user.IsWindowVisible.argtypes = user.IsIconic.argtypes = (wintypes.HWND,)
+        user.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        user.GetForegroundWindow.argtypes = ()
+        user.GetForegroundWindow.restype = wintypes.HWND
+    except (AttributeError, OSError):
+        return result
+
+    owner = wintypes.DWORD()
+    owner_ptr = ctypes.byref(owner)
+
+    def window_pid(hwnd: int) -> int | None:
+        if user.GetWindowThreadProcessId(hwnd, owner_ptr):
+            return owner.value or None
+        return None
+
+    match = None
+    ambiguous = False
+
+    @callback
+    def inspect(hwnd, _):
+        nonlocal match, ambiguous
+        try:
+            if user.IsWindowVisible(hwnd) and not user.IsIconic(hwnd):
+                candidate = window_pid(hwnd)
+                if candidate is None:
+                    ambiguous = True
+                elif candidate == pid:
+                    ambiguous |= match is not None
+                    match = hwnd
+        except OSError:
+            ambiguous = True
+        return True
+
+    try:
+        if user.EnumWindows(inspect, 0):
+            result['visible'] = True if match is not None else (None if ambiguous else False)
+            if match is not None and not ambiguous and window_pid(match) == pid:
+                rect = wintypes.RECT()
+                if user.GetClientRect(match, ctypes.byref(rect)):
+                    width, height = rect.right - rect.left, rect.bottom - rect.top
+                    if width > 0 and height > 0:
+                        result['client_size'] = [width, height]
+    except OSError:
+        pass
+
+    try:
+        foreground = user.GetForegroundWindow()
+        if foreground and (candidate := window_pid(foreground)) is not None:
+            result['foreground'] = candidate == pid
+    except OSError:
+        pass
+    return result
+
+
+def _main(argv: list[str] | None = None) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(description='Probe an existing GW2 MumbleLink mapping without desktop access.')
+    class ProbeParser(argparse.ArgumentParser):
+        def error(self, message):
+            # argparse's default errors echo arbitrary command-line values.
+            super().error('expected a positive Windows PID up to 4294967295 and optional --readiness')
+
+    parser = ProbeParser(description='Probe an existing GW2 MumbleLink mapping without capturing the desktop.')
     parser.add_argument('pid', type=int, help='Windows process ID of the running GW2 client')
-    args = parser.parse_args()
+    parser.add_argument('--readiness', action='store_true',
+                        help='also report Wine presence, visible client size, and foreground ownership')
+    args = parser.parse_args(argv)
     if not 0 < args.pid <= 0xffffffff:
-        parser.error('expected a positive Windows PID up to 4294967295')
-    result = _read_state(args.pid, 500, diagnostic=True)
-    print(json.dumps({k: result[k] for k in ('status', 'reason', 'process_id', 'tick', 'map_id') if k in result}))
-    sys.exit(0 if result['status'] == 'ok' else 1)
+        parser.error('')
+    state = _read_state(args.pid, 500, diagnostic=True)
+    if args.readiness:
+        mumblelink = {'status': state['status'], 'tick': state.get('tick')}
+        if 'reason' in state:
+            mumblelink['reason'] = state['reason']
+        result = {'wine': _wine_present(), 'window': _window_probe(args.pid), 'mumblelink': mumblelink}
+    else:
+        result = {k: state[k] for k in ('status', 'reason', 'process_id', 'tick', 'map_id') if k in state}
+    print(json.dumps(result))
+    return 0 if state['status'] == 'ok' else 1
+
+
+if __name__ == '__main__':
+    sys.exit(_main())

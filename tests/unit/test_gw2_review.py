@@ -202,6 +202,63 @@ def test_bank_requires_positive_vacancy_evidence(visible_empty):
     assert result["source_vacancy_evidence"] == ("matched_visible_empty_slot" if visible_empty else None)
 
 
+@pytest.mark.parametrize("case, status, blockers", [
+    ("different_rendering", "matched", []),
+    ("lookalike", "mismatch", ["destination_item_unconfirmed"]),
+    ("wrong_hover", "unknown", ["destination_item_unconfirmed"]),
+    ("missing_title", "unknown", ["destination_item_unconfirmed"]),
+    ("collapsed_source", "matched", ["source_vacancy_unconfirmed"]),
+])
+def test_bank_tooltip_identity_follows_hover_without_treating_a_missing_slot_as_empty(case, status, blockers):
+    d = Desktop()
+    title = rect(85, 35, 70)
+    lyt = SlotsLayout(panel=rect(5, 4, 195, 142), heading=rect(10, 10),
+                      source=Slot(icon=rect(25, 10), tooltip=title), destination=Slot(icon=rect(55, 10)),
+                      source_empty_reference=rect(70, 10))
+    d.write(lyt.heading, "Bank")
+    d.write(title, "Wupwup Guise")
+    d.cursor = (-184, 11)
+    lyt.source.icon.crop(d.pixels)[3:8, 3:8] = (40, 50, 60)
+    empty = lyt.source_empty_reference.crop(d.pixels)
+    empty[3:8, 3:8] = (10, 11, 10)
+    tool = d.tools["gw2_slots_review"]
+    intent = {"mode": "bank", "item": "Wupwup Guise", "require_tooltip_identity": True}
+    key = data(tool(10, lyt, **intent))["review_id"]
+
+    after = lyt.model_copy(update={"source": Slot(icon=lyt.source.icon),
+                                   "destination": Slot(icon=lyt.destination.icon, tooltip=title)})
+    lyt.destination.icon.crop(d.pixels)[:] = lyt.source.icon.crop(d.pixels)
+    if case == "different_rendering":
+        lyt.destination.icon.crop(d.pixels)[3:8, 3:8] = (60, 70, 80)
+    d.draw(lyt.source.icon, 0 if case == "collapsed_source" else empty)
+    if case == "lookalike":
+        d.write(title, "Other Guise")
+    if case == "missing_title":
+        d.draw(title, 0)
+    d.cursor = (-184 if case == "wrong_hover" else -154, 11)
+
+    result = data(tool(10, after, compare_to=key, **intent))
+    assert result["blockers"] == blockers
+    assert result["verification"] == ("unknown" if blockers else "verified")
+    assert result["destination_matches_prior_source_icon"] is (case != "different_rendering")
+    assert result["tooltip_identities"]["destination_after"]["status"] == status
+    assert result["input_sent"] is False
+
+
+def test_tooltip_identity_mode_still_rejects_moving_a_bank_slot():
+    d = Desktop()
+    lyt = SlotsLayout(panel=rect(5, 4, 195, 142), heading=rect(10, 10),
+                      source=Slot(icon=rect(25, 10), tooltip=rect(85, 35)),
+                      destination=Slot(icon=rect(55, 10)))
+    d.write(lyt.heading, "Bank")
+    tool = d.tools["gw2_slots_review"]
+    intent = {"mode": "bank", "item": "Wupwup Guise", "require_tooltip_identity": True}
+    key = data(tool(10, lyt, **intent))["review_id"]
+    moved = lyt.model_copy(update={"destination": Slot(icon=rect(55, 25), tooltip=rect(85, 35)),
+                                   "source": Slot(icon=lyt.source.icon)})
+    assert tool(10, moved, compare_to=key, **intent).error == "review_layout_changed"
+
+
 def test_equipment_pair_requires_correct_filter_and_keeps_partner_evidence():
     d = Desktop()
     lyt = SlotsLayout(panel=rect(5, 4, 195, 142), heading=rect(10, 10),
@@ -222,6 +279,35 @@ def test_equipment_pair_requires_correct_filter_and_keeps_partner_evidence():
     result = data(tool(10, lyt, "equipment", "Magister’s Field Journal", compare_to=key, **intent))
     assert result["blockers"] == ["equipment_context_unconfirmed"]
     assert result["field_changes"]["filter_1"] == {"before": "Accessories", "after": "Relic"}
+
+
+@pytest.mark.parametrize("prior_tooltip, status, blockers", [
+    ("Currently Equipped\nOld Earring", "different_item", []),
+    ("Currently Equipped\nMagister's Field Journal", "already_expected", ["destination_already_had_expected_item"]),
+    ("Magister’s Field Journal", "unknown", ["prior_destination_item_unconfirmed"]),
+])
+def test_equipment_tooltip_identity_distinguishes_replacement_from_icon_change(prior_tooltip, status, blockers):
+    d = Desktop()
+    lyt = SlotsLayout(panel=rect(5, 4, 195, 142), heading=rect(10, 10),
+                      source=Slot(icon=rect(25, 10), tooltip=rect(40, 10)),
+                      destination=Slot(icon=rect(55, 10), tooltip=rect(70, 10)), selected_slot=rect(85, 10),
+                      template=rect(100, 10), filters=[rect(115, 10)])
+    for box, text in ((lyt.heading, "Equipment"), (lyt.source.tooltip, "Currently Equipped\nMultifaceted Difluorite Earrings"),
+                      (lyt.destination.tooltip, prior_tooltip), (lyt.selected_slot, "Invader's Accessory"),
+                      (lyt.template, "Template 1"), (lyt.filters[0], "Accessories")):
+        d.write(box, text)
+    tool = d.tools["gw2_slots_review"]
+    intent = {"mode": "equipment", "item": "Magister’s Field Journal", "require_tooltip_identity": True,
+              "source_item": "Multifaceted Difluorite Earrings", "expected_slot": "Invader's Accessory",
+              "expected_template": "Template 1", "expected_filter": "Accessories"}
+    key = data(tool(10, lyt, **intent))["review_id"]
+    d.write(lyt.destination.tooltip, "Currently Equipped\nMagister’s Field Journal")
+    d.draw(lyt.destination.icon, (20, 50, 10))
+
+    result = data(tool(10, lyt, compare_to=key, **intent))
+    assert result["blockers"] == blockers
+    assert result["verification"] == ("unknown" if blockers else "verified")
+    assert result["tooltip_identities"]["destination_before"]["status"] == status
 
 
 def test_preview_reports_appearance_not_rotation_and_refuses_an_occluded_comparison():

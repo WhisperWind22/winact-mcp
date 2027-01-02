@@ -1,4 +1,4 @@
-"""Calibrated, one-frame recognition of the GW2 Mechanist and Skyscale HUDs."""
+"""Calibrated, one-frame recognition of GW2 combat and Skyscale HUDs."""
 
 from __future__ import annotations
 
@@ -117,6 +117,13 @@ class HudLayout(_Model):
     width: int = Field(ge=32, le=16384)
     height: int = Field(ge=32, le=16384)
     ui_size: UiSize = Field(description="GW2 MumbleLink interface size (0–3) used to calibrate this layout.")
+    profession: int = Field(
+        default=_ENGINEER, ge=1, le=65535, description="MumbleLink profession ID for on-foot readings; set with spec.",
+    )
+    spec: int = Field(
+        default=_MECHANIST, ge=0, le=65535,
+        description="Exact MumbleLink spec ID for on-foot readings (0 for no elite spec); set with profession.",
+    )
     hud: Signature = Field(description="Stable in-world HUD landmark, not an icon whose contents change.")
     minimap: Signature = Field(description="Independent minimap chrome landmark; not the moving map texture.")
     loading: list[Signature] = Field(default_factory=list, max_length=4)
@@ -135,12 +142,16 @@ class HudLayout(_Model):
     )
     skills: list[Skill] = Field(default_factory=list, max_length=15)
     profession_resource: list[State[Literal["deployed", "ready_to_deploy", "unavailable"]]] = Field(
-        default_factory=list, max_length=6, description="Mechanist Jade Mech readiness/deployment indicators.",
+        default_factory=list, max_length=6, description="Only for Mechanist: Jade Mech readiness/deployment indicators.",
     )
     effects: list[Effect] = Field(default_factory=list, max_length=24)
 
     @model_validator(mode="after")
     def _layout(self) -> HudLayout:
+        if ("profession" in self.model_fields_set) != ("spec" in self.model_fields_set):
+            raise ValueError("set profession and spec together, or omit both for Mechanist")
+        if self.profession_resource and (self.profession, self.spec) != (_ENGINEER, _MECHANIST):
+            raise ValueError("profession_resource calibration is only supported for Mechanist")
         if self.hud.region.overlaps(self.minimap.region):
             raise ValueError("HUD and minimap landmarks must be independent")
         if len({s.slot for s in self.skills}) != len(self.skills):
@@ -231,6 +242,8 @@ class HudFrame:
         return reading
 
     def choice(self, states: list[State[T]]) -> dict[str, Any]:
+        if not states:
+            return self.evidence("calibrated_pixels", reason="uncalibrated")
         matches = [s for s in states if self.matches(s.signature)]
         if matches and all(s.value == matches[0].value for s in matches):
             return self.evidence("calibrated_pixels", matches[0].value, region=matches[0].signature.region)
@@ -259,27 +272,33 @@ class HudFrame:
 
     def _combat_readout(self, fields: dict[str, Any]) -> dict[str, Any]:
         """Summarize visibility, never permission to act or target hostility."""
-        missing = [name for name in ("health", "downed", "endurance", "target", "skills", "profession_resource")
-                   if fields[name]["status"] != "confirmed"]
+        missing = {name: fields[name]["reason"]
+                   for name in ("health", "downed", "endurance", "target", "skills", "profession_resource")
+                   if fields[name]["status"] != "confirmed"}
         if type(self.telemetry.get("in_combat")) is not bool:
-            missing.append("in_combat")
+            missing["in_combat"] = "telemetry_flag_unknown"
         target = fields["target"]["value"]
         if target == "present" and fields["target_name"]["status"] != "confirmed":
-            missing.append("target_name")
+            missing["target_name"] = fields["target_name"]["reason"]
         warnings = []
         for name, expected in (("game_focus", True), ("text_focus", False), ("competitive", False)):
             flag = self.telemetry.get(name)
             if type(flag) is not bool:
-                missing.append(name)
+                missing[name] = "telemetry_flag_unknown"
             elif flag != expected:
                 warnings.append("focus_lost" if name == "game_focus" else name)
         if target == "occluded":
-            missing.append("target_visibility")
+            missing["target_visibility"] = "target_panel_occluded"
         if fields["health"]["value"] == 0:
             warnings.append("zero_health")
         if fields["downed"]["value"] is True:
             warnings.append("downed")
-        return {"coverage": "partial" if missing else "complete", "missing": missing, "warnings": warnings}
+        result: dict[str, Any] = {
+            "coverage": "partial" if missing else "complete", "missing": list(missing), "warnings": warnings,
+        }
+        if missing:
+            result["missing_reasons"] = missing
+        return result
 
     def snapshot(self, language: Language, deadline: float) -> dict[str, Any]:
         phase, reason, profile = self.phase()
@@ -303,8 +322,17 @@ class HudFrame:
             result["fields"] = fields
             result["combat_readout"] = {"coverage": "unavailable", "reason": "mounted"}
             return result
-        if profile is None or (self.telemetry.get("profession"), self.telemetry.get("spec")) != (_ENGINEER, _MECHANIST):
-            unknown = (reason or phase) if profile is None else "not_mechanist"
+        profession, spec = self.telemetry.get("profession"), self.telemetry.get("spec")
+        if profile is None:
+            unknown = reason
+        elif type(profession) is not int or type(spec) is not int:
+            unknown = "profession_identity_unknown"
+        elif (profession, spec) != (profile.profession, profile.spec):
+            unknown = "profile_mismatch"
+        else:
+            unknown = None
+        if profile is None or unknown is not None:
+            unknown = unknown or phase
             result["fields"] = unknown_fields(unknown, self.frame.captured_at)
             result["combat_readout"] = {"coverage": "unavailable", "reason": unknown}
             return result
@@ -331,6 +359,9 @@ class HudFrame:
         skills = {s.slot: self.choice(s.states) for s in profile.skills} if not mounted_reason else {}
         effects = {e.name: self.choice(e.states) for e in profile.effects}
         defiance = self.evidence("frame", reason=target_reason) if target_reason else self.choice(profile.defiance_state)
+        resource_reason = mounted_reason or (
+            "unsupported_profession_resource" if (profession, spec) != (_ENGINEER, _MECHANIST) else None
+        )
         fields = {
             "health": read(profile.health, mounted_reason),
             "barrier": read(profile.barrier, mounted_reason),
@@ -342,7 +373,7 @@ class HudFrame:
                 "bar_absent" if defiance["value"] == "absent" else None)),
             "defiance_state": defiance,
             "skills": group(skills, mounted_reason),
-            "profession_resource": self.evidence("frame", reason=mounted_reason) if mounted_reason else
+            "profession_resource": self.evidence("frame", reason=resource_reason) if resource_reason else
             self.choice(profile.profession_resource),
             "effects": group(effects),
             "skyscale_flight_pct": self.evidence("frame", reason="not_skyscale"),

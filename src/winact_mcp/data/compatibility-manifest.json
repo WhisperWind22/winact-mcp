@@ -21805,8 +21805,46 @@
         }
       },
       {
-        "description": "Select recorded sections by destination, waypoint availability and mounts.",
+        "description": "Select recorded sections by destination, waypoint availability, mounts and exclusion zones.",
         "inputSchema": {
+          "$defs": {
+            "ExclusionZone": {
+              "additionalProperties": false,
+              "description": "Operator-supplied sphere in MumbleLink XYZ metres, not inferred terrain.",
+              "properties": {
+                "map_id": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 2147483647,
+                  "title": "Map Id",
+                  "type": "integer"
+                },
+                "position": {
+                  "items": {
+                    "exclusiveMaximum": 1000000.0,
+                    "exclusiveMinimum": -1000000.0,
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "title": "Position",
+                  "type": "array"
+                },
+                "radius_m": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 500,
+                  "title": "Radius M",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "map_id",
+                "position",
+                "radius_m"
+              ],
+              "title": "ExclusionZone",
+              "type": "object"
+            }
+          },
           "properties": {
             "available_mount_indices": {
               "anyOf": [
@@ -21827,6 +21865,24 @@
               "default": null,
               "description": "Mounts available on this account; 0 is walking.",
               "title": "Available Mount Indices"
+            },
+            "avoid": {
+              "anyOf": [
+                {
+                  "description": "Exclude recorded segments touching these map-specific XYZ spheres.",
+                  "items": {
+                    "$ref": "#/$defs/ExclusionZone"
+                  },
+                  "maxItems": 8,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Exclude recorded segments touching these map-specific XYZ spheres.",
+              "title": "Avoid"
             },
             "include_unverified_imports": {
               "default": false,
@@ -21971,6 +22027,107 @@
         "description": "Report progress, deviation and arrival evidence without moving the player.",
         "inputSchema": {
           "$defs": {
+            "ColorSample": {
+              "additionalProperties": false,
+              "properties": {
+                "rgb": {
+                  "items": {
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "title": "Rgb",
+                  "type": "array"
+                },
+                "tolerance": {
+                  "default": 0,
+                  "maximum": 48,
+                  "minimum": 0,
+                  "title": "Tolerance",
+                  "type": "integer"
+                },
+                "x": {
+                  "minimum": 0,
+                  "title": "X",
+                  "type": "integer"
+                },
+                "y": {
+                  "minimum": 0,
+                  "title": "Y",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "x",
+                "y",
+                "rgb"
+              ],
+              "title": "ColorSample",
+              "type": "object"
+            },
+            "ObstacleView": {
+              "additionalProperties": false,
+              "properties": {
+                "blocked": {
+                  "$ref": "#/$defs/Signature",
+                  "description": "Positive signature of the closed gate or known obstacle."
+                },
+                "camera_deg": {
+                  "exclusiveMaximum": 360,
+                  "minimum": 0,
+                  "title": "Camera Deg",
+                  "type": "number"
+                },
+                "control_lease_token": {
+                  "title": "Control Lease Token",
+                  "type": "string"
+                },
+                "hwnd": {
+                  "exclusiveMinimum": 0,
+                  "title": "Hwnd",
+                  "type": "integer"
+                },
+                "landmark": {
+                  "$ref": "#/$defs/Signature",
+                  "description": "Independent, fixed world landmark in the same view."
+                },
+                "map_id": {
+                  "exclusiveMinimum": 0,
+                  "maximum": 2147483647,
+                  "title": "Map Id",
+                  "type": "integer"
+                },
+                "opened": {
+                  "$ref": "#/$defs/Signature",
+                  "description": "Positive signature of the open state, not a failed blocked check."
+                },
+                "position": {
+                  "items": {
+                    "exclusiveMaximum": 1000000.0,
+                    "exclusiveMinimum": -1000000.0,
+                    "type": "number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "title": "Position",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "hwnd",
+                "control_lease_token",
+                "map_id",
+                "position",
+                "camera_deg",
+                "landmark",
+                "blocked",
+                "opened"
+              ],
+              "title": "ObstacleView",
+              "type": "object"
+            },
             "Rectangle": {
               "additionalProperties": false,
               "properties": {
@@ -22002,6 +22159,38 @@
                 "height"
               ],
               "title": "Rectangle",
+              "type": "object"
+            },
+            "Signature": {
+              "additionalProperties": false,
+              "description": "Positive, multi-color evidence sampled from a known native-size game frame.",
+              "properties": {
+                "kind": {
+                  "const": "panel",
+                  "default": "panel",
+                  "title": "Kind",
+                  "type": "string"
+                },
+                "region": {
+                  "$ref": "#/$defs/Rectangle",
+                  "description": "Area containing only the evidence for this condition."
+                },
+                "samples": {
+                  "description": "Distinct region-local pixel samples of the expected state, all of which must match. Use a positive signature for hidden, unchecked, disabled or loaded, not a failed visible match.",
+                  "items": {
+                    "$ref": "#/$defs/ColorSample"
+                  },
+                  "maxItems": 16,
+                  "minItems": 2,
+                  "title": "Samples",
+                  "type": "array"
+                }
+              },
+              "required": [
+                "region",
+                "samples"
+              ],
+              "title": "Signature",
               "type": "object"
             },
             "_BossScreen": {
@@ -22141,6 +22330,23 @@
               "maximum": 30,
               "title": "Arrival Radius M",
               "type": "number"
+            },
+            "movement_expected": {
+              "default": false,
+              "description": "Only while manually trying to move throughout the check. Samples for 0.7 s; no input.",
+              "title": "Movement Expected",
+              "type": "boolean"
+            },
+            "obstacle_view": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ObstacleView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "off_trail_m": {
               "default": 5.0,
@@ -22378,7 +22584,7 @@
         }
       },
       {
-        "description": "Read calibrated Mechanist indicators from one foreground capture. Hidden is unknown, not zero.",
+        "description": "Read calibrated combat or Skyscale indicators from one foreground frame. Hidden is unknown, not zero.",
         "inputSchema": {
           "$defs": {
             "BarRegion": {
@@ -22656,8 +22862,16 @@
                   "title": "Name",
                   "type": "string"
                 },
+                "profession": {
+                  "default": 3,
+                  "description": "MumbleLink profession ID for on-foot readings; set with spec.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "title": "Profession",
+                  "type": "integer"
+                },
                 "profession_resource": {
-                  "description": "Mechanist Jade Mech readiness/deployment indicators.",
+                  "description": "Only for Mechanist: Jade Mech readiness/deployment indicators.",
                   "items": {
                     "$ref": "#/$defs/State_Literal__deployed____ready_to_deploy____unavailable___"
                   },
@@ -22672,6 +22886,26 @@
                   "maxItems": 15,
                   "title": "Skills",
                   "type": "array"
+                },
+                "skyscale": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Signature"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "180×100 native crop with health globe apex at (90,46); sample fixed panel landmarks."
+                },
+                "spec": {
+                  "default": 70,
+                  "description": "Exact MumbleLink spec ID for on-foot readings (0 for no elite spec); set with profession.",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "title": "Spec",
+                  "type": "integer"
                 },
                 "target": {
                   "items": {
@@ -23488,8 +23722,16 @@
                   "title": "Name",
                   "type": "string"
                 },
+                "profession": {
+                  "default": 3,
+                  "description": "MumbleLink profession ID for on-foot readings; set with spec.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "title": "Profession",
+                  "type": "integer"
+                },
                 "profession_resource": {
-                  "description": "Mechanist Jade Mech readiness/deployment indicators.",
+                  "description": "Only for Mechanist: Jade Mech readiness/deployment indicators.",
                   "items": {
                     "$ref": "#/$defs/State_Literal__deployed____ready_to_deploy____unavailable___"
                   },
@@ -23504,6 +23746,26 @@
                   "maxItems": 15,
                   "title": "Skills",
                   "type": "array"
+                },
+                "skyscale": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Signature"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "description": "180×100 native crop with health globe apex at (90,46); sample fixed panel landmarks."
+                },
+                "spec": {
+                  "default": 70,
+                  "description": "Exact MumbleLink spec ID for on-foot readings (0 for no elite spec); set with profession.",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "title": "Spec",
+                  "type": "integer"
                 },
                 "target": {
                   "items": {
@@ -24865,6 +25127,12 @@
               ],
               "title": "Mode",
               "type": "string"
+            },
+            "require_tooltip_identity": {
+              "default": false,
+              "description": "Bank: manually hover the source before and destination after, supply their item title crops and a visible empty source-grid reference. Equipment: supply the prior destination's 'Currently Equipped' tooltip as well as both current tooltips. Only tooltip crops may move between captures.",
+              "title": "Require Tooltip Identity",
+              "type": "boolean"
             },
             "response_mode": {
               "default": "compact",
@@ -37007,6 +37275,6164 @@
           "type": "object"
         },
         "name": "session_metrics",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Show full parameter help, defaults and advanced options for one listed tool. No execution.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        },
+        "name": "tool_help",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      }
+    ],
+    "gw2": [
+      {
+        "description": "List available_tools and input_capabilities for this profile. Availability does not prove delivery.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "known_schemas": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "server_info",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read focus. Stop on error; never reuse an earlier target.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "active_window",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "One key, 0–60000 ms. Holds require stable focus. Direct calls allow cancellation.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duration_ms": {
+              "default": 0,
+              "type": "integer"
+            },
+            "expected_app": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_window": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fail_on_mismatch": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "key": {
+              "type": "string"
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "key"
+          ],
+          "type": "object"
+        },
+        "name": "tap",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read held inputs, lease and backend status without sending input.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "input_status",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Emergency release, including common keys by default. Check remaining inputs.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "options": {
+              "type": "object"
+            },
+            "release_common": {
+              "default": true,
+              "type": "boolean"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "stop_all_input",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "For an ordinary lease omit enqueue and target fields. For a window use enqueue=true, target_hwnd and target_pid; when first and free, send only claim_token=data.queue.token in a separate call. No activation. Keep tokens private. Only the original owner can resume with recovery_token.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "cancel_token": {
+              "type": "string"
+            },
+            "claim_token": {
+              "type": "string"
+            },
+            "enqueue": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "owner": {
+              "default": "agent",
+              "type": "string"
+            },
+            "queue_ttl_ms": {
+              "default": 30000,
+              "maximum": 300000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "recovery_token": {
+              "type": "string"
+            },
+            "renew_token": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "target_hwnd": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "target_pid": {
+              "exclusiveMinimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "ttl_ms": {
+              "default": 30000,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "name": "control_lease_acquire",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Release and clean up. Acknowledge recovery only after manual resolution.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "acknowledge_manual_recovery": {
+              "type": "boolean"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "owner": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "recovery_operation_id": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "control_lease_release",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read public ownership and expiry; does not renew.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "control_lease_status",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Find visible windows. Refresh the HWND before any action.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "app_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "limit": {
+              "default": 80,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "visible_only": {
+              "default": true,
+              "type": "boolean"
+            },
+            "window_title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "window_list",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Request focus; recovery needs preview and explicit selection. Reobserve.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hwnd": {
+              "type": "integer"
+            },
+            "recovery": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "window_activate",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read runtime costs by tool or recover checked-action diagnostics by operation_id under the same lease.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "operation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "session_metrics",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Capture the foreground window or a crop in original pixels. Frame IDs are single-use; same_as returns no new image. If the target loses focus, expect target_mismatch. No activation.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "capture_mode": {
+              "default": "full",
+              "enum": [
+                "full",
+                "overview",
+                "delta",
+                "id_only"
+              ]
+            },
+            "hwnd": {
+              "type": "integer"
+            },
+            "options": {
+              "type": "object"
+            },
+            "region": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "observe",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Click once in physical pixels of the original observe image. For window-relative effects use effect_space=window. Distinguish input_sent from effect_verified. Never replay on timeout.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "alt": {
+              "type": "boolean"
+            },
+            "button": {
+              "default": "left",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ]
+            },
+            "compare_regions": {
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "ctrl": {
+              "type": "boolean"
+            },
+            "duration_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "effect": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            },
+            "effect_space": {
+              "default": "frame",
+              "enum": [
+                "frame",
+                "window"
+              ]
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "additionalProperties": false,
+              "properties": {
+                "height": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                "left": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "top": {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "width": {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "left",
+                "top",
+                "width",
+                "height"
+              ],
+              "type": "object"
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "id_only": {
+              "type": "boolean"
+            },
+            "options": {
+              "type": "object"
+            },
+            "poe2_stash_source": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "return_frame": {
+              "type": "boolean"
+            },
+            "return_regions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "rgb": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "settle_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shift": {
+              "type": "boolean"
+            },
+            "verify_transition": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "x",
+            "y",
+            "guard",
+            "effect",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "act_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read named window crops or compare against a landmark baseline. Returns changed crops or requests fresh evidence. No input ID.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compare_to": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hwnd": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "landmarks": {
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "regions": {
+              "items": {
+                "type": "object"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "targets": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 4,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "observe_regions",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Check one frame receipt under the same lease. Unknown never permits replay.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "include_steps": {
+              "type": "boolean"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "frame_id",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "operation_status",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Recent checked receipts for this lease; no images or text.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "operation_history",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Hover without clicks or keys. Prefer strict guards. Check image_status. Direct only.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "auto_lease": {
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": "object"
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "points": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "resume_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "retry_only": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "frame_id",
+            "points",
+            "guard",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "hover_scan",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Stop an active scan before the next point using its original frame ID. Does not undo input. Direct calls only.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "frame_id",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "operation_cancel",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read scan refs with lease or approved history by operation_id. Never actionable.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "frame_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "offset": {
+              "default": 0,
+              "type": "integer"
+            },
+            "operation_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "operation_results",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Drag once and require two unique observed landmarks to agree on a nonzero displacement. Use the returned fresh frame only on success.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "end": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": "object"
+            },
+            "landmarks": {
+              "items": {
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "start": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            }
+          },
+          "required": [
+            "frame_id",
+            "start",
+            "end",
+            "guard",
+            "landmarks",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "pan_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Move to x,y and send wheel notches. No replay.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "ctrl": {
+              "type": "boolean"
+            },
+            "direction": {
+              "enum": [
+                "up",
+                "down",
+                "left",
+                "right"
+              ]
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "id_only": {
+              "type": "boolean"
+            },
+            "interval_ms": {
+              "default": 60,
+              "maximum": 1000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "return_frame": {
+              "type": "boolean"
+            },
+            "return_regions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "settle_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "shift": {
+              "type": "boolean"
+            },
+            "steps": {
+              "default": 1,
+              "maximum": 30,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "x": {
+              "type": "integer"
+            },
+            "y": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "frame_id",
+            "x",
+            "y",
+            "direction",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "scroll_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Press a physical scan-code key with optional modifiers in the foreground window.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compare_regions": {
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "default": 60,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "id_only": {
+              "type": "boolean"
+            },
+            "key": {
+              "type": "string"
+            },
+            "modifiers": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "return_frame": {
+              "type": "boolean"
+            },
+            "return_regions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "settle_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "verify_transition": {
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "frame_id",
+            "key",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "keypress_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Type one line in the focused field. Clipboard mode overwrites the clipboard. Never sends Enter.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "clear_first": {
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "force": {
+              "type": "boolean"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "id_only": {
+              "type": "boolean"
+            },
+            "method": {
+              "default": "unicode",
+              "enum": [
+                "unicode",
+                "clipboard"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "return_frame": {
+              "type": "boolean"
+            },
+            "return_regions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "settle_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "maxLength": 4096,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "frame_id",
+            "text",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "type_text_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "One drag. Use camera for a right-button turn with a separate strict HUD guard. Verify the effect.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "button": {
+              "default": "left",
+              "enum": [
+                "left",
+                "right",
+                "middle"
+              ]
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "duration_ms": {
+              "default": 400,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "end": {
+              "type": "object"
+            },
+            "forward_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "id_only": {
+              "type": "boolean"
+            },
+            "modifier_lead_ms": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifier_tail_ms": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "modifiers": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "motion": {
+              "default": "absolute",
+              "enum": [
+                "absolute",
+                "relative",
+                "camera"
+              ]
+            },
+            "options": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "return_frame": {
+              "type": "boolean"
+            },
+            "return_regions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "settle_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "start": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "frame_id",
+            "start",
+            "end",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "drag_checked",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "1–12 steps. Use when, verify_state and skip_if_satisfied. Separate purchases and irreversible confirmations. No combat or replay.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "actions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 12,
+              "minItems": 1,
+              "type": "array"
+            },
+            "compare_regions": {
+              "type": "boolean"
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "frame_id": {
+              "type": "string"
+            },
+            "guard": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "guard_mode": {
+              "default": "strict",
+              "enum": [
+                "strict",
+                "relaxed",
+                "off"
+              ]
+            },
+            "id_only": {
+              "type": "boolean"
+            },
+            "options": {
+              "type": "object"
+            },
+            "require_effect": {
+              "type": "boolean"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "return_frame": {
+              "type": "boolean"
+            },
+            "return_regions": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "settle_ms": {
+              "default": 0,
+              "maximum": 5000,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "stop_on_error": {
+              "default": true,
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "frame_id",
+            "actions",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "action_sequence",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read named or explicit regions locally. Unknown text is not zero.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "control_lease_token": {
+              "type": "string"
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "include_uncertain_images": {
+              "default": true,
+              "type": "boolean"
+            },
+            "language": {
+              "default": "auto",
+              "enum": [
+                "auto",
+                "en",
+                "ru"
+              ]
+            },
+            "min_confidence": {
+              "default": 0.8,
+              "maximum": 1,
+              "minimum": 0.8,
+              "type": "number"
+            },
+            "regions": {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "pattern": "^[a-zA-Z0-9_.-]{1,64}$",
+                    "type": "string"
+                  }
+                ]
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "regions",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "read_regions",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Wait for observed UI conditions without sending or repeating input.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "condition": {
+              "discriminator": {
+                "mapping": {
+                  "button": "#/$defs/VisibleCondition",
+                  "checkbox": "#/$defs/VisibleCondition",
+                  "color": "#/$defs/VisibleCondition",
+                  "loading": "#/$defs/VisibleCondition",
+                  "number": "#/$defs/NumberCondition",
+                  "panel": "#/$defs/VisibleCondition",
+                  "stable": "#/$defs/StableCondition",
+                  "text": "#/$defs/TextCondition",
+                  "tooltip": "#/$defs/VisibleCondition"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "object"
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            },
+            "control_lease_token": {
+              "type": "string"
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "options": {
+              "type": "object"
+            },
+            "poll_ms": {
+              "default": 75,
+              "maximum": 1000,
+              "minimum": 25,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "condition",
+            "control_lease_token"
+          ],
+          "type": "object"
+        },
+        "name": "wait_for_state",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Inspect foreground, visual obstruction and actual mouse recipient without activation.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "hwnd": {
+              "exclusiveMaximum": 18446744073709551616,
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "x": {
+              "exclusiveMaximum": 2147483648,
+              "minimum": -2147483648,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "y": {
+              "exclusiveMaximum": 2147483648,
+              "minimum": -2147483648,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "hwnd"
+          ],
+          "type": "object"
+        },
+        "name": "window_routing",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read fresh PID-bound MumbleLink XYZ metres, avatar and camera courses and UI flags. No input.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "options": {
+              "type": "object"
+            },
+            "pid": {
+              "exclusiveMinimum": 0,
+              "maximum": 4294967295,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "pid"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_state",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Sample before, turned and stepped phases with a fresh crop. Compare avatar, camera and actual displacement.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "camera_mode": {
+              "enum": [
+                "standard",
+                "action"
+              ]
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "method": {
+              "enum": [
+                "manual",
+                "mouse",
+                "turn_key",
+                "about_face"
+              ]
+            },
+            "phase": {
+              "enum": [
+                "before",
+                "turned",
+                "stepped"
+              ]
+            },
+            "pid": {
+              "exclusiveMinimum": 0,
+              "maximum": 4294967295,
+              "type": "integer"
+            },
+            "region": {
+              "type": "object"
+            },
+            "requested_deg": {
+              "enum": [
+                -180,
+                -90,
+                -45,
+                45,
+                90,
+                180
+              ],
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "trial_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "region",
+            "phase",
+            "camera_mode",
+            "method",
+            "requested_deg"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_turn_sample",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Request Steam App 1284210 once through allowlisted Steam.exe. Does not establish game readiness.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "type": "boolean"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "name": "gw2_launch",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Record a manual walk in sections; mark jumps, mounts and transitions. No input.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "request": {
+              "properties": {
+                "action": {
+                  "enum": [
+                    "discard",
+                    "get",
+                    "import",
+                    "mark",
+                    "start",
+                    "status",
+                    "stop"
+                  ]
+                }
+              },
+              "required": [
+                "action"
+              ],
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "request"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_route_record",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Select recorded sections by destination, waypoint availability, mounts and exclusion zones.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "available_mount_indices": {
+              "items": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 32,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "avoid": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 8,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "include_unverified_imports": {
+              "type": "boolean"
+            },
+            "map_id": {
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "maxLength": 120,
+              "minLength": 1,
+              "type": "string"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "target_type": {
+              "enum": [
+                "boss",
+                "vendor",
+                "other"
+              ]
+            },
+            "unlocked_waypoints": {
+              "items": {
+                "maxLength": 120,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "name",
+            "target_type"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_route_plan",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Report progress, deviation and arrival evidence without moving the player.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "arrival_height_m": {
+              "default": 1.5,
+              "exclusiveMinimum": 0,
+              "maximum": 10,
+              "type": "number"
+            },
+            "arrival_radius_m": {
+              "default": 4.0,
+              "exclusiveMinimum": 0,
+              "maximum": 30,
+              "type": "number"
+            },
+            "movement_expected": {
+              "type": "boolean"
+            },
+            "obstacle_view": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "off_trail_m": {
+              "default": 5.0,
+              "exclusiveMinimum": 0,
+              "maximum": 50,
+              "type": "number"
+            },
+            "pid": {
+              "exclusiveMinimum": 0,
+              "maximum": 4294967295,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "route_id": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "screen_evidence": {
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "section_index": {
+              "exclusiveMaximum": 64,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "route_id",
+            "section_index",
+            "pid"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_route_guidance",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Export recorded sections as a Blish HUD Pathing pack.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "default": "blish",
+              "enum": [
+                "blish",
+                "route_json"
+              ]
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "route_id": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "route_id"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_route_export",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Read calibrated combat or Skyscale indicators from one foreground frame. Hidden is unknown, not zero.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "include_frame": {
+              "type": "boolean"
+            },
+            "language": {
+              "default": "auto",
+              "enum": [
+                "auto",
+                "en",
+                "ru"
+              ]
+            },
+            "layouts": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 6,
+              "minItems": 1,
+              "type": "array"
+            },
+            "options": {
+              "type": "object"
+            },
+            "pid": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "layouts"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_hud",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Wait for destination evidence and playable HUD; loading text alone is insufficient.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "destination": {
+              "type": "object"
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "include_frame": {
+              "default": true,
+              "type": "boolean"
+            },
+            "layouts": {
+              "items": {
+                "type": "object"
+              },
+              "maxItems": 6,
+              "minItems": 1,
+              "type": "array"
+            },
+            "options": {
+              "type": "object"
+            },
+            "pid": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "poll_ms": {
+              "default": 150,
+              "maximum": 1000,
+              "minimum": 50,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "return_on_loading": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "hwnd",
+            "pid",
+            "layouts",
+            "destination"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_wait_transition",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Review paired Trading Post fields after blur, quantity, price ceiling and offer tiers. Never buys.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compare_to": {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "item": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "layout": {
+              "type": "object"
+            },
+            "max_total_copper": {
+              "maximum": 999999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "max_unit_copper": {
+              "maximum": 999999999,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "quantity": {
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "layout",
+            "item",
+            "quantity",
+            "max_unit_copper",
+            "max_total_copper"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_trading_post_review",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Compare slot selection and replacement warning before confirmation. Never upgrades.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compare_to": {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "equipment": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "layout": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "upgrade": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "hwnd",
+            "layout",
+            "equipment",
+            "upgrade"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_upgrade_review",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Compare both slots, panel and filters; hidden items are not empty slots.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compare_to": {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_filter": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_slot": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expected_template": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "item": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "layout": {
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "bank",
+                "equipment"
+              ]
+            },
+            "require_tooltip_identity": {
+              "type": "boolean"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            },
+            "source_item": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "layout",
+            "mode",
+            "item"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_slots_review",
+        "outputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compatibility": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "data": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "error": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "image": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "lease_remaining_ms": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "payload": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "status": {
+              "enum": [
+                "ok",
+                "error",
+                "unavailable",
+                "policy_denied",
+                "not_implemented"
+              ],
+              "type": "string"
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "tool": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "tool",
+            "status",
+            "data"
+          ],
+          "type": "object"
+        }
+      },
+      {
+        "description": "Compare preview model and window position against calibrated views.",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "compare_to": {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "hwnd": {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            "layout": {
+              "type": "object"
+            },
+            "response_mode": {
+              "default": "compact",
+              "enum": [
+                "minimal",
+                "compact",
+                "full"
+              ]
+            }
+          },
+          "required": [
+            "hwnd",
+            "layout"
+          ],
+          "type": "object"
+        },
+        "name": "gw2_preview_review",
         "outputSchema": {
           "additionalProperties": false,
           "properties": {

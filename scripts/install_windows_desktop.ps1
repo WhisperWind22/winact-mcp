@@ -16,7 +16,7 @@ param(
     [switch]$StageOnly,
     [string]$RollbackBackup,
     [string[]]$Extensions = @(),
-    [ValidateSet('full','desktop','observe','poe2','wow','diagnostics')]
+    [ValidateSet('full','desktop','observe','poe2','gw2','wow','diagnostics')]
     [string]$ToolProfile = 'full'
 )
 $ErrorActionPreference = 'Stop'

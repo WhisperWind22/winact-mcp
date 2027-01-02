@@ -46,6 +46,7 @@ def test_doctor_does_not_import_runtime_composition_or_claim_desktop(monkeypatch
 @pytest.mark.parametrize(("profile", "gates"), [
     ("full", set()), ("desktop", set()), ("observe", set()), ("diagnostics", set()),
     ("poe2", {"poe2", "inventory", "checked"}), ("wow", {"wow"}),
+    ("gw2", {"gw2", "checked"}),
 ])
 def test_profile_forwarded_and_cli_owns_entire_lifetime(
     monkeypatch, transport, profile, gates

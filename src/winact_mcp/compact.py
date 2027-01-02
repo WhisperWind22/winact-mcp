@@ -164,6 +164,12 @@ def _reply_data(name: str, data: dict[str, Any], minimal: bool, token: str | Non
                 metrics: SessionMetrics) -> dict[str, Any]:
     if minimal and name == "gw2_state":
         return {k: v for k, v in data.items() if k not in {"avatar_front", "camera_front", "tick_changed_at"}}
+    if minimal and name == "gw2_route_record" and "points" in data:
+        columns = ("position", "elapsed_s", "tick", "mount_index", "marks")
+        short = {k: v for k, v in data.items() if k != "points"}
+        short["point_columns"] = columns
+        short["point_rows"] = [[row[k] for k in columns] for row in data["points"]]
+        return short
     if minimal and name == "gw2_hud" and "fields" in data:
         # A single frame timestamps every reading. Keep unknowns, reasons and partial evidence.
         fields = {
@@ -520,6 +526,14 @@ class CompactMCP(LeaseMCP):
                                           "items": {"type": "object"}, "description": "See tool_help(name)."}
                     if "guard" in visible:
                         visible["guard"] = {"type": ["object", "null"]}
+                elif tool.name == "gw2_route_record":
+                    # One generic object per union arm would make every request match
+                    # multiple oneOf branches after removing definitions in brief mode.
+                    tags = visible["request"]["discriminator"]["mapping"]
+                    visible["request"] = {"type": "object", "required": ["action"],
+                                          "properties": {"action": {"enum": list(tags)}}}
+                elif tool.name == "gw2_route_guidance":
+                    visible["screen_evidence"] = {"type": ["object", "null"]}
                 elif tool.name == "act_checked":
                     # Keep required rectangles usable in discovery without expanding
                     # the definitions of unrelated models.

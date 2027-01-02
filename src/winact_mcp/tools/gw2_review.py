@@ -80,7 +80,11 @@ def _compare(before: review.Observation, current: review.Observation, old: revie
     if isinstance(layout, review.PreviewLayout) and isinstance(old, review.PreviewLayout):
         return review.preview_review(before, current, old, layout)
     if layout != old:
-        raise FrameRefusal("review_layout_changed")
+        tooltip_fields = {"source": {"tooltip"}, "destination": {"tooltip"}}
+        if not (isinstance(layout, review.SlotsLayout) and isinstance(old, review.SlotsLayout)
+                and intent["require_tooltip_identity"]
+                and layout.model_dump(exclude=tooltip_fields) == old.model_dump(exclude=tooltip_fields)):
+            raise FrameRefusal("review_layout_changed")
     if isinstance(layout, review.UpgradeLayout):
         return review.upgrade_review(before, current, layout, **intent)
     return review.slots_review(before, current, cast(review.SlotsLayout, layout), **intent)
@@ -208,10 +212,17 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
     def gw2_slots_review(hwnd: Hwnd, layout: review.SlotsLayout, mode: review.Mode, item: review.Item,
                          source_item: review.Item | None = None, expected_slot: review.Item | None = None,
                          expected_template: review.Item | None = None, expected_filter: review.Item | None = None,
-                         compare_to: ReviewId | None = None) -> ImageToolResultEnvelope:
+                         compare_to: ReviewId | None = None,
+                         require_tooltip_identity: Annotated[bool, Field(description=(
+                             "Bank: manually hover the source before and destination after, supply their item title crops "
+                             "and a visible empty source-grid reference. Equipment: supply the prior destination's "
+                             "'Currently Equipped' tooltip as well as both current tooltips. "
+                             "Only tooltip crops may move between captures."
+                         ))] = False) -> ImageToolResultEnvelope:
         """Compare fresh pairs of bank or equipment slots; missing or obscured evidence remains unknown."""
         return run("gw2_slots_review", hwnd, layout, compare_to, mode=mode, item=item, source_item=source_item,
-                   expected_slot=expected_slot, expected_template=expected_template, expected_filter=expected_filter)
+                   expected_slot=expected_slot, expected_template=expected_template, expected_filter=expected_filter,
+                   require_tooltip_identity=require_tooltip_identity)
 
     def gw2_preview_review(hwnd: Hwnd, layout: review.PreviewLayout,
                            compare_to: ReviewId | None = None) -> ImageToolResultEnvelope:

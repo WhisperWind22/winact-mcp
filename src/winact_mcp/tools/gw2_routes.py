@@ -20,6 +20,7 @@ from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import FrameRefusal, Rectangle
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
+from winact_mcp.tools.gw2_obstacles import ObstacleView, observe_obstacle
 from winact_mcp.tools.vision import _lease_check, _target
 
 _Pid = Annotated[StrictInt, Field(gt=0, le=0xffffffff, description="GW2 process ID as reported by WinAct.")]
@@ -223,10 +224,11 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
         unlocked_waypoints: Annotated[list[routes.Name], Field(max_length=64, description="Waypoint names you have confirmed unlocked and usable.")] | None = None,
         map_id: Annotated[routes.MapId, Field(description="Optional destination map filter.")] | None = None,
         include_unverified_imports: Annotated[StrictBool, Field(description="Allow recommendations from unverified imported trails.")] = False,
+        avoid: Annotated[list[routes.ExclusionZone], Field(max_length=8, description="Exclude recorded segments touching these map-specific XYZ spheres.")] | None = None,
     ) -> ToolResultEnvelope:
         """Find recorded routes by destination name/type. Never interpolate a route or assume a Waypoint is unlocked."""
         return reply("gw2_route_plan", {}, lambda: store.plan(name, target_type, available_mount_indices or [],
-                                                            unlocked_waypoints or [], map_id, include_unverified_imports))
+                                                            unlocked_waypoints or [], map_id, include_unverified_imports, avoid))
 
     def gw2_route_guidance(
         route_id: _Id,
@@ -239,6 +241,7 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
         movement_expected: Annotated[StrictBool, Field(
             description="Only while manually trying to move throughout the check. Samples for 0.7 s; no input."
         )] = False,
+        obstacle_view: ObstacleView | None = None,
     ) -> ToolResultEnvelope:
         """Read fresh position, advise along one known trail section, and independently verify arrival evidence."""
         def run() -> dict[str, Any]:
@@ -262,12 +265,21 @@ def handlers(ctx: ToolContext) -> dict[str, ToolHandler]:
             if movement_expected:
                 check = routes.movement_check(before, middle, after, result)
                 result["movement_check"] = check
-                if check == "possible_obstruction":
-                    result.pop("next_leg")
-                    result["alternatives"] = store.detours(route, after)
-                    result["hint"] = ("Check the scene. No collision confirmed. Alternatives start at their recorded "
-                                      "origins; backtrack only by a known safe path.")
             within = result["position_evidence"]["status"] == "within_tolerance"
+            blocked = False
+            if obstacle_view is not None:
+                evidence = (observe_obstacle(ctx, obstacle_view, after)
+                            if result["guidance_status"] == "on_trail" and not within else
+                            {"status": "unknown", "reason": "not_on_active_leg"})
+                result["obstacle_evidence"] = evidence
+                blocked = evidence["status"] == "blocked"
+                if evidence["status"] != "opened":
+                    result.pop("next_leg", None)
+            if blocked or result.get("movement_check") == "possible_obstruction":
+                result.pop("next_leg", None)
+                result["alternatives"] = store.detours(route, after)
+                result["hint"] = ("Check the scene. No collision confirmed. Alternatives start at their recorded "
+                                  "origins; backtrack only by a known safe path.")
             if screen_evidence is not None and within:
                 visual = _screen_evidence(ctx, pid, screen_evidence, route, arrival_radius_m, arrival_height_m)
             else:

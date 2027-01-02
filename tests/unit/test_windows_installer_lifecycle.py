@@ -43,7 +43,7 @@ $failed=$false
 try {Get-DesktopExtensionArguments @() $stamp} catch {$failed=$true}
 if(-not $failed){throw 'unexpected extension and profile mix'}
 $EnableWow=$false
-foreach($ToolProfile in @('poe2','desktop','diagnostics','wow','observe')){
+foreach($ToolProfile in @('poe2','gw2','desktop','diagnostics','wow','observe')){
     if((Get-DesktopExtensionArguments @() $stamp) -cne " --tool-profile $ToolProfile"){throw 'wrong profile'}
 }
 $ToolProfile='full'

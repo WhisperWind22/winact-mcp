@@ -1,4 +1,5 @@
 from contextlib import nullcontext
+from dataclasses import replace
 from io import BytesIO
 import struct
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from winact_mcp.extensions import gw2_routes as routes
+from winact_mcp.tools import gw2_obstacles
 from winact_mcp.tools import gw2_routes as tools
 from winact_mcp.tools.context import ToolContext
 
@@ -161,6 +163,62 @@ def test_record_stop_refreshes_endpoint_and_export_can_be_imported(monkeypatch):
     portable["sections"][0]["points"][-1]["position"] = [float("nan"), 1., 2.]
     with pytest.raises(ValidationError):
         tools._Import(action="import", route=portable)
+
+
+def test_avoidance_checks_entire_segments_in_three_dimensions():
+    store = routes.RouteStore()
+    for name, height in (("blocked", 1.), ("above", 5.)):
+        route = routes.Route(name, "Ridge", "other", "Start", 7, 10., status="completed", destination_attested=True)
+        route.accept(observation(1, y=height))
+        route.accept(observation(11, y=height, tick=2))
+        store._routes[name] = route
+    plan = tools.handlers(ToolContext(backends={"gw2_routes": store}))["gw2_route_plan"]
+    zones = [routes.ExclusionZone(map_id=16, position=[6., 5., 1.], radius_m=2.),
+             routes.ExclusionZone(map_id=15, position=[6., 2., 1.], radius_m=1.)]
+    data = plan("Ridge", "other", unlocked_waypoints=["Start"], avoid=zones).data
+    assert data["recommended_route_id"] == "above"
+    assert data["candidates"][1]["sections"][0]["intersecting_zones"] == [1]
+    zones.append(routes.ExclusionZone(map_id=15, position=[1., 5., 1.], radius_m=.5))
+    assert plan("Ridge", "other", unlocked_waypoints=["Start"], avoid=zones).data["recommended_route_id"] is None
+
+
+@pytest.mark.parametrize(("anchor", "door", "end_x", "expected"), [
+    (True, 255, 3., "opened"), (True, 0, 3., "blocked"), (True, 90, 3., "unknown"),
+    (False, 255, 3., "unknown"), (True, 255, 3.5, "unknown"),
+])
+def test_gate_requires_positive_scene_match_and_stationary_view(monkeypatch, anchor, door, end_x, expected):
+    def signature(left, red):
+        return dict(region=dict(left=left, top=10, width=2, height=1),
+                    samples=[dict(x=0, y=0, rgb=[red, 0, 0]), dict(x=1, y=0, rgb=[0, 255, 0])])
+
+    view = gw2_obstacles.ObstacleView(hwnd=42, control_lease_token="test", position=[3, 1, 1], map_id=15,
+                                       camera_deg=359., landmark=signature(10, 100),
+                                       blocked=signature(14, 0), opened=signature(14, 255))
+    store = routes.RouteStore()
+    route = routes.Route("test", "Gate", "other", None, 7, 10.)
+    route.accept(observation(1))
+    route.accept(observation(11, tick=2))
+    imported = store.restore(routes.PortableRoute.model_validate(route.portable()))
+    rows = iter(replace(observation(x, tick=i), movement_context=True, camera_heading=1.)
+                for i, x in enumerate([3., 3., end_x], 1))
+    monkeypatch.setattr(routes, "sample", lambda *_: next(rows))
+    monkeypatch.setattr(tools.time, "sleep", lambda _: None)
+    pixels = np.zeros((1, 6, 3), dtype=np.uint8)
+    pixels[0, 0, 0] = 100 if anchor else 0
+    pixels[0, 4, 0] = door
+    pixels[0, [1, 5], 1] = 255
+    frame = SimpleNamespace(pixels=pixels, window=SimpleNamespace(pid=7, process="Gw2-64.exe"), captured_at=10.5,
+                            check_age=lambda: None, screen=lambda point: point)
+    lease = SimpleNamespace(operation=nullcontext, check_expiry=lambda: None, validate=lambda **_: {"ok": True})
+    monkeypatch.setattr(tools.inputs, "lease", lambda _: lease)
+    target = SimpleNamespace(observe=lambda *_args, **_kwargs: frame, check=lambda *_: None)
+    monkeypatch.setattr(gw2_obstacles, "_target", lambda _: target)
+    guide = tools.handlers(ToolContext(backends={"gw2_routes": store}))["gw2_route_guidance"]
+    result = guide(imported["route_id"], 0, 7, obstacle_view=view).data
+    assert result["obstacle_evidence"]["status"] == expected
+    assert ("next_leg" in result) == (expected == "opened")
+    assert ("alternatives" in result) == (expected == "blocked")
+    assert result["input_sent"] is False
 
 
 def test_stale_telemetry_cannot_confirm_arrival(monkeypatch):

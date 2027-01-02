@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal
 
-TOOL_PROFILES = ("full", "desktop", "observe", "poe2", "wow", "diagnostics")
+TOOL_PROFILES = ("full", "desktop", "observe", "poe2", "gw2", "wow", "diagnostics")
 COMPACT_PROFILES = frozenset(TOOL_PROFILES) - {"full", "observe"}
 ExtensionGate = Literal["wow", "ufo", "native", "semantic", "checked", "inventory", "poe2", "gw2"]
 
@@ -187,7 +187,7 @@ _BUILTINS = (
     ),
     BuiltinExtension(
         "gw2", includes=("checked",), desktop_install=True,
-        policy=AddedToolPolicy("winact_mcp.tools.gw2", "opt-in full profile",
+        policy=AddedToolPolicy("winact_mcp.tools.gw2", "opt-in full or gw2 profile",
                                "explicit opt-in; telemetry never authorizes input; launch requires policy and allowlist",
                                "additive GW2 observations", "Windows and GW2"),
         tools=(
@@ -195,10 +195,10 @@ _BUILTINS = (
             ExtensionTool("gw2_turn_sample", "Sample before, turned and stepped phases with a fresh crop. Compare avatar, camera and actual displacement.", 100040, "capture", read_only=True, image=True),
             ExtensionTool("gw2_launch", "Request Steam App 1284210 once through allowlisted Steam.exe. Does not establish game readiness.", 100041),
             ExtensionTool("gw2_route_record", "Record a manual walk in sections; mark jumps, mounts and transitions. No input.", 100042, "analysis"),
-            ExtensionTool("gw2_route_plan", "Select recorded sections by destination, waypoint availability and mounts.", 100043, "analysis", read_only=True),
+            ExtensionTool("gw2_route_plan", "Select recorded sections by destination, waypoint availability, mounts and exclusion zones.", 100043, "analysis", read_only=True),
             ExtensionTool("gw2_route_guidance", "Report progress, deviation and arrival evidence without moving the player.", 100044, "analysis", read_only=True),
             ExtensionTool("gw2_route_export", "Export recorded sections as a Blish HUD Pathing pack.", 100045, "analysis", read_only=True),
-            ExtensionTool("gw2_hud", "Read calibrated Mechanist indicators from one foreground capture. Hidden is unknown, not zero.", 100046, "capture", read_only=True, image=True),
+            ExtensionTool("gw2_hud", "Read calibrated combat or Skyscale indicators from one foreground frame. Hidden is unknown, not zero.", 100046, "capture", read_only=True, image=True),
             ExtensionTool("gw2_wait_transition", "Wait for destination evidence and playable HUD; loading text alone is insufficient.", 100047, "capture", read_only=True, image=True),
             ExtensionTool("gw2_trading_post_review", "Review paired Trading Post fields after blur, quantity, price ceiling and offer tiers. Never buys.", 100048, "capture", read_only=True, image=True),
             ExtensionTool("gw2_upgrade_review", "Compare slot selection and replacement warning before confirmation. Never upgrades.", 100049, "capture", read_only=True, image=True),

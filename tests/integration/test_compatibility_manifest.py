@@ -69,7 +69,7 @@ def test_manifest_build_is_deterministic() -> None:
 
 def test_compact_profiles_are_captured_in_compatibility_manifest() -> None:
     manifest = build_manifest()
-    for mode in ("desktop", "observe", "poe2", "wow_profile", "diagnostics"):
+    for mode in ("desktop", "observe", "poe2", "gw2", "wow_profile", "diagnostics"):
         assert len(manifest["exposure_modes"][mode]) == _expected_count(mode)
 
 

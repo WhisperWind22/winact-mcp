@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import json
 import math
 import struct
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,6 +72,122 @@ def test_probe_explains_mapping_failure_without_leaking_host_details(monkeypatch
     monkeypatch.setattr(link.sys, 'platform', 'win32')
     assert link._read_state(51, 100, diagnostic=True) == {'status': 'unavailable', 'reason': reason}
     assert link.read_state(51) == {'status': 'unavailable'}
+
+
+def readiness_apis(monkeypatch, windows, foreground, bounds, *, enumerated=True):
+    def enum_windows(visit, lparam):
+        for hwnd in windows:
+            if not visit(hwnd, lparam):
+                return 0
+        return enumerated
+
+    def owner(hwnd, out):
+        if windows[hwnd][0] is None:
+            return 0
+        out._obj.value = windows[hwnd][0]
+        return 1
+
+    def client_rect(hwnd, out):
+        if hwnd not in bounds:
+            return 0
+        out._obj.left, out._obj.top, out._obj.right, out._obj.bottom = bounds[hwnd]
+        return 1
+
+    user = SimpleNamespace(
+        EnumWindows=enum_windows,
+        GetWindowThreadProcessId=owner,
+        IsWindowVisible=lambda hwnd: windows[hwnd][1],
+        IsIconic=lambda hwnd: windows[hwnd][2],
+        GetClientRect=client_rect,
+        GetForegroundWindow=lambda: foreground,
+    )
+    ntdll = SimpleNamespace(wine_get_version=object())
+
+    def dll(name):
+        return {'ntdll': ntdll, 'user32': user}[name]
+
+    monkeypatch.setattr(link.sys, 'platform', 'win32')
+    monkeypatch.setattr(link.ctypes, 'WinDLL', dll, raising=False)
+    monkeypatch.setattr(link.ctypes, 'WINFUNCTYPE', link.ctypes.CFUNCTYPE, raising=False)
+
+
+def test_optional_readiness_checks_pid_and_redacts_telemetry(monkeypatch, capsys):
+    hwnd = 0x100000001 if link.ctypes.sizeof(link.ctypes.c_void_p) == 8 else 1
+    readiness_apis(monkeypatch,
+                   {hwnd: (51, True, False), 2: (51, False, False), 3: (51, True, True),
+                    4: (52, True, False)},
+                   hwnd, {hwnd: (10, 20, 1010, 720), 4: (0, 0, 1920, 1080)})
+    feed(monkeypatch, record(0xffffffff), record(0))
+    assert link._main(['--readiness', '51']) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        'wine': True,
+        'window': {'visible': True, 'client_size': [1000, 700], 'foreground': True},
+        'mumblelink': {'status': 'ok', 'tick': 0},
+    }
+
+
+def test_default_probe_keeps_legacy_output_without_window_queries(monkeypatch, capsys):
+    def unexpected_dll(*args):
+        pytest.fail('legacy probe queried desktop APIs')
+
+    monkeypatch.setattr(link.ctypes, 'WinDLL', unexpected_dll, raising=False)
+    feed(monkeypatch, record(3), record(4))
+    assert link._main(['51']) == 0
+    assert json.loads(capsys.readouterr().out) == {'status': 'ok', 'process_id': 51, 'tick': 4, 'map_id': 15}
+
+
+@pytest.mark.parametrize('windows,foreground,bounds,enumerated,expected', [
+    ({1: (52, True, False), 2: (51, False, False), 3: (51, True, True)}, 1, {}, True,
+     (False, None, False)),
+    ({1: (51, True, False), 2: (52, True, False)}, 2, {1: (0, 0, 800, 600)}, True,
+     (True, [800, 600], False)),
+    ({1: (51, True, False), 2: (51, True, False)}, 1, {1: (0, 0, 800, 600)}, True,
+     (True, None, True)),
+    ({1: (None, True, False)}, 1, {}, True, (None, None, None)),
+    ({1: (51, True, False), 2: (None, True, False)}, 0, {1: (0, 0, 800, 600)}, True,
+     (True, None, None)),
+    ({1: (51, True, False)}, 0, {}, True, (True, None, None)),
+    ({1: (51, True, False)}, 0, {1: (0, 0, 800, 0)}, True, (True, None, None)),
+    ({1: (51, True, False)}, 1, {1: (0, 0, 800, 600)}, False, (None, None, True)),
+])
+def test_window_readiness_preserves_independent_unknowns(
+        monkeypatch, windows, foreground, bounds, enumerated, expected):
+    readiness_apis(monkeypatch, windows, foreground, bounds, enumerated=enumerated)
+    assert link._window_probe(51) == dict(zip(('visible', 'client_size', 'foreground'), expected))
+
+
+@pytest.mark.parametrize('platform,wine', [('linux', None), ('win32', False), ('win32', None)])
+def test_readiness_keeps_wine_separate_from_loading_and_unavailable_window(monkeypatch, capsys, platform, wine):
+    def dll(name):
+        if name == 'ntdll' and wine is False:
+            return SimpleNamespace()
+        raise OSError('private host path')
+
+    monkeypatch.setattr(link.sys, 'platform', platform)
+    monkeypatch.setattr(link.ctypes, 'WinDLL', dll, raising=False)
+    feed(monkeypatch, record(3, map_id=0), record(4, map_id=0))
+    assert link._main(['51', '--readiness']) == 1
+    captured = capsys.readouterr()
+    assert not captured.err
+    assert json.loads(captured.out) == {
+        'wine': wine,
+        'window': {'visible': None, 'client_size': None, 'foreground': None},
+        'mumblelink': {'status': 'loading', 'tick': 4},
+    }
+
+
+def test_readiness_does_not_expose_mismatched_mapping_tick(monkeypatch, capsys):
+    readiness_apis(monkeypatch, {}, 0, {})
+    feed(monkeypatch, record(938, pid=52))
+    assert link._main(['51', '--readiness']) == 1
+    assert json.loads(capsys.readouterr().out)['mumblelink'] == {'status': 'target_mismatch', 'tick': None}
+
+
+def test_probe_errors_do_not_echo_invalid_values(capsys):
+    with pytest.raises(SystemExit) as error:
+        link._main(['private-host-path'])
+    assert error.value.code == 2
+    assert 'private-host-path' not in capsys.readouterr().err
 
 
 def state(i, heading=0, camera=0, position=(0, 0, 0), mount=0):

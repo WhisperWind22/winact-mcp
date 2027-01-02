@@ -24,7 +24,7 @@ Text-only clients should explicitly request `response_mode: "full"`.
 Tool selection also restricts batch dispatch. Profiles do not grant permissions
 or make a read/screenshot private from the client.
 
-The production CLI's `full`, `desktop`, `wow` and `poe2` processes reserve desktop
+The production CLI's `full`, `desktop`, `wow`, `gw2` and `poe2` processes reserve desktop
 ownership for their lifetime; stop an existing controlling server before starting
 another. `observe` and `diagnostics` do not reserve control. This gate coordinates cooperating
 CLI servers; it does not prevent manual input, unrelated software or arbitrary
@@ -519,7 +519,10 @@ does not prevent manual focus changes.
 
 ## Guild Wars 2
 
-Use `--tool-profile full --extension gw2` on Windows. These tools do not play
+On Windows use `--tool-profile gw2` for compact discovery, checked actions and
+GW2 tools. Call `tool_help` for nested layouts and optional settings. Use
+`--tool-profile full --extension gw2` for flat arguments, additional games
+or desktop tools like `key_down` and `key_up`. These tools do not play
 a route, teleport, fight, buy or confirm upgrades. Keep one operator, work in
 open-world PvE, and check the game's third-party software rules. Only request
 individual supervised gestures when authorized.
@@ -538,6 +541,11 @@ character, use Windows Python 3.11+ and the game's Windows PID, not the macOS PI
 set PYTHONPATH=src
 python -S -m winact_mcp.extensions.gw2_state 1234
 ```
+
+Add `--readiness` after the PID to report Wine detection, visible non-minimized
+window, client dimensions and foreground ownership separately from telemetry.
+Unknowns are null. Wine detection alone cannot identify CrossOver or prove
+input works. Exit status still reflects MumbleLink, not window readiness.
 
 This read-only probe needs no MCP installation, API key or network listener.
 Success requires the existing named mapping and an advancing tick for that PID.
@@ -591,7 +599,14 @@ was confirmed. Do not infer a position or game readiness from either.
 * Start `gw2_route_record` with e.g. `{"request":{"action":"start","pid":1234,"target_name":"Shadow Behemoth","target_type":"boss","waypoint":"Phinney Waypoint"}}`.
   Walk manually. Use `mark` with `kind=jump` or `transition`, then `stop` with
   the returned `route_id` and `reached_destination`. Loading breaks the trail.
+  For paged `get`, `response_mode: "minimal"` replaces repeated point keys
+  with `point_columns` and `point_rows`. Follow `next_offset` as usual.
   Use `gw2_route_plan` with name, type, known mounts and unlocked waypoints.
+  Optional `avoid` takes up to eight spheres, e.g.
+  `[{"map_id":28,"position":[10,5,30],"radius_m":3}]`. A section intersecting
+  a zone on that map is unsuitable, including between samples. Check the
+  zero-based `intersecting_zones` indices. A route above a zone may pass;
+  this is 3D distance, not a terrain scan.
   `gw2_route_guidance(route_id, section_index, pid)` gives hints on that section
   only. On trail with the recorded mount, `next_leg` gives horizontal distance,
   signed `rise_m` and `bearing_deg` to the next recorded cue. `avatar_turn_deg`
@@ -608,6 +623,13 @@ was confirmed. Do not infer a position or game readiness from either.
   local recordings to the same attested target, with matching endpoints
   within 2 m and no segment within 2 m of the stop. Check required mounts
   and return to the recorded start by a known path. No shortcut is inferred.
+  `obstacle_view` optionally checks a known door or obstruction: supply `hwnd`,
+  a current `control_lease_token`, `map_id`, XYZ `position`, `camera_deg` and
+  three native pixel signatures (`landmark`, `blocked`, `opened`). Calibrate
+  the last two on the same crop, separately from the fixed scene landmark.
+  Stand still within 1 m and 3° of the view. Only a positive open match retains
+  the leg hint; `unknown` and `blocked` suppress it. `opened` does not prove
+  the rest of the path is safe. No scene images are returned.
   Position, radius and height establish location, not an event or NPC;
   supply `screen_evidence` for the event or both vendor name and prompt.
   Use `gw2_route_export(format=blish)` and decode `data_base64` into the
@@ -622,7 +644,11 @@ was confirmed. Do not infer a position or game readiness from either.
   is not the mount panel. `combat_readout.coverage` summarizes basic visibility:
   health, downed state, endurance, target presence (and name if selected),
   configured skill slots, mech state, combat and focus/competitive flags.
-  `partial` lists missing evidence; `unavailable` explains why the on-foot
+  Defaults target Mechanist (`profession=3`, `spec=70`). Supply both IDs in
+  the layout for another profession, e.g. `profession=8`, `spec=0` for core
+  Necromancer. An exact match is required for on-foot readings. Only Mechanist
+  has a profession resource reader; other professions report partial coverage.
+  `partial` lists missing evidence and `missing_reasons`; `unavailable` explains why the on-foot
   layout cannot be used. Check warnings separately. `complete` can mean no
   target and every configured skill on cooldown. It does not establish range,
   hostility, line of sight or permission to act. Barrier, effects and defiance
@@ -649,7 +675,11 @@ was confirmed. Do not infer a position or game readiness from either.
   tiers after manual blur. `gw2_upgrade_review` needs an explicitly selected
   unused slot, parked cursor and cleared replacement warning. `gw2_slots_review`
   compares both slots, mode, filters and equipment template; a collapsed bag
-  is not empty. `gw2_preview_review` separates model change from window movement;
+  is not empty. With `require_tooltip_identity=true`, show the source name
+  before and the destination name after a bank transfer; provide an empty-cell
+  reference. For equipment, show both `Currently Equipped` tooltips before
+  and after. Matching names do not establish unique instance or stack count.
+  `gw2_preview_review` separates model change from window movement;
   confirm orientation visually against the manual reference. These English UI
   checks can block a recommendation, never authorize a click. A generic click
   is not bound to a review. After a purchase verify Success, delivery and balance;
@@ -1147,8 +1177,10 @@ of the known armed tool. Provide `layout` with the exact item and disjoint
 title, numeric stack/socket counts, in-game indicator and known clear reference;
 include an empty stack reference for a disappearing last orb. After a separate
 authorized `act_checked`, call again with a fresh `frame_id` and the original
-`click_frame_id`. Only one more socket, one fewer orb, clear mode and a sent
-receipt verify the transition. If numeric evidence is unavailable or a cursor
+`click_frame_id`. Only one more socket, one fewer orb, clear mode and a completed
+click receipt verify the transition. `verified=false` does not mean the orb
+was not spent. Keep the original `click_frame_id` for later observations.
+If numeric evidence is unavailable or a cursor
 icon is not captured, inspect manually. Repeat observations, **not** the spend.
 
 `scripts/poe2_support_roundtrip.py --help` describes the supervised native

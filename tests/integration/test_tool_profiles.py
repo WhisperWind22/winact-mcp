@@ -41,6 +41,7 @@ def test_desktop_profile_contains_control_and_cleanup_without_extensions_or_file
 
 @pytest.mark.parametrize(("profile", "gates"), [
     ("poe2", {"poe2", "inventory", "checked"}), ("wow", {"wow"}),
+    ("gw2", {"gw2", "checked"}),
 ])
 def test_game_profile_opts_into_only_its_own_tools_and_dependencies(profile, gates):
     names = {tool.name for tool in asyncio.run(_tools(profile))}
@@ -53,7 +54,7 @@ def test_game_profile_opts_into_only_its_own_tools_and_dependencies(profile, gat
     for gate, extension in BUILTIN_EXTENSIONS.items():
         for tool in extension.tools:
             assert (tool.name in names) == (gate in gates)
-    if profile == "poe2":
+    if profile in {"poe2", "gw2"}:
         assert {"click", "drag", "hotkey", "type_text"}.isdisjoint(names)
     else:
         assert {"screenshot", "click", "hotkey", "mouse_move_relative"} <= names
@@ -103,7 +104,7 @@ def test_optional_extension_does_not_escape_selected_profile() -> None:
 def test_semantic_opt_in_cannot_be_served_over_http_or_sse() -> None:
     extensions = frozenset({"semantic"})
     for transport, profile in (("streamable-http", "observe"), ("sse", "observe"), ("stdio", "full"),
-                               ("stdio", "poe2"), ("stdio", "wow"), ("stdio", "diagnostics")):
+                               ("stdio", "poe2"), ("stdio", "gw2"), ("stdio", "wow"), ("stdio", "diagnostics")):
         with pytest.raises(ValueError, match="semantic_requires_stdio_observe"):
             create_app(AppConfig(transport=transport, tool_profile=profile, enabled_extensions=extensions))
     app = create_app(AppConfig(transport="stdio", tool_profile="observe", enabled_extensions=extensions))

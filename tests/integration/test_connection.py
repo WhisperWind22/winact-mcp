@@ -134,7 +134,7 @@ def test_check_uses_one_read_only_tool_and_lists_all_pages(endpoint, capsys, cap
     assert calls[2][2] == {"name": "server_info", "arguments": {}}
 
 
-@pytest.mark.parametrize("profile", ["desktop", "poe2", "wow", "diagnostics"])
+@pytest.mark.parametrize("profile", ["desktop", "poe2", "gw2", "wow", "diagnostics"])
 def test_probe_identifies_live_compact_surfaces_and_item_metadata(profile):
     async def scenario():
         app = create_app(AppConfig(tool_profile=profile))

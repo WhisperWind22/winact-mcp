@@ -233,14 +233,18 @@ def _field(obs: Observation, name: str) -> Any:
     return obs.fields[name]["value"]
 
 
-def _matches_item(value: Any, item: str, *, equipped: bool = False) -> bool:
+def _equipped_item(value: Any) -> str | None:
     if not isinstance(value, str):
-        return False
-    lines = [normalize_text(line) for line in value.splitlines() if line.strip()]
-    if equipped:
-        # The tooltip heading, not a stray matching word in a tooltip description.
-        return len(lines) >= 2 and lines[0] == "currently equipped" and lines[1] == normalize_text(item)
-    return _is(value, item)
+        return None
+    lines = [line.strip() for line in value.splitlines() if line.strip()]
+    # The tooltip heading, not a stray matching word in a tooltip description.
+    if len(lines) >= 2 and _is(lines[0], "Currently Equipped"):
+        return lines[1]
+    return None
+
+
+def _matches_item(value: Any, item: str, *, equipped: bool = False) -> bool:
+    return _is(_equipped_item(value) if equipped else value, item)
 
 
 def read_trading(obs: Observation, layout: TradingPostLayout) -> None:
@@ -363,9 +367,20 @@ def read_slots(obs: Observation, layout: SlotsLayout) -> None:
         obs.text(f"filter_{i}", box)
 
 
+def _hovered_item(obs: Observation, field: str, icon: Rectangle, item: str) -> dict[str, Any]:
+    region = obs.frame.region
+    left = region.left + icon.left - obs.panel.left
+    top = region.top + icon.top - obs.panel.top
+    x, y = obs.frame.cursor
+    hovered = left <= x < left + icon.width and top <= y < top + icon.height
+    name = _field(obs, field)
+    status = "unknown" if not hovered or name is None else ("matched" if _matches_item(name, item) else "mismatch")
+    return {"observed": name, "cursor_over_slot": hovered, "status": status}
+
+
 def slots_review(before: Observation, current: Observation, layout: SlotsLayout, *, mode: Mode, item: str,
                  source_item: str | None, expected_slot: str | None, expected_template: str | None,
-                 expected_filter: str | None) -> dict[str, Any]:
+                 expected_filter: str | None, require_tooltip_identity: bool = False) -> dict[str, Any]:
     import numpy as np
 
     blockers = []
@@ -377,12 +392,23 @@ def slots_review(before: Observation, current: Observation, layout: SlotsLayout,
     if not destination_changed:
         blockers.append("destination_did_not_change")
     vacancy_source = None
+    identities: dict[str, Any] = {}
     if mode == "bank":
         src = before.crop(layout.source.icon)
         icon_matched = bool(np.any(src != src[0, 0]) and same_pixels(src, current.crop(layout.destination.icon)))
-        if not (source_changed and icon_matched and _matches_item(_field(before, "source_tooltip"), item)):
+        if require_tooltip_identity:
+            identities["source_before"] = _hovered_item(before, "source_tooltip", layout.source.icon, item)
+            identities["destination_after"] = _hovered_item(current, "destination_tooltip", layout.destination.icon, item)
+            for slot, identity in (("source", "source_before"), ("destination", "destination_after")):
+                if identities[identity]["status"] != "matched":
+                    blockers.append(f"{slot}_item_unconfirmed")
+            if not source_changed:
+                blockers.append("transfer_not_proven")
+        elif not (source_changed and icon_matched and _matches_item(_field(before, "source_tooltip"), item)):
             blockers.append("transfer_not_proven")
-        if _is(_field(current, "source_tooltip"), "Empty", "Empty Slot"):
+        # In tooltip-identity mode the pointer is on the destination after transfer;
+        # do not infer source vacancy from an unbound tooltip on that frame.
+        if not require_tooltip_identity and _is(_field(current, "source_tooltip"), "Empty", "Empty Slot"):
             vacancy_source = "empty_slot_label"
         elif layout.source_empty_reference is not None:
             ref = layout.source_empty_reference
@@ -393,11 +419,6 @@ def slots_review(before: Observation, current: Observation, layout: SlotsLayout,
         if vacancy_source is None:
             # Missing OCR, a filtered-out slot and a collapsed bag are not an empty source.
             blockers.append("source_vacancy_unconfirmed")
-        for i in range(1, len(layout.filters) + 1):
-            field = f"filter_{i}"
-            prior_filter = _field(before, field)
-            if prior_filter is None or not _is(_field(current, field), prior_filter):
-                blockers.append(f"{field}_changed_or_unconfirmed")
     else:
         icon_matched = None
         if (expected_slot is None or expected_template is None or expected_filter is None or source_item is None
@@ -412,11 +433,35 @@ def slots_review(before: Observation, current: Observation, layout: SlotsLayout,
             blockers.append("partner_slot_unconfirmed")
         if not _matches_item(_field(current, "destination_tooltip"), item, equipped=True):
             blockers.append("destination_item_unconfirmed")
-    return {"blockers": blockers, "verification": "unknown" if blockers else "verified",
-            "source_changed": source_changed, "destination_changed": destination_changed,
-            "destination_matches_prior_source_icon": icon_matched, "source_vacancy_evidence": vacancy_source,
-            "manual_checks": ["If a tooltip covers the slot or menu, move the pointer without clicking.",
-                              "Verify both filters and that neither relevant bag is collapsed. Do not repeat an unconfirmed transfer or equip."]}
+        if require_tooltip_identity:
+            prior_item = _equipped_item(_field(before, "destination_tooltip"))
+            if prior_item is None:
+                status = "unknown"
+                blockers.append("prior_destination_item_unconfirmed")
+            elif _is(prior_item.replace("’", "'"), item.replace("’", "'")):
+                status = "already_expected"
+                blockers.append("destination_already_had_expected_item")
+            else:
+                status = "different_item"
+            identities["destination_before"] = {"observed": prior_item, "status": status}
+
+    if mode == "bank" or require_tooltip_identity:
+        # Equipment's first filter is already checked against the requested value.
+        for i in range(1 if mode == "bank" else 2, len(layout.filters) + 1):
+            filter_key = f"filter_{i}"
+            prior_filter = _field(before, filter_key)
+            if prior_filter is None or not _is(_field(current, filter_key), prior_filter):
+                blockers.append(f"{filter_key}_changed_or_unconfirmed")
+    result: dict[str, Any] = {
+        "blockers": blockers, "verification": "unknown" if blockers else "verified",
+        "source_changed": source_changed, "destination_changed": destination_changed,
+        "destination_matches_prior_source_icon": icon_matched, "source_vacancy_evidence": vacancy_source,
+        "manual_checks": ["If a tooltip covers the slot or menu, move the pointer without clicking.",
+                          "Verify both filters and that neither relevant bag is collapsed. Do not repeat an unconfirmed transfer or equip."],
+    }
+    if require_tooltip_identity:
+        result["tooltip_identities"] = identities
+    return result
 
 
 def read_preview(obs: Observation, layout: PreviewLayout) -> None:

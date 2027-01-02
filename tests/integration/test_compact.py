@@ -12,7 +12,8 @@ from winact_mcp.server import AppConfig, create_app
 from winact_mcp.tools.context import ToolContext
 
 
-@pytest.mark.parametrize('profile,budget', [('desktop', 29000), ('poe2', 32000), ('wow', 23500), ('diagnostics', 7800)])
+@pytest.mark.parametrize('profile,budget', [('desktop', 29000), ('poe2', 32000), ('gw2', 32000),
+                                            ('wow', 23500), ('diagnostics', 7800)])
 def test_discovery_byte_budget(profile, budget):
     async def measure():
         app = create_app(AppConfig(tool_profile=profile))
@@ -58,6 +59,30 @@ def test_compact_help_and_call_agree_without_disclosing_hidden_tools_or_duplicat
                                                'data': {'input_sent': False, 'effect_verified': False}}
             await client.call_tool('inspect_many', {'points': [2], **help_data['example']})
             assert calls == [([1], 310, 2, False), ([2], 350, 2, True)]
+
+    asyncio.run(scenario())
+
+
+def test_compact_gw2_route_pages_preserve_marks_and_pagination():
+    async def scenario():
+        app = create_app(AppConfig(tool_profile="gw2"))
+        async with create_connected_server_and_client_session(app, raise_exceptions=True) as client:
+            await client.initialize()
+            tools = {t.name: t for t in (await client.list_tools()).tools}
+            schema = tools["gw2_route_record"].inputSchema["properties"]["request"]
+            assert "import" in schema["properties"]["action"]["enum"]
+            points = [dict(position=[n, 1, 1], elapsed_s=n, tick=n, mount_index=8, marks=["jump"] if n == 1 else [])
+                      for n in (1, 2)]
+            route = dict(version=1, target_name="Hill", target_type="other", waypoint=None, destination_attested=False,
+                         sections=[dict(map_id=28, starts_after="start", points=points)])
+            imported = await client.call_tool("gw2_route_record", {"request": {"action": "import", "route": route}})
+            request = dict(action="get", route_id=imported.structuredContent["data"]["route_id"], section_index=0, limit=1)
+            page = await client.call_tool("gw2_route_record", {"request": request, "response_mode": "minimal"})
+            data = page.structuredContent["data"]
+            assert data["next_offset"] == 1 and "points" not in data
+            assert dict(zip(data["point_columns"], data["point_rows"][0], strict=True)) == points[0]
+            next_page = await client.call_tool("gw2_route_record", {"request": {**request, "offset": 1}})
+            assert next_page.structuredContent["data"]["points"] == points[1:]
 
     asyncio.run(scenario())
 

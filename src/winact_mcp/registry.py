@@ -61,6 +61,7 @@ _PROFILE_TOOLS = {
     "observe": _OBSERVE_TOOLS,
     "desktop": _DESKTOP_TOOLS,
     "poe2": _GAME_TOOLS,
+    "gw2": _GAME_TOOLS,
     "wow": _GAME_TOOLS | {
         "screen_info", "screenshot", "hit_test", "click", "hotkey", "scroll",
         "mouse_move_relative",
@@ -156,7 +157,7 @@ def _extension_choices() -> dict[str, frozenset[str]]:
 _EXTENSION_CHOICES = _extension_choices()
 # A game profile is itself an opt-in. Its dependency closure is also its ceiling.
 _COMPACT_GATES = {
-    profile: _EXTENSION_CHOICES[profile] if profile in {"poe2", "wow"} else frozenset()
+    profile: _EXTENSION_CHOICES.get(profile, frozenset())
     for profile in COMPACT_PROFILES
 }
 

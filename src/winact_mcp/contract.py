@@ -41,6 +41,7 @@ EXPOSURE_MODE_CONFIGS: dict[str, AppConfig] = {
     )),
     "desktop": AppConfig(tool_profile="desktop"),
     "poe2": AppConfig(tool_profile="poe2"),
+    "gw2": AppConfig(tool_profile="gw2"),
     "wow_profile": AppConfig(tool_profile="wow"),
     "diagnostics": AppConfig(tool_profile="diagnostics"),
     "observe": AppConfig(tool_profile="observe"),
