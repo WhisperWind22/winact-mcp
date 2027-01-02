@@ -9,7 +9,8 @@ lifecycle and structured results. It does not run an autonomous LLM loop.
 | Location | Responsibility |
 | --- | --- |
 | `src/winact_mcp/cli.py` | Import-safe CLI; stdio/single/dual HTTP startup, doctor and privileged dispatch. |
-| `server.py` | FastMCP application, Host/Origin guards, tool registration and request lifecycle. |
+| `server.py` | FastMCP application, Host/Origin guards, HTTP middleware and tool registration. |
+| `desktop_dispatch.py` | Desktop call scheduling, lease checks and cleanup on client disconnect. |
 | `runtime.py` | Compose the configured runtime and lazily initialize available backends. |
 | `registry.py`, `data/` | Tool metadata, exposure rules and compatibility inventory. |
 | `doctor.py` | Prerequisite/configuration report without desktop execution. |
@@ -68,11 +69,10 @@ Only a real unlocked Windows session can validate the installed package's native
 behavior. The same distinction applies to the separately built Rust sidecar and
 signed consent broker.
 
-The 52-row migration inventory remains an input to the public registry. Two
-additional consent tools, three semantic reads and twenty-four tools across `checked`,
-`inventory` and `poe2` bring the inventory to 81 names. They are not all exposed
-together: full mode exposes at most 78, while semantic observe mode exposes 12. The inventory is an active
-compatibility contract, not a collection of removable dead declarations. Public
+The 52-row migration inventory remains an input to the public registry. It is
+combined with consent tools and optional extensions. The compatibility manifest
+records each exposure mode; use `tools/list` for the running application.
+The inventory is an active compatibility contract, not a collection of removable dead declarations. Public
 import shims and extension hooks are retained where callers may depend on them.
 Optional does not mean unused.
 

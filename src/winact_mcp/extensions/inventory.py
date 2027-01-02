@@ -12,7 +12,8 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.operation_cancel import check_cancelled
-from winact_mcp.core.scan_guard import ScanGuard, _delivery_match, _matches, _visible_match, guard_diagnostics
+from winact_mcp.core.scan_guard import ScanGuard, _delivery_match
+from winact_mcp.core.scan_vision import guard_diagnostics, guard_pixels_match, visible_pixels_match
 from winact_mcp.extensions.equipment_motion import RecoveryIdentity
 from winact_mcp.extensions.equipment_templates import empty_backpack_cell
 from winact_mcp.extensions.slot_vision import (
@@ -340,7 +341,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
                 raise FrameRefusal("cursor_moved")
             inputs.lease(op.context).check_expiry()
             frame.check_age()
-            if not _matches(guard.crop(current), guard.crop(frame.pixels)):
+            if not guard_pixels_match(guard.crop(current), guard.crop(frame.pixels)):
                 op.data.update(guard_diagnostics(controls, frame.pixels, current))
                 raise FrameRefusal("guard_changed")
             _unchanged(frame.pixels, current, (*unchanged, *identity))
@@ -374,7 +375,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
                 reason = "empty_reference_changed"
                 continue
             if not all((same_pixels(box.crop(frame.pixels), box.crop(current)) if positioned
-                        else _visible_match(box, cover, frame.pixels, current)) for box in controls):
+                        else visible_pixels_match(box, cover, frame.pixels, current)) for box in controls):
                 reason = "guard_changed"
                 continue
             check_edges(current)
@@ -391,7 +392,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
                 # The entire slot was empty at the probe; recheck the exposed
                 # part now and the full source after placement.
                 if not cleared and not (not positioned and op.data["held_scale"] == 2 and cover.overlaps(source)
-                                        and _visible_match(source, cover, picked, current)):
+                                        and visible_pixels_match(source, cover, picked, current)):
                     raise FrameRefusal("source_refilled")
                 if not slots.probe_empty(current, probe):
                     continue
@@ -414,7 +415,7 @@ def _poe_clicks(op: CheckedAction, source: Rectangle, dest: Rectangle, empty: Re
     # pre-move frame. Only park here; both must be proved after parking.
     op.data["transfer_stage"] = "held_probe"
     picked = approach(probe, (guard,))
-    if not all((same_pixels if positioned else _matches)(box.crop(picked), box.crop(frame.pixels)) for box in controls):
+    if not all((same_pixels if positioned else guard_pixels_match)(box.crop(picked), box.crop(frame.pixels)) for box in controls):
         op.data.update(guard_diagnostics(controls, frame.pixels, picked))
         raise FrameRefusal("guard_changed")
     op.data.update(transfer_stage="placement", placement_input_sent=False)
@@ -642,7 +643,7 @@ def _transfer(op: CheckedAction, store: FrameStore, mode: Literal["drag", "pick"
             check_visibility(op, frame, visibility_regions)
         frame.check_age()
         inputs.lease(op.context).check_expiry()
-        if not (_matches if poe else same_pixels)(guard.crop(pixels), fixed):
+        if not (guard_pixels_match if poe else same_pixels)(guard.crop(pixels), fixed):
             op.data.update(guard_diagnostics((guard,), frame.pixels, pixels))
             raise FrameRefusal("guard_changed")
         if not slots.reference_stable(empty_reference.crop(pixels)):

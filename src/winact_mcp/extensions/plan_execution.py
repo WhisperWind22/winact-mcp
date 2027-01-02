@@ -19,7 +19,8 @@ from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.item_evidence import ocr_session
 from winact_mcp.core.scan import read_confirmed
-from winact_mcp.core.scan_guard import ScanGuard, _matches, guard_diagnostics
+from winact_mcp.core.scan_guard import ScanGuard
+from winact_mcp.core.scan_vision import guard_diagnostics, guard_pixels_match
 from winact_mcp.extensions.grid import Cell, Footprint, Grid, SortItem, plan_inventory
 from winact_mcp.extensions.grid_calibration import calibrate
 from winact_mcp.extensions.poe2 import matches_process
@@ -248,7 +249,7 @@ class _Run:
         target.check(frame)
         if target.cursor() != frame.cursor:
             raise FrameRefusal("cursor_moved")
-        if any(not _matches(box.crop(pixels), box.crop(self.initial)) for box in self.controls):
+        if any(not guard_pixels_match(box.crop(pixels), box.crop(self.initial)) for box in self.controls):
             self.data.update(guard_diagnostics(self.controls, self.initial, pixels))
             raise FrameRefusal("guard_changed")
         bounds = self.tab.bounds

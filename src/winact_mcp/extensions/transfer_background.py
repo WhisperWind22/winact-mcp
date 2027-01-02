@@ -8,7 +8,7 @@ from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.input_service import lease
-from winact_mcp.core.scan_guard import _outside
+from winact_mcp.core.scan_vision import uncovered_parts
 from winact_mcp.state.frames import Frame, FrameRefusal, FrameStore, PositionedBackground, Rectangle
 
 
@@ -64,7 +64,7 @@ def load_background(op: CheckedAction, store: FrameStore, evidence: EmptyPositio
     if (any(first.overlaps(second) for i, first in enumerate(areas) for second in areas[i+1:])
             or any(clearance.overlaps(r) for r in (reference, *controls))):
         raise FrameRefusal("invalid_transfer_clearance")
-    edges = (*_outside(source_area, source), *_outside(destination_area, destination))
+    edges = (*uncovered_parts(source_area, source), *uncovered_parts(destination_area, destination))
     if frame.cursor != frame.screen(probe.center):
         raise FrameRefusal("cursor_probe_center_required")
     # No parked sprite, tooltip, or cursor while recording the empty backgrounds.

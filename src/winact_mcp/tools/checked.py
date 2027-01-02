@@ -11,12 +11,10 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, StrictBool, StrictInt
 
-from winact_mcp.backends.capture import CaptureRegion
 from winact_mcp.core import gestures, input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.effect import EffectSpace, EffectWatch
-from winact_mcp.core.frame_images import comparison_sheet, crop_sheet, validate_named_regions
-from winact_mcp.core.frame_target import GuardChanged, same_pixels
+from winact_mcp.core.frame_target import GuardChanged
 from winact_mcp.core.region_capture import NamedRegion
 from winact_mcp.core.scan import (
     ScanPoint, clear_hover, hover_layout, layout_digest, revalidate_hover, revalidate_series, scan_point, validate_scan,
@@ -36,11 +34,10 @@ from winact_mcp.state.control_state import ControlLeaseExpiredError, LeaseActivi
 from winact_mcp.state.frames import FRAME_TTL, Frame, FrameRefusal, Rectangle
 from winact_mcp.state.move_journal import MoveJournal
 from winact_mcp.state.scan_results import Checkpoint, Scan
-from winact_mcp.tools.checked_images import (
-    ImageFormat, Quality, _TARGET_FAILURES, _capture_metadata, _frame_remaining_ms, _image, _whole_frame,
-)
+from winact_mcp.tools.checked_images import ImageFormat, Quality, _TARGET_FAILURES, _frame_remaining_ms, _image
 from winact_mcp.tools.checked_observation import ObservationTools
 from winact_mcp.tools.checked_operations import OperationTools
+from winact_mcp.tools.checked_result_capture import ResultCapture
 from winact_mcp.tools.checked_session import CheckedSession
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.contracts import ToolHandler
@@ -533,21 +530,21 @@ class _Checked(CheckedSession):
                     raise FrameRefusal("transition_requires_guard")
                 if compare_regions and (not return_regions or id_only):
                     raise FrameRefusal("comparison_requires_return_regions")
-                scope = frame.region
-                crops: list[tuple[str, Rectangle]] = []
+                capture = None
                 if return_frame:
                     self._authorize("observe", token)
                     self._authorize("screenshot", token)
-                    scope, crops = self._result_scope(frame, return_regions, paired=compare_regions)
+                    capture = ResultCapture(self.target, self.frames, self.lease, frame, return_regions,
+                                            compare_regions=compare_regions)
                 if not resuming:
                     op.check_frame_state()
-                before_failure = self._pair_before(frame, scope, crops) if compare_regions else None
+                if capture is not None:
+                    capture.check_before()
                 action(op)
                 if expected_transition is not None:
                     raise FrameRefusal("target_transition_not_observed")
-                if return_frame:
-                    self._attach_result_frame(op, frame, scope, crops, settle_ms, id_only or compact, panel_guard,
-                                              compare_regions=compare_regions, before_failure=before_failure)
+                if capture is not None:
+                    capture.attach(op, settle_ms=settle_ms, hide=id_only or compact, panel_guard=panel_guard)
             except FrameRefusal as exc:
                 error = str(exc)
                 if op is not None:
@@ -611,113 +608,6 @@ class _Checked(CheckedSession):
         return _image(tool, data, pixels, error,
                       image_format="png" if thumbnail is not None or return_regions else image_format,
                       jpeg_quality=jpeg_quality)
-
-    def _result_scope(self, frame: Frame, regions: list[NamedRegion] | None, *, paired: bool
-                      ) -> tuple[CaptureRegion, list[tuple[str, Rectangle]]]:
-        if regions is None:
-            return frame.region, []
-        validate_named_regions(regions, paired=paired)
-        scope = self.target.result_scope(frame, list(regions))
-        dx = frame.window.bounds.left - scope.left
-        dy = frame.window.bounds.top - scope.top
-        crops = [(r.id, Rectangle(left=r.left + dx, top=r.top + dy, width=r.width, height=r.height)) for r in regions]
-        return scope, crops
-
-    @staticmethod
-    def _pair_bounds(scope: CaptureRegion, crops: list[tuple[str, Rectangle]]) -> tuple[CaptureRegion, ...]:
-        return tuple(CaptureRegion(scope.left + r.left, scope.top + r.top, r.width, r.height) for _, r in crops)
-
-    def _pair_before(self, frame: Frame, scope: CaptureRegion, crops: list[tuple[str, Rectangle]]) -> str | None:
-        regions = self._pair_bounds(scope, crops)
-        old = frame.region
-        left, top = min(r.left for r in regions), min(r.top for r in regions)
-        right = max(r.left + r.width for r in regions)
-        bottom = max(r.top + r.height for r in regions)
-        if (left < old.left or top < old.top or right > old.left + old.width or bottom > old.top + old.height):
-            return "before_not_comparable"
-        failure = self.target.regions_unoccluded(frame, regions)
-        if failure is not None:
-            return f"before_{failure}"
-        # Check the original observation against a newly ownership-checked
-        # capture. A clear Z-order now cannot certify old foreign pixels.
-        try:
-            current = self.target.capture(CaptureRegion(left, top, right - left, bottom - top))
-        except (OSError, FrameRefusal):
-            return "before_capture_unavailable"
-        failure = self.target.regions_unoccluded(frame, regions)
-        if failure is not None:
-            return f"before_{failure}"
-        frame.check_age()
-        self.lease.check_expiry()
-        for r in regions:
-            x, y = r.left - left, r.top - top
-            original_x, original_y = r.left - old.left, r.top - old.top
-            if not same_pixels(
-                current[y:y + r.height, x:x + r.width],
-                frame.pixels[original_y:original_y + r.height, original_x:original_x + r.width],
-            ):
-                return "before_changed"
-        return None
-
-    def _attach_result_frame(self, op: CheckedAction, original: Frame, scope: CaptureRegion,
-                             crops: list[tuple[str, Rectangle]], settle_ms: int, hide: bool,
-                             panel_guard: Rectangle | None, *, compare_regions: bool,
-                             before_failure: str | None) -> None:
-        try:
-            regions = tuple(r for _, r in crops)
-            failure = before_failure
-            check_pair = compare_regions and failure is None and op.data["input_sent"] is True
-            projected = self._pair_bounds(scope, crops) if check_pair else ()
-
-            def check_evidence() -> None:
-                nonlocal failure
-                if failure is None:
-                    reason = self.target.regions_unoccluded(original, projected)
-                    if reason is not None:
-                        failure = f"after_{reason}"
-
-            fresh = op.result_frame(scope, settle_ms, regions, check_evidence=check_evidence if check_pair else None)
-            guards = original.guards + ((panel_guard,) if panel_guard is not None else ())
-            dx, dy = original.region.left - scope.left, original.region.top - scope.top
-            if guards and (dx or dy):
-                guards = tuple(Rectangle(left=r.left + dx, top=r.top + dy, width=r.width, height=r.height)
-                               for r in guards)
-            fresh = replace(fresh, guards=guards or regions or (_whole_frame(fresh),),
-                            required_guard_count=original.required_guard_count)
-            details = _capture_metadata(fresh)
-            pixels = None
-            comparison = None
-            if check_pair and failure is None:
-                comparison = comparison_sheet(original, fresh, crops)
-            if comparison is not None:
-                pairs, pixels = comparison
-                details["evidence_pair"] = {
-                    "operation_id": op.data["operation_id"], "status": "captured", "actionable": False,
-                    "regions": pairs,
-                }
-            else:
-                if compare_regions:
-                    op.data["evidence_pair"]["reason"] = (
-                        failure or "before_not_comparable" if op.data["input_sent"] is True else "input_not_sent"
-                    )
-                if not hide:
-                    if crops:
-                        details["regions"], pixels = crop_sheet(fresh, crops)
-                    else:
-                        pixels = fresh.pixels
-            key = self.frames.issue(fresh, retain_image=not crops)
-            if not crops:
-                details["image_ref"] = self.frames.image_ref(key)
-            op.data.update(details, frame_id=key, result_frame_status="captured")
-            op.last = pixels
-        except ControlLeaseExpiredError:
-            op.data["result_frame_status"] = "control_lease_expired"
-        except FrameRefusal as exc:
-            if str(exc) in _TARGET_FAILURES:
-                self.frames.discard(reason=str(exc))
-            op.data["result_frame_status"] = str(exc)
-        except Exception:
-            op.data["result_frame_status"] = "capture_unavailable"
 
     def act_checked(self, frame_id: str, x: StrictInt, y: StrictInt, guard: Rectangle,
                     effect: Rectangle, control_lease_token: str,

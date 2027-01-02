@@ -15,7 +15,8 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.clipboard_reader import OwnerRefusal, copy_at
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.core.scan_guard import ScanGuard, _card_present, _delivery_match, guard_diagnostics
+from winact_mcp.core.scan_guard import ScanGuard, _delivery_match
+from winact_mcp.core.scan_vision import card_present, guard_diagnostics, same_card
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
 from winact_mcp.state.scan_results import Scan
@@ -152,7 +153,7 @@ def sample_tooltip(op: CheckedAction, point: Point, guard: Rectangle | ScanGuard
         bounds = find_tooltip(baseline, first, second, point, dark_rim=dark_rim)
         if bounds is not None:
             crop = bounds.crop(second)
-            if not adaptive or _same_card(bounds.crop(first), crop):
+            if not adaptive or same_card(bounds.crop(first), crop):
                 return bounds, crop
         first = second
     return None
@@ -166,25 +167,6 @@ _LOCAL_FAILURES = {
     "clipboard_sequence_unavailable": "clipboard_sequence_unavailable",
     "clipboard_read_failed": "clipboard_read_failed",
 }
-
-
-def _same_card(before: Any, after: Any) -> bool:
-    """Allow low-contrast animation without accepting changed text strokes."""
-    import numpy as np
-    from winact_mcp.core.tooltip import _changed
-
-    if same_pixels(before, after):
-        return True
-    # Translucent glyphs also pick up background animation. A change to
-    # even one high-contrast stroke must still invalidate the sample.
-    changed = _changed(before, after, 24)
-    if changed.mean() > 0.01:
-        return False
-    # Rounded gold trim is translucent over the animated world. Restrict
-    # the glyph check to the interior, retaining the global change limit.
-    if min(changed.shape) >= 96:
-        changed[:, :5] = changed[:, -5:] = False
-    return not (np.any(before[changed] >= 70) or np.any(after[changed] >= 70))
 
 
 def corroborate(op: CheckedAction, point: Point, guard: ScanGuard, text: str,
@@ -356,7 +338,7 @@ def clear_hover(op: CheckedAction, scan: Scan, guard: Rectangle, mode: GuardMode
         inputs.lease(op.context).check_expiry()
         frame.check_age()
         current = bounds.crop(pixels)
-        if not _same_card(previous, current) and not _card_present(original, previous, current):
+        if not same_card(previous, current) and not card_present(original, previous, current):
             scan.last_hover = None
             return
         inputs.sleep(op.context, 0.05)
@@ -392,7 +374,7 @@ def _hover_reading(op: CheckedAction, point: Point, bounds: Rectangle, crop: Any
         trim = round(crop.shape[1] * .09)
         heading = read_crop(op.context, crop[8:height, trim:-trim], deadline=deadline)
     op.target.check(op.frame, card_center)
-    if not _same_card(crop, bounds.crop(_sample(op, point, guard))):
+    if not same_card(crop, bounds.crop(_sample(op, point, guard))):
         raise FrameRefusal("tooltip_changed")
     if reading.status != "confirmed" or not reading.text:
         return None

@@ -7,7 +7,7 @@ import pytest
 
 from tests.integration.test_checked_tools import Desktop, ITEM, rect, run
 from tests.integration.test_scan_guard import CONTROL, POINT, Stash
-from winact_mcp.core.scan_guard import guard_diagnostics
+from winact_mcp.core.scan_vision import guard_diagnostics
 from winact_mcp.state import scan_results
 from winact_mcp.state.frames import Rectangle
 

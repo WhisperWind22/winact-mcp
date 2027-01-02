@@ -212,7 +212,7 @@ def test_blocked_observe_reports_pending_then_releases_on_desktop(monkeypatch, e
 
 
 def test_admitted_force_release_does_not_release_replacement_generation():
-    from winact_mcp.server import DesktopDispatch
+    from winact_mcp.desktop_dispatch import DesktopDispatch
     from winact_mcp.tools.input import control_lease_release
 
     async def run():

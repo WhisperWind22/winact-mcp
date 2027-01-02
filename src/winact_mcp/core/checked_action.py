@@ -15,6 +15,7 @@ from winact_mcp.core.action_engine import (
 from winact_mcp.core.display_topology import CoordinateRequest, DisplayTopologyUnavailable
 from winact_mcp.core.frame_target import ForegroundChanged, FrameTarget, GuardChanged, TargetChanged, same_pixels
 from winact_mcp.core.operation_cancel import check_cancelled
+from winact_mcp.core.scan_vision import guard_metrics
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError
 from winact_mcp.state.frames import Frame, FrameRefusal, Point, Rectangle
@@ -237,8 +238,6 @@ class CheckedAction:
                     shift: bool = False, alt: bool = False, click: bool = False,
                     duration_ms: int = 0, before_press: Callable[[], None] | None = None) -> None:
         """Pixel policy for explicit clicks and hover scans only, never transfers."""
-        from winact_mcp.core.scan_guard import _metrics
-
         hover = effect is None and not click
         regions: tuple[Rectangle, ...] = ()
         if guard is not None:
@@ -292,7 +291,7 @@ class CheckedAction:
                 reason = "item_patch_changed"
             else:
                 reason = "effect_changed"
-            detail = _metrics(slot, old, new, reason)
+            detail = guard_metrics(slot, old, new, reason)
             detail["region"] = regions[slot].model_dump()
             if point_id is not None:
                 detail["point_id"] = point_id

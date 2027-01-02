@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import same_pixels
-from winact_mcp.core.scan_guard import _textured
+from winact_mcp.core.scan_vision import is_textured
 from winact_mcp.extensions.equipment_templates import empty_backpack_cell
 from winact_mcp.extensions.grid_calibration import calibrate
 from winact_mcp.extensions.poe2 import matches_process
@@ -114,7 +114,7 @@ def bind_stash(op: CheckedAction, cell: StashCell) -> BoundStash:
         raise FrameRefusal("stash_binding_changed")
     if any(not same_pixels(box.crop(fresh.pixels), box.crop(frame.pixels)) for box in regions):
         raise FrameRefusal("stash_binding_changed")
-    if not _textured(expected.tabs.crop(fresh.pixels)):
+    if not is_textured(expected.tabs.crop(fresh.pixels)):
         raise FrameRefusal("stash_tab_unverified")
     reading = read_crop(op.context, expected.title.crop(fresh.pixels),
                         deadline=min(frame.expires, monotonic() + 1.0))

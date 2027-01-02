@@ -13,7 +13,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from winact_mcp import deployment
 from winact_mcp.runtime import RuntimeConfig, RuntimePolicy, build_tool_context
-from winact_mcp.server import DesktopDispatch
+from winact_mcp.desktop_dispatch import DesktopDispatch
 from winact_mcp.tools.context import ToolContext
 
 

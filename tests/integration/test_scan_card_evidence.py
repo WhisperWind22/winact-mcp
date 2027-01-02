@@ -6,7 +6,7 @@ import pytest
 from tests.integration.test_checked_tools import Desktop, rect, run
 from tests.integration.test_scan_guard import CONTROL, POINT, CardSeries, Stash
 from winact_mcp.core import item_evidence
-from winact_mcp.core.scan_guard import _card_present, _same_copy_ink, _same_guarded_card
+from winact_mcp.core.scan_vision import card_present, same_copy_ink, same_guarded_card
 from winact_mcp.core.tooltip import _runs, probe_tooltip
 
 
@@ -200,11 +200,11 @@ def test_guard_never_accepts_an_ocr_visible_stroke_removed_by_dimmed_redraw(x, v
     original[20:30, 45:70] = 100
     original[85:94, x:x + 3] = (2, 2, 28)
     dimmed = np.round(original * .8).astype(np.uint8)
-    assert _same_copy_ink(original, dimmed)
+    assert same_copy_ink(original, dimmed)
     replacement = dimmed.copy()
     replacement[85:94, x:x + 3] = (2, 2, value)
-    assert not _same_guarded_card(original, replacement)
-    assert not _same_copy_ink(original, replacement)
+    assert not same_guarded_card(original, replacement)
+    assert not same_copy_ink(original, replacement)
 
 
 def test_card_fade_with_only_weak_ink_remaining_is_not_restored():
@@ -213,9 +213,9 @@ def test_card_fade_with_only_weak_ink_remaining_is_not_restored():
     _row(card, 54, 5, (53, 9, 9))
     fading = clean.copy()
     _row(fading, 54, 5, (37, 9, 9))
-    assert _card_present(clean, card, fading)
+    assert card_present(clean, card, fading)
     moving_background = np.full_like(clean, 29)
-    assert not _card_present(clean, card, moving_background)
+    assert not card_present(clean, card, moving_background)
 
 
 def test_card_probe_distinguishes_unchanged_an_unsettled_card_and_ambiguous_panels():

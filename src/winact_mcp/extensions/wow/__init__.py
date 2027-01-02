@@ -37,6 +37,7 @@ from winact_mcp.core.verification import (
     evaluate_condition,
     pixel_diff_ratio_arrays,
 )
+from winact_mcp.desktop_dispatch import active_action_owner
 from winact_mcp.schemas import TOOL_RESULT_OUTPUT_SCHEMA, ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
 from winact_mcp.state.input_state import (
@@ -547,8 +548,6 @@ def play_script(
     # A protected SSE session must own script-held input too. A successful
     # script ``down`` can outlive its child ActionPlan while later script steps
     # run, so disconnect recovery needs the same transport owner.
-    from winact_mcp.server import active_action_owner
-
     script_owner = active_action_owner() or uuid.uuid4().hex
     trace: list[dict[str, Any]] = []
     child_receipts: list[dict[str, Any]] = []
@@ -814,8 +813,6 @@ def _bind_context(context: ToolContext, func: Callable[..., ToolResultEnvelope])
     setattr(bound, "outputSchema", dict(TOOL_RESULT_OUTPUT_SCHEMA))
     @wraps(bound)
     def guarded(*args: Any, **kwargs: Any) -> ToolResultEnvelope:
-        from winact_mcp.server import active_action_owner
-
         with inputs.lease(context).operation():
             if func is play_script and context.backends.get("http_lease_holds") and active_action_owner() is None:
                 kwargs["require_control_lease"] = True

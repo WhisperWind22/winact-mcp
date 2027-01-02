@@ -16,12 +16,8 @@ from types import SimpleNamespace
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from winact_mcp.server import (
-    ActionDisconnectCoordinator,
-    AppConfig,
-    active_action_owner,
-    create_app,
-)
+from winact_mcp.desktop_dispatch import ActionDisconnectCoordinator, active_action_owner
+from winact_mcp.server import AppConfig, create_app
 from tests.fixtures.phase3_loopback_fixture import scripted_input_context
 from winact_mcp.state.input_state import HeldInputRegistry
 from winact_mcp.tools.context import ToolContext

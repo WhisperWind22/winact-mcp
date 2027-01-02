@@ -14,7 +14,7 @@ from winact_mcp.core import input_service as inputs
 from winact_mcp.core.checked_action import CheckedAction
 from winact_mcp.core.frame_target import GuardChanged, same_pixels
 from winact_mcp.core.operation_cancel import check_cancelled
-from winact_mcp.core.scan_guard import _outside
+from winact_mcp.core.scan_vision import uncovered_parts
 from winact_mcp.extensions.equipment_templates import (
     empty_backpack_cell,
     empty_equipment_reference,
@@ -417,7 +417,7 @@ class EquipmentTransfer:
         self.ring_witness = left_ring_render_witness(self.equipment, self.layout.columns[0], self.layout.rows[0])
         self.markers = markers
         self.fixed = tuple(dict.fromkeys((*self.shared, *markers)))
-        self.rim = _outside(Rectangle(left=self.equipment.left - 2, top=self.equipment.top - 2,
+        self.rim = uncovered_parts(Rectangle(left=self.equipment.left - 2, top=self.equipment.top - 2,
                                       width=self.equipment.width + 4, height=self.equipment.height + 4),
                             self.equipment)
         self.controls = tuple(dict.fromkeys((*self.fixed, *self.rim)))
@@ -670,7 +670,7 @@ class EquipmentTransfer:
         # framed classifier may repaint; its excluded trim stays locked.
         trim: tuple[Rectangle, ...] = ()
         if final_landing and framed and box.width > 8 and box.height > 12:
-            trim = _outside(box, Rectangle(left=box.left+4, top=box.top+6,
+            trim = uncovered_parts(box, Rectangle(left=box.left+4, top=box.top+6,
                                            width=box.width-8, height=box.height-12))
 
         def check_art(pixels: Any) -> None:
@@ -707,7 +707,7 @@ class EquipmentTransfer:
         # occupancy; demand exact restoration of the clean view after read.
         untouched = tuple(part for region in self.watch
                           if box != self.equipment or region not in self.rim or region in self.proof.controls
-                          for part in _outside(region, box))
+                          for part in uncovered_parts(region, box))
         point = self.point(box) if read_point is None else read_point
         try:
             hovered = self.hover(box, inspecting_item=True, copy_read=True, read_point=point)
@@ -1049,7 +1049,7 @@ class EquipmentTransfer:
                 or abs(self.first.width - self.second.width) > 1 or abs(self.first.height - self.second.height) > 1
                 or (abs(self.first.center[0] - self.second.center[0]) < self.first.width / 4
                     and abs(self.first.center[1] - self.second.center[1]) < self.first.height / 4)
-                or not all(_outside(p, other) for p, other in ((self.first, self.second), (self.second, self.first)))
+                or not all(uncovered_parts(p, other) for p, other in ((self.first, self.second), (self.second, self.first)))
                 or any(c.overlaps(p) for c in self.controls for p in self.scope[:4])
                 or any(r.overlaps(box) for r in self.refs for box in self.scope[:4])):
             raise FrameRefusal("invalid_equipment_motion_layout")
@@ -1096,7 +1096,7 @@ class EquipmentTransfer:
 
     def no_original(self, fresh: Frame) -> bool:
         return (not sprite_matches(self.layout.source_art.crop(fresh.pixels), self.art)
-                and self.feedback_or_exact(self.before, fresh.pixels, _outside(self.source, self.layout.source_art)))
+                and self.feedback_or_exact(self.before, fresh.pixels, uncovered_parts(self.source, self.layout.source_art)))
 
     def probe_edge(self, probe: Rectangle) -> tuple[Rectangle, ...]:
         if not self.tolerant:
@@ -1134,7 +1134,7 @@ class EquipmentTransfer:
                     delta.max() <= 24 and green_feedback(new_strip, old_strip, rim=True)
                 )
                 if density and faint:
-                    remaining = tuple(part for area in remaining for part in _outside(area, strip))
+                    remaining = tuple(part for area in remaining for part in uncovered_parts(area, strip))
             if _static(self.before, frame.pixels, remaining):
                 self.warn("held_probe_edge_feedback")
                 continue
@@ -1152,7 +1152,7 @@ class EquipmentTransfer:
     def empty_probes(self, frame: Frame, landing: Rectangle, predicate: str) -> bool:
         boxes = tuple(region for probe in (self.first, self.second)
                       for area in ((self.halo(probe),) if self.exact_reserve_halos else (probe, *self.probe_edge(probe)))
-                      for region in _outside(area, landing))
+                      for region in uncovered_parts(area, landing))
         return self.probe_background(frame, boxes, predicate)
 
     def require_reserve_witness(self) -> tuple[int, int, int, int]:
@@ -1165,7 +1165,7 @@ class EquipmentTransfer:
     def sprites(self) -> Any:
         turns = 2 if self.tolerant and self.op.timeout >= 300 else 1
         exclusive = (((self.halo(self.first),), (self.halo(self.second),)) if self.exact_reserve_halos
-                     else (_outside(self.first, self.second), _outside(self.second, self.first)))
+                     else (uncovered_parts(self.first, self.second), uncovered_parts(self.second, self.first)))
         refusals: dict[str, int] = {}
         for _ in range(turns):
             a = self.hover(self.first, motion_probe=True)
@@ -1233,7 +1233,7 @@ class EquipmentTransfer:
             reason = "probe_background_changed"
         elif self.tolerant and not self.placement_rim_matches(frame):
             reason = "rim_background_changed"
-        elif not self.feedback_or_exact(self.before, frame.pixels, _outside(self.dest, pose.footprint)):
+        elif not self.feedback_or_exact(self.before, frame.pixels, uncovered_parts(self.dest, pose.footprint)):
             reason = "destination_background_changed"
         elif placement_tint(self.dest.crop(frame.pixels)) is False:
             reason = "placement_tint_rejected"
@@ -1370,7 +1370,7 @@ class EquipmentTransfer:
                 raise FrameRefusal("equipment_return_unverified")
             if (pose is None or not destination_unchanged(current)
                     or not self.empty_probes(current, self.source, "return_probe_not_clear")
-                    or not self.feedback_or_exact(parked, current.pixels, _outside(self.source, pose.footprint))
+                    or not self.feedback_or_exact(parked, current.pixels, uncovered_parts(self.source, pose.footprint))
                     or not self.feedback_or_exact(self.before, current.pixels, self.rim, rim=True)
                     or placement_tint(self.source.crop(current.pixels)) is False
                     or not same_pixels(origin, self.proof.parked_source)):
@@ -1475,7 +1475,7 @@ class EquipmentTransfer:
             self.op.data["placement_reason"] = "art_unverified"
             raise FrameRefusal("equipment_placement_unverified")
         if (not returned and (not self.tolerant or self.proof.endpoint == "source")
-                and not _static(self.before, visible.pixels, _outside(self.dest, placed_art))):
+                and not _static(self.before, visible.pixels, uncovered_parts(self.dest, placed_art))):
             self.op.data["placement_reason"] = "destination_background_changed"
             raise FrameRefusal("equipment_placement_unverified")
         if confirm_only:

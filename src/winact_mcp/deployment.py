@@ -15,7 +15,8 @@ from typing import Any, Callable, Iterator
 import uvicorn
 
 from .config.settings import is_loopback_host
-from .server import AppConfig, DesktopDispatch, create_app
+from .desktop_dispatch import DesktopDispatch
+from .server import AppConfig, create_app
 from .tools.context import ToolContext
 
 _LOG = logging.getLogger(__name__)

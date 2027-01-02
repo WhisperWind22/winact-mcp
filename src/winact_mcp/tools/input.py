@@ -25,6 +25,7 @@ from winact_mcp.core.action_engine import (
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.input_service import input_error, input_result
 from winact_mcp.core.operation_cancel import operation_cancelled
+from winact_mcp.desktop_dispatch import active_action_owner
 from winact_mcp.policy import policy_refusal
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.control_state import ControlLeaseExpiredError, ControlLeaseManager
@@ -39,22 +40,13 @@ _MAX_TEXT_CHARS = 200_000
 _MAX_TAP_MS = 60_000
 
 
-def _server_action_owner() -> str | None:
-    """Return the protected transport owner without creating an import cycle."""
-    # Import lazily: server imports tool registration during app construction.
-    # At delivery time this module is fully initialized.
-    from winact_mcp.server import active_action_owner
-
-    return active_action_owner()
-
-
 def _held_input_owner(context: ToolContext) -> str:
     """Return the stable owner for a public held-input sequence.
 
     The server supplies a session owner when one is active.  Non-SSE callers
     keep a context-local owner so key_down/key_up remain paired across calls.
     """
-    active_owner = _server_action_owner()
+    active_owner = active_action_owner()
     if active_owner:
         return active_owner
 
@@ -575,7 +567,7 @@ def scroll(context: ToolContext, x: int, y: int, clicks: int = 3, direction: str
 def key_down(context: ToolContext, key: str, expected_app: str | None = None, expected_window: str | None = None, fail_on_mismatch: bool = False, force: bool = False, profile: str | None = None, input_backend: str | None = None, require_control_lease: bool | None = None, control_lease_token: str | None = None, control_lease_owner: str | None = None) -> ToolResultEnvelope:
     del profile
     key_name = normalize_key(key)
-    persistent_http = bool(context.backends.get("http_lease_holds")) and _server_action_owner() is None
+    persistent_http = bool(context.backends.get("http_lease_holds")) and active_action_owner() is None
     checked = inputs.preflight(context, "key_down", {"key": key_name}, expected_app=expected_app, expected_window=expected_window, fail_on_mismatch=fail_on_mismatch, force=force, require_control_lease=persistent_http or require_control_lease, control_lease_token=control_lease_token, control_lease_owner=control_lease_owner)
     if isinstance(checked, ToolResultEnvelope):
         return checked
@@ -750,7 +742,7 @@ def tap(context: ToolContext, key: str, duration_ms: int = 0, expected_app: str 
         hwnd = window.get("hwnd") if isinstance(window, Mapping) else None
         if type(hwnd) is not int or hwnd <= 0:
             return input_error("tap", "foreground_unavailable")
-    owner = _server_action_owner() if duration_ms else None
+    owner = active_action_owner() if duration_ms else None
     plan = ActionPlan(
         tool="tap", expected_app=expected_app, expected_window=expected_window,
         fail_on_mismatch=fail_on_mismatch, force=force, expected_hwnd=hwnd,

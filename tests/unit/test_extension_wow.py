@@ -637,7 +637,7 @@ def test_play_script_preserves_ordered_safe_child_receipts(tmp_path: Path) -> No
 
 
 def test_play_script_uses_one_zero_retry_engine_plan_per_mutation(tmp_path: Path) -> None:
-    from winact_mcp import server
+    from winact_mcp.desktop_dispatch import _active_action_owner
     from winact_mcp.core.action_engine import ActionResult
     from winact_mcp.extensions.wow import tool_handlers
 
@@ -660,7 +660,7 @@ def test_play_script_uses_one_zero_retry_engine_plan_per_mutation(tmp_path: Path
     ctx = context(tmp_path, policy=AllowPolicy())
     engine = RecordingEngine(ctx.backends["input_registry"])
     ctx.backends["action_engine"] = engine
-    token = server._active_action_owner.set("session-owner")  # type: ignore[attr-defined]
+    token = _active_action_owner.set("session-owner")
     try:
         out = payload(
             tool_handlers(ctx)["play_script"](
@@ -668,7 +668,7 @@ def test_play_script_uses_one_zero_retry_engine_plan_per_mutation(tmp_path: Path
             )
         )
     finally:
-        server._active_action_owner.reset(token)  # type: ignore[attr-defined]
+        _active_action_owner.reset(token)
 
     assert [plan.tool for plan in engine.plans] == [
         "play_script:move_to",

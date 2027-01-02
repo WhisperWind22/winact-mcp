@@ -7,8 +7,8 @@ import pytest
 
 from winact_mcp.state.control_state import ControlLeaseManager
 from winact_mcp.state.input_state import HeldInputRegistry
-from winact_mcp import server
 from winact_mcp.core.action_engine import VerifiedActionEngine
+from winact_mcp.desktop_dispatch import _active_action_owner
 from winact_mcp.tools.context import ToolContext
 from winact_mcp.tools.input import tool_handlers
 
@@ -499,7 +499,7 @@ def test_only_persistent_engine_input_plans_use_the_active_sse_owner() -> None:
     backend = FakeInput()
     engine = RecordingEngine()
     ctx = ToolContext(backends={"input": backend, "action_engine": engine})
-    token = server._active_action_owner.set("session-owner")  # type: ignore[attr-defined]
+    token = _active_action_owner.set("session-owner")
     try:
         handlers = tool_handlers(ctx)
         handlers["click"]()
@@ -512,7 +512,7 @@ def test_only_persistent_engine_input_plans_use_the_active_sse_owner() -> None:
         handlers["tap"]("space")
         handlers["mouse_move_relative"](1, -1)
     finally:
-        server._active_action_owner.reset(token)  # type: ignore[attr-defined]
+        _active_action_owner.reset(token)
 
     assert len(engine.plans) == 9
     assert [plan.action_owner for plan in engine.plans] == [
@@ -569,7 +569,7 @@ def test_session_key_hold_survives_transient_actions_until_explicit_key_up() -> 
             "sleep": lambda _: None,
         }
     )
-    token = server._active_action_owner.set("session-owner")  # type: ignore[attr-defined]
+    token = _active_action_owner.set("session-owner")
     try:
         handlers = tool_handlers(ctx)
         assert handlers["key_down"]("a").status == "ok"
@@ -600,7 +600,7 @@ def test_session_key_hold_survives_transient_actions_until_explicit_key_up() -> 
 
         released = payload(handlers["key_up"]("a"))["released"]
     finally:
-        server._active_action_owner.reset(token)  # type: ignore[attr-defined]
+        _active_action_owner.reset(token)
 
     assert released["was_tracked"] is True
     assert backend.calls.count(("key_up", "a")) == 1

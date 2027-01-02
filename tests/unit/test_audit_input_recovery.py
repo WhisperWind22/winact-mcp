@@ -252,7 +252,7 @@ def test_tap_disconnect_does_not_repeat_coordinator_release(tap_runtime, monkeyp
     from winact_mcp.tools import input as input_tools
 
     ctx, backend, registry, handlers, _ = tap_runtime
-    monkeypatch.setattr(input_tools, "_server_action_owner", lambda: "session")
+    monkeypatch.setattr(input_tools, "active_action_owner", lambda: "session")
     waits = []
 
     def disconnect(seconds):

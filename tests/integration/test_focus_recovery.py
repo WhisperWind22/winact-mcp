@@ -15,7 +15,8 @@ from tests.integration.test_checked_tools import Desktop, rect, run
 from winact_mcp.backends.win32 import ForegroundRequestRefused, _WindowUnavailable
 from winact_mcp import deployment
 from winact_mcp.core.operation_cancel import OperationCancellation, operation_cancelled
-from winact_mcp.server import AppConfig, DesktopDispatch
+from winact_mcp.desktop_dispatch import DesktopDispatch
+from winact_mcp.server import AppConfig
 from winact_mcp.state.frames import FrameRefusal
 from winact_mcp.tools import focus, windows
 

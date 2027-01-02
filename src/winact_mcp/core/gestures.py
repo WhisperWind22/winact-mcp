@@ -15,7 +15,7 @@ from winact_mcp.core.checked_action import CheckedAction, GuardMode
 from winact_mcp.core.display_topology import CoordinateRequest
 from winact_mcp.core.frame_target import same_pixels
 from winact_mcp.core.operation_cancel import operation_cancelled
-from winact_mcp.core.scan_guard import _metrics
+from winact_mcp.core.scan_vision import guard_metrics
 from winact_mcp.schemas import ToolResultEnvelope
 from winact_mcp.state.frames import FrameRefusal, Point, Rectangle
 from winact_mcp.state.input_state import OwnerScopedHeldInputRegistry
@@ -79,7 +79,7 @@ class _Delivery:
             if same_pixels(new, old):
                 return True
             box = regions[slot]
-            detail = _metrics(slot, old, new, "control_changed" if box == guard else "item_patch_changed")
+            detail = guard_metrics(slot, old, new, "control_changed" if box == guard else "item_patch_changed")
             detail["region"] = box.model_dump()
             if mode == "relaxed":
                 warnings = op.data.setdefault("warnings", [])

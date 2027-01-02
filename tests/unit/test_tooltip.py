@@ -139,20 +139,20 @@ def test_stat_underline_cannot_borrow_a_grid_edge_below_the_card():
 
 
 def test_card_stability_allows_only_sparse_dark_animation_not_glyph_changes():
-    from winact_mcp.core.scan import _same_card
+    from winact_mcp.core.scan_vision import same_card
 
     before = np.zeros((100, 150, 3), np.uint8)
     before[20:29, 40:60] = 175
     after = before.copy()
     after[60:65, 12:20] = 30
-    assert _same_card(before, after)
+    assert same_card(before, after)
     after[20, 40] = 165  # Translucent lettering over an animated background.
-    assert _same_card(before, after)
+    assert same_card(before, after)
     after[20, 40] = 0
-    assert not _same_card(before, after)
-    assert not _same_card(after, before)
+    assert not same_card(before, after)
+    assert not same_card(after, before)
     after[:] = 30
-    assert not _same_card(np.zeros_like(after), after)
+    assert not same_card(np.zeros_like(after), after)
 
 
 def test_grid_stroke_above_rounded_panel_is_not_a_second_header():

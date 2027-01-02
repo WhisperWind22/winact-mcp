@@ -17,7 +17,8 @@ def test_skills_inventory_replaces_legacy_rim_only_with_positive_chrome(case, mo
     from hashlib import sha256
 
     from winact_mcp.backends.capture import CaptureRegion
-    from winact_mcp.core.scan_guard import _anchors, guard_diagnostics
+    from winact_mcp.core.scan_guard import _anchors
+    from winact_mcp.core.scan_vision import guard_diagnostics
     from winact_mcp.extensions import gem_socket, grid_calibration
     from winact_mcp.state.frames import Frame, FrameRefusal, FrameWindow, Rectangle
 
@@ -68,21 +69,21 @@ def test_skills_inventory_replaces_legacy_rim_only_with_positive_chrome(case, mo
 
 
 def test_park_waits_for_fading_letters_but_not_moving_scenery():
-    from winact_mcp.core.scan_guard import _card_present
+    from winact_mcp.core.scan_vision import card_present
 
     world = np.full((120, 240, 3), 65, dtype=np.uint8)
     card = np.full_like(world, 8)
     card[10:100:5, 32:200:3] = 180
     fading = card.copy()
     fading[10:100:5, 32:200:3] = 145
-    assert _card_present(world, card, fading)
+    assert card_present(world, card, fading)
     changed_world = np.full_like(world, 85)
-    assert not _card_present(world, card, changed_world)
+    assert not card_present(world, card, changed_world)
 
 
 def test_shortcut_caps_require_stable_ink_not_static_scenery():
     from winact_mcp.backends.capture import CaptureRegion
-    from winact_mcp.core.scan_guard import _shortcut_panel
+    from winact_mcp.core.scan_vision import shortcut_panel
     from winact_mcp.state.frames import Frame, FrameWindow, Rectangle
 
     region = CaptureRegion(0, 0, 480, 320)
@@ -94,17 +95,17 @@ def test_shortcut_caps_require_stable_ink_not_static_scenery():
         first[y:y + 17, 175:207] = (173, 148, 107)
     second = first.copy()
     second[127, 194:209] = 35
-    assert _shortcut_panel(frame, first, second, (100, 100)) == Rectangle(
+    assert shortcut_panel(frame, first, second, (100, 100)) == Rectangle(
         left=170, top=100, width=224, height=88,
     )
     second[133:150, 175:207] = (110, 95, 65)
-    assert _shortcut_panel(frame, first, second, (100, 100)) is None
-    assert _shortcut_panel(frame, original, first, (100, 100)) is None
+    assert shortcut_panel(frame, first, second, (100, 100)) is None
+    assert shortcut_panel(frame, original, first, (100, 100)) is None
 
 
 def test_two_shortcut_rows_cover_only_the_changed_strip():
     from winact_mcp.backends.capture import CaptureRegion
-    from winact_mcp.core.scan_guard import _shortcut_panel
+    from winact_mcp.core.scan_vision import shortcut_panel
     from winact_mcp.state.frames import Frame, FrameWindow, Rectangle
 
     region = CaptureRegion(0, 0, 480, 320)
@@ -115,11 +116,11 @@ def test_two_shortcut_rows_cover_only_the_changed_strip():
     first[100:158, 170:436] = 9
     for y in (105, 134):
         first[y:y + 18, 175:207] = (173, 148, 107)
-    assert _shortcut_panel(frame, first, first, (100, 100)) == Rectangle(
+    assert shortcut_panel(frame, first, first, (100, 100)) == Rectangle(
         left=170, top=100, width=266, height=58,
     )
     first[134:152, 175:207] = 9
-    assert _shortcut_panel(frame, first, first, (100, 100)) is None
+    assert shortcut_panel(frame, first, first, (100, 100)) is None
 
 
 class Stash(Desktop):
