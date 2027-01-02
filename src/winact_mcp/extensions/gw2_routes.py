@@ -15,7 +15,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StringConstraints, model_validator
 
-from winact_mcp.extensions.gw2_state import read_state
+from winact_mcp.extensions.gw2_state import delta, heading, read_state
 
 Position = tuple[float, float, float]
 TargetType = Literal["boss", "vendor", "other"]
@@ -100,6 +100,8 @@ class Sample:
     mount: int
     in_combat: bool
     map_open: bool
+    avatar_heading: float | None = None
+    camera_heading: float | None = None
 
 
 def sample(pid: int, timeout_ms: int = 350) -> Sample:
@@ -122,7 +124,8 @@ def sample(pid: int, timeout_ms: int = 350) -> Sample:
     if not 0 <= time.monotonic() - observed_at <= MAX_AGE:
         raise RouteRefusal("stale")
     return Sample((pos[0], pos[1], pos[2]), map_id, pid, tick, observed_at, mount,
-                  state.get("in_combat") is True, state.get("map_open") is True)
+                  state.get("in_combat") is True, state.get("map_open") is True,
+                  state.get("avatar_heading"), state.get("camera_heading"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,11 +433,27 @@ def _project(position: Position, a: Position, b: Position, length: float) -> tup
     return fraction, (a[0] + fraction * x, a[1] + fraction * y, a[2] + fraction * z)
 
 
-def _turn(a: Position, b: Position, c: Position) -> bool:
+def _turn(a: Position, b: Position, c: Position, flight_legs: float) -> bool:
     ux, uz = b[0] - a[0], b[2] - a[2]
     vx, vz = c[0] - b[0], c[2] - b[2]
     legs = math.hypot(ux, uz) * math.hypot(vx, vz)
-    return legs > .25 and ux * vx + uz * vz <= .9063 * legs  # 25 degrees in the horizontal plane.
+    dot = ux * vx + uz * vz
+    if legs > .25 and dot <= .9063 * legs:  # 25 degrees in the horizontal plane
+        return True
+    # A climb followed by level flight has no horizontal corner.
+    return flight_legs > .25 and dot + (b[1] - a[1]) * (c[1] - b[1]) <= .9063 * flight_legs
+
+
+def _next_leg(row: Sample, point: Position) -> dict[str, float | None]:
+    dx, dy, dz = (end - start for start, end in zip(row.position, point))
+    horizontal = math.hypot(dx, dz)
+    course = heading(dx, dz) if horizontal >= .1 else None
+    body = delta(row.avatar_heading, course)
+    camera = delta(row.camera_heading, course)
+    return {"horizontal_m": round(horizontal, 3), "rise_m": round(dy, 3),
+            "bearing_deg": None if course is None else round(course, 2) % 360,
+            "avatar_turn_deg": None if body is None else round(body, 2),
+            "camera_turn_deg": None if camera is None else round(camera, 2)}
 
 
 def guidance(route: Route, section_index: int, before: Sample | None, after: Sample,
@@ -457,18 +476,21 @@ def guidance(route: Route, section_index: int, before: Sample | None, after: Sam
     turns = []
     points = section.points
     incoming: Position | None = None
+    previous_length = 0.
     for a, b in zip(points, points[1:]):
         length = math.dist(a.position, b.position)
         if not length:
             continue
         if "jump" in a.marks:
             turns.append((walked, a.position, "jump"))
-        elif incoming is not None and _turn(incoming, a.position, b.position):
+        elif incoming is not None and _turn(incoming, a.position, b.position,
+                                            previous_length * length if a.mount_index == 8 else 0.):
             turns.append((walked, a.position, "turn"))
         fraction, near = _project(after.position, a.position, b.position, length)
         projections.append((math.dist(after.position, near), walked + fraction * length, near, a.mount_index))
         walked += length
         incoming = a.position
+        previous_length = length
     if not projections:
         return {**result, "guidance_status": "section_without_trail"}
     deviation, along, closest, required_mount = min(projections)
@@ -491,6 +513,8 @@ def guidance(route: Route, section_index: int, before: Sample | None, after: Sam
         status = "section_end" if math.dist(after.position, end) <= tolerance else "on_trail"
     result.update(guidance_status=status, next_point=next_pos, distance_to_next_m=next_at - along,
                   next_point_kind=next_kind)
+    if status == "on_trail":
+        result["next_leg"] = _next_leg(after, next_pos)
     if status == "section_end" and section_index + 1 < len(route.sections):
         result["hint"] = "The next section starts after a break. Verify the transition manually; no connection is verified."
     return result

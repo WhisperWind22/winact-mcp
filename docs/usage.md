@@ -593,7 +593,14 @@ was confirmed. Do not infer a position or game readiness from either.
   the returned `route_id` and `reached_destination`. Loading breaks the trail.
   Use `gw2_route_plan` with name, type, known mounts and unlocked waypoints.
   `gw2_route_guidance(route_id, section_index, pid)` gives hints on that section
-  only. Position, radius and height establish location, not an event or NPC;
+  only. On trail with the recorded mount, `next_leg` gives horizontal distance,
+  signed `rise_m` and `bearing_deg` to the next recorded cue. `avatar_turn_deg`
+  and `camera_turn_deg` are independent shortest corrections (positive right).
+  Below 0.1 m horizontal separation all three angles are null. Skyscale turns
+  include vertical bends, such as leveling off after a climb. These are
+  straight-line measurements, not proof of clearance; `distance_to_next_m`
+  follows the recorded trail. No movement is sent.
+  Position, radius and height establish location, not an event or NPC;
   supply `screen_evidence` for the event or both vendor name and prompt.
   Use `gw2_route_export(format=blish)` and decode `data_base64` into the
   returned `.taco` file for Blish HUD Pathing. Export `route_json` before

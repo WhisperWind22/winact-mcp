@@ -58,10 +58,33 @@ def test_guidance_separates_stationary_off_trail_and_wrong_height():
     result = routes.guidance(route, 0, None, observation(10, y=9., z=9., tick=12), 3., 4., 1.5)
     assert result["motion"] == "unknown"
     assert result["guidance_status"] == "off_trail"
+    assert "next_leg" not in result
     assert result["known_trail_position"] == (10, 1., 9.)
     assert result["position_evidence"]["status"] == "outside_tolerance"
     assert result["position_evidence"]["horizontal_m"] == 0.
     assert result["position_evidence"]["height_delta_m"] == 8.
+
+
+def test_skyscale_guidance_preserves_vertical_corner_and_separate_headings(monkeypatch):
+    route = routes.Route("sample", "Ridge", "other", None, 7, 10.)
+    route.accept(observation(1, mount=8))
+    route.accept(observation(1, y=8., tick=2, mount=8))
+    route.accept(observation(1, y=8., z=11., tick=3, mount=8))
+    result = routes.guidance(route, 0, None, observation(1, y=3., mount=8), 3., 4., 1.5)
+    assert result["next_point_kind"] == "turn"
+    assert result["next_leg"] == {"horizontal_m": 0, "rise_m": 5, "bearing_deg": None,
+                                  "avatar_turn_deg": None, "camera_turn_deg": None}
+
+    state = dict(status="ok", position=[1, 9, 3], map_id=15, process_id=7, tick=5, observed_at=11.,
+                 mount_index=8, camera_heading=350., avatar_heading=40.)
+    monkeypatch.setattr(routes, "read_state", lambda *_: state)
+    monkeypatch.setattr(routes.time, "monotonic", lambda: 11.)
+    result = routes.guidance(route, 0, None, routes.sample(7), 3., 4., 1.5)
+    assert result["next_leg"] == {"horizontal_m": 8, "rise_m": -1, "bearing_deg": 0,
+                                  "avatar_turn_deg": -40, "camera_turn_deg": 10}
+    for row in (observation(1), observation(1, mount=8, map_open=True), observation(1, mount=8, map_id=16),
+                observation(1, y=8., z=11., mount=8)):
+        assert "next_leg" not in routes.guidance(route, 0, None, row, 3., 4., 1.5)
 
 
 def test_record_stop_refreshes_endpoint_and_export_can_be_imported(monkeypatch):
